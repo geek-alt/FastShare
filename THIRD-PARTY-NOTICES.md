@@ -1,6 +1,6 @@
 # Third-party notices
 
-FastShare is licensed under MIT OR Apache-2.0 (see `LICENSE-MIT` and `LICENSE-APACHE`).
+FastShare is source-available under the MIT + NO CLAUDE License (MITNC-1.0); see `LICENSE`. The license text follows the [MITNC-1.0 project](https://github.com/the-shop/mitnc).
 
 ## Android runtime
 

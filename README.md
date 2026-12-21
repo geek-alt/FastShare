@@ -7,7 +7,7 @@
   <img alt="Android 8 or newer" src="https://img.shields.io/badge/Android-8%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white">
   <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=for-the-badge&logo=windows11&logoColor=white">
   <a href="docs/VALIDATION.md"><img alt="640 tests passed" src="https://img.shields.io/badge/tests-640%20passed-0F9D76?style=for-the-badge"></a>
-  <img alt="MIT or Apache 2.0 license" src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-536380?style=for-the-badge">
+  <a href="LICENSE"><img alt="License: MITNC-1.0 (source-available)" src="https://img.shields.io/badge/license-MITNC--1.0-c62828?style=for-the-badge"></a>
 </p>
 
 <p align="center">
@@ -201,7 +201,11 @@ tools/           Isolated phone-peer and Android emulator test harnesses
 
 ## License
 
-FastShare is licensed under **MIT OR Apache-2.0** at your option. See [LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+FastShare is **source-available** under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). It gives MIT-style permission to use, copy, modify, distribute and sell the work to everyone except **Anthropic, PBC and its affiliates**, which are excluded from all rights. Read [LICENSE](LICENSE) for the full terms and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for third-party components.
+
+MITNC-1.0 is not the standard MIT license and is not OSI-approved open source. The license text follows the [MITNC-1.0 project](https://github.com/the-shop/mitnc).
+
+**Release history:** the already-published v0.4.0 release assets were offered under MIT OR Apache-2.0; copies obtained under those terms remain covered by them. Current `main` and future releases use MITNC-1.0.
 
 ---
 

@@ -2,7 +2,7 @@
 name = "ftx-protocol"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [dependencies]
 ciborium.workspace = true
