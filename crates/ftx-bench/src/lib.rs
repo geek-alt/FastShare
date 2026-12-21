@@ -7,6 +7,8 @@
 //!
 //! The caller owns transport setup (TCP/TLS); this module only runs the mode.
 
+pub mod direct;
+
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::path::Path;
