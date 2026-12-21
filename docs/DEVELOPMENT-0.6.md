@@ -1,6 +1,6 @@
 # FastShare 0.6.0 development build
 
-This is a local test build. The published stable and preview releases are unchanged.
+[0.6.0-dev](https://github.com/geek-alt/FastShare/releases/tag/v0.6.0-dev) is a prerelease for testing. [0.4.0](https://github.com/geek-alt/FastShare/releases/tag/v0.4.0) remains the latest stable build.
 
 ## Try a transfer
 

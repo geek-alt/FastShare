@@ -1,39 +1,34 @@
 <p align="center">
-  <img src="docs/images/banner.svg" alt="FastShare - send files directly over your Wi-Fi" width="100%">
+  <img src="docs/images/banner.svg" alt="FastShare — Local file sharing over Wi-Fi for Android and Windows" width="100%">
 </p>
 
 <p align="center">
-  <a href="https://github.com/geek-alt/FastShare/releases/latest"><img alt="Release v0.4.0" src="https://img.shields.io/badge/release-v0.4.0-2656E8?style=for-the-badge&logo=github&logoColor=white"></a>
-  <img alt="Android 8 or newer" src="https://img.shields.io/badge/Android-8%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white">
-  <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=for-the-badge&logo=windows11&logoColor=white">
-  <a href="docs/VALIDATION.md"><img alt="640 tests passed in 0.4.0" src="https://img.shields.io/badge/tests-640%20passed-0F9D76?style=for-the-badge"></a>
-  <a href="LICENSE"><img alt="License: MITNC-1.0 (source-available)" src="https://img.shields.io/badge/license-MITNC--1.0-c62828?style=for-the-badge"></a>
+  <a href="https://github.com/geek-alt/FastShare/releases/latest"><img alt="Stable 0.4.0" src="https://img.shields.io/badge/stable-0.4.0-2656E8?style=flat-square"></a>
+  <a href="https://github.com/geek-alt/FastShare/releases/tag/v0.6.0-dev"><img alt="Preview 0.6.0-dev" src="https://img.shields.io/badge/preview-0.6.0--dev-1449B3?style=flat-square"></a>
+  <img alt="Android 8 or newer" src="https://img.shields.io/badge/Android-8%2B-087C67?style=flat-square">
+  <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%2F%2011-1566BD?style=flat-square">
+  <a href="LICENSE"><img alt="MITNC-1.0, source-available" src="https://img.shields.io/badge/license-MITNC--1.0-334766?style=flat-square"></a>
 </p>
+
+**Send files and folders between Android and Windows, or between two Android devices.** Pair once by QR code, choose what to send, and let the recipient approve the transfer. Files stay on your local Wi-Fi. No account or cloud storage is required.
 
 <p align="center">
-  <strong>Share a file with the person next to you. No account, no cloud, no cable.</strong><br>
-  FastShare pairs Android and Windows devices once, remembers them, and sends files directly over your own Wi-Fi.
+  <a href="#download"><strong>Stable downloads</strong></a> &nbsp; · &nbsp;
+  <a href="#quick-start">Quick start</a> &nbsp; · &nbsp;
+  <a href="#performance">Speed tests</a> &nbsp; · &nbsp;
+  <a href="docs/DEVELOPMENT-0.6.md#independent-receipt-verification">Verify a receipt</a>
 </p>
 
----
+## 0.6.0 development preview
 
-**Development branch · 0.6.0** — [Native folders, trusted-device receiving, signed receipts and physical Wi-Fi measurements](docs/DEVELOPMENT-0.6.md). These changes are under test. The public download links below still point to the existing releases.
+[Release notes](https://github.com/geek-alt/FastShare/releases/tag/v0.6.0-dev) · [Android APK](https://github.com/geek-alt/FastShare/releases/download/v0.6.0-dev/FastShare-Android-0.6.0-dev.apk) · [Windows x64 ZIP](https://github.com/geek-alt/FastShare/releases/download/v0.6.0-dev/FastShare-Windows-0.6.0-dev.zip) · [Checksums](https://github.com/geek-alt/FastShare/releases/download/v0.6.0-dev/SHA256SUMS.txt)
 
-## What is FastShare?
+- **Send folders directly.** FastShare preserves nested paths and verifies each file with SHA-256. Supported selections need no temporary ZIP. Use ZIP for empty directories or providers that cannot reopen files.
+- **Receive from any trusted device.** Open a ten-minute nearby session. The app identifies the sender by its saved key and asks before accepting each transfer.
+- **Export a signed receipt.** When both devices support it, they sign the file list and completion record. Check a receipt offline with the Windows CLI or the [standalone Python verifier](tools/verify_receipt.py).
+- **Transfer in process on Windows.** The x64 app uses a native DLL for ordinary transfers. Keep all three binaries together when extracting the ZIP.
 
-FastShare is a local file-sharing app for **Android and Windows**. Pair two devices with a one-time QR code, choose a file, and the receiver explicitly accepts it. Files travel over your local Wi-Fi using pinned TLS 1.3. There is no account, no upload quota and no cloud storage.
-
-Both apps use the same Rust engine (FTX v1). That gives Android-to-Windows **and Android-to-Android** sharing the same protocol, security checks and verification. The interface includes remembered devices, one-tap **Receive nearby**, **Receive privately**, Wi-Fi band guidance and persistent color-blind modes.
-
-## 0.5.0 preview
-
-[Download the preview on GitHub](https://github.com/geek-alt/FastShare/releases/tag/v0.5.0-preview) · [Android APK](https://github.com/geek-alt/FastShare/releases/download/v0.5.0-preview/FastShare-Android-0.5.0-preview.apk) · [Windows ZIP](https://github.com/geek-alt/FastShare/releases/download/v0.5.0-preview/FastShare-Windows-0.5.0-preview.zip)
-
-**Share a whole selection with one approval.** Choose multiple files or a folder to send one ZIP. Drop files onto Windows or use Android’s share sheet. Paste text or a link as a UTF-8 note. Archives stay closed on arrival, and a single file keeps its original format.
-
-**Check what arrived.** Both apps prefer hybrid TLS 1.3 key exchange (X25519MLKEM768). A single saved item has a copyable local receipt with its SHA-256, size, peer fingerprint, timestamp and negotiated exchange. On Android, tap the verified status. On Windows, use **Copy receipt**.
-
-The stable downloads below are still **0.4.0**. See [preview security, compatibility and testing](docs/PREVIEW.md) for what changed, including legacy fallback and the optional ML-DSA build.
+This is a test build. **[0.4.0 remains the stable release](https://github.com/geek-alt/FastShare/releases/latest).** Read the [installation notes, limitations and physical test results](docs/DEVELOPMENT-0.6.md) before upgrading. The [0.5.0 preview](https://github.com/geek-alt/FastShare/releases/tag/v0.5.0-preview) is still available.
 
 ## Highlights
 
@@ -78,6 +73,8 @@ Requirements: Android 8.0 or newer; Windows 10/11 x64. The optional Android **No
 
 ## Quick start
 
+In **0.6.0-dev**, the receiver can tap **Receive from any trusted device** instead of selecting a sender in step 3. For a folder, use **Save all to folder** on Android after approval and verification.
+
 1. **Join the same Wi-Fi.** Connect both devices to a trusted Wi-Fi network. Guest networks can block device-to-device traffic.
 2. **Pair once.**
    - **Windows receiver:** open **Pair phone** on the PC, then on Android choose **Pair device** -> **Scan QR code**.
@@ -116,6 +113,7 @@ These are the measured numbers on the development pair: **OnePlus 12** and a **W
 
 | Measurement | PC to phone | Phone to PC | What it covers |
 |:--|--:|--:|:--|
+| **0.6.0-dev folder**, 512 MiB | 54.08 MB/s | 46.80 MB/s | Acceptance through completion, independent file hashes and matching signed receipts |
 | **10 GB movie**, verified | 51.16 MB/s | 50.48 MB/s | Complete large-file transfers; hashes matched |
 | **5 GB movie**, verified | 49.29 MB/s | 51.00 MB/s | Complete large-file transfers; hashes matched |
 | **1 GB wireless trial**, verified | 51.61 MB/s | 56.84 MB/s | Generated 1 GB over Wi-Fi, pinned TLS, independent hashes |
@@ -124,7 +122,7 @@ These are the measured numbers on the development pair: **OnePlus 12** and a **W
 | **Target** | **80.00 MB/s** | **80.00 MB/s** | **Not reached yet** |
 
 > [!IMPORTANT]
-> **80 MB/s is the goal, not a current claim.** The fastest verified full-engine result so far is 61.15 MB/s (PC to phone on the matched 1 GB benchmark). The latest repeated wireless trial peaked at 56.84 MB/s (phone to PC). A transport-only test already reaches 73.46 MB/s on this shared Wi-Fi path, so the target remains open. Android-to-Android speed has not been benchmarked yet.
+> **The sustained 80 MB/s target remains open.** The fastest verified single transfer measured 61.15 MB/s. In a separate [concurrency experiment](docs/DEVELOPMENT-0.6.md#scope-of-verification), three simultaneous sends reached 65.34 MB/s combined, including preparation. Android-to-Android throughput has not been benchmarked.
 
 **Why it is not at 80 MB/s yet:** standard Wi-Fi sends the file through the router in two wireless hops, both sharing airtime with nearby networks. Changing the PC adapter temporarily to Wi-Fi 7 mode measured slower, so the original Wi-Fi 5 mode was restored. The next step is testing a direct wireless path while preserving normal Wi-Fi and internet access. See [docs/NETWORK.md](docs/NETWORK.md) for the research notes and [docs/VALIDATION.md](docs/VALIDATION.md) for every measured run.
 
@@ -141,7 +139,7 @@ These are the measured numbers on the development pair: **OnePlus 12** and a **W
 
 | Not there yet | Details |
 |:--|:--|
-| **80 MB/s sustained speed** | Best verified full-engine result is 61.15 MB/s; latest repeated wireless trial is 56.84 MB/s. |
+| **80 MB/s sustained speed** | The best verified single-stream result is 61.15 MB/s. |
 | **Two physical Android phones** | Camera scanning and real-world Android-to-Android Wi-Fi behavior have only been verified with emulators and a desktop JVM peer so far. |
 | **Concurrent Wi-Fi Direct** | A second direct radio link alongside an existing Wi-Fi/internet connection is not implemented. Normal sharing uses the existing Wi-Fi LAN. |
 | **Emulator discovery** | Find nearby returned no Android peer over the emulator virtual network's mDNS/NSD. The UI transfer used the saved port-9440 address. Physical Android-to-Android discovery needs a device test. |
@@ -151,7 +149,7 @@ These are the measured numbers on the development pair: **OnePlus 12** and a **W
 
 - **Identity is a key, not a password.** First use pairs through a single-use QR invitation valid for 90 seconds and blocked from screenshots. A short code must be confirmed on both screens.
 - **Only paired devices connect.** Each device remembers the other's public-key fingerprint and speaks TLS 1.3 with that pin. An advertisement or discovered name never adds trust.
-- **Every incoming file needs approval.** The receiver shows the sender, filename and size before **Accept** or **Decline**.
+- **Every transfer needs approval.** The receiver sees the sender, first filename, file count and total size before choosing **Accept** or **Decline**.
 - **Integrity is checked.** The receiver verifies SHA-256 and reports completion only when it matches. FTX v1 uses checkpointed chunks and immediate acknowledgement from the receiver.
 - **No accounts, ads or telemetry service.** There is no cloud component, analytics SDK or upload quota. File content stays on your local network.
 - **Small permission surface.** Android declares no location permission. Camera access is asked only when scanning a pairing code; local-network access is asked when a LAN action first needs it. QR invitations are protected from screenshots.
@@ -163,10 +161,10 @@ These are the measured numbers on the development pair: **OnePlus 12** and a **W
 |:--|:--|
 | **Rust engine** (`crates/`) | FTX v1 protocol, TLS 1.3 transport, identity and trust store, pairing protocol, discovery, chunking, checkpoints, SHA-256 verification, compression and CLI. |
 | **Android app** (`apps/android/`) | Native Android UI and Camera2/ZXing local QR scanning, QR hosting, permissions, saved devices, Wi-Fi band detection, color modes and JNI bridge. |
-| **Windows app** (`apps/windows/`) | WPF interface, saved devices, QR/SAS pairing, nearby search, receive consent, live progress and the portable desktop wrapper around `ftx.exe`. |
+| **Windows app** (`apps/windows/`) | WPF interface, saved devices, QR/SAS pairing, nearby search, receive consent, live progress and native DLL integration. |
 | **Tools** (`tools/`) | Disposable phone-peer and emulator test harnesses used to verify both sides without touching normal app data. |
 
-The Android app calls the shared Rust engine through JNI. The Windows app launches `ftx.exe` beside it. Both share the same wire protocol and cryptography code.
+The Android app calls the shared Rust engine through JNI. The Windows development build uses `fastshare_engine.dll` for transfers and `ftx.exe` for pairing, identity, trust, discovery and fallback. Both share the same wire protocol and cryptography code.
 
 ## Build from source
 
@@ -222,6 +220,6 @@ MITNC-1.0 is not the standard MIT license and is not OSI-approved open source. T
 ---
 
 <p align="center">
-  <strong>FastShare 0.4.0</strong> &middot; Local file sharing for Android and Windows<br>
+  <strong>FastShare</strong> &middot; Local file sharing for Android and Windows<br>
   <sub>Not affiliated with Apple, Google, Samsung or Microsoft. Other product names are mentioned only for comparison.</sub>
 </p>
