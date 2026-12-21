@@ -140,6 +140,13 @@ $siblingFtx = Join-Path $binDir 'ftx.exe'
 if ([IO.Path]::GetFullPath($sourceFtx) -ne [IO.Path]::GetFullPath($siblingFtx)) {
     Copy-Item -LiteralPath $sourceFtx -Destination $siblingFtx -Force
 }
+$nativeEngine = Join-Path (Split-Path -Parent $sourceFtx) 'ftx_cli.dll'
+$nativeTarget = Join-Path $binDir 'fastshare_engine.dll'
+if (Test-Path -LiteralPath $nativeEngine -PathType Leaf) {
+    if ($nativeEngine -ne $nativeTarget) { Copy-Item -LiteralPath $nativeEngine -Destination $nativeTarget -Force }
+} elseif (Test-Path -LiteralPath $nativeTarget) {
+    throw 'Stale fastshare_engine.dll in output directory. Rebuild the engine or choose a clean output directory.'
+}
 $sourceHash = (Get-FileHash -LiteralPath $sourceFtx -Algorithm SHA256).Hash
 $siblingHash = (Get-FileHash -LiteralPath $siblingFtx -Algorithm SHA256).Hash
 if ($sourceHash -ne $siblingHash) {

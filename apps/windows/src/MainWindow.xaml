@@ -1376,6 +1376,7 @@
         <StackPanel Grid.Column="3" Margin="10,0,0,0" VerticalAlignment="Center">
           <TextBlock x:Name="StatusTitle" AutomationProperties.AutomationId="StatusTitle" Text="Ready" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}"/>
           <TextBlock x:Name="StatusDetail" AutomationProperties.AutomationId="StatusDetail" FontSize="12" Foreground="{DynamicResource C_536380}" TextWrapping="Wrap" LineHeight="17" Margin="0,1,0,0" Visibility="Collapsed"/>
+          <Button x:Name="ExportProof" Content="Export signed receipt" HorizontalAlignment="Left" Style="{StaticResource SecondaryButton}" Margin="0,6,0,0" Visibility="Collapsed"/>
           <Button x:Name="CopyReceipt" Content="Copy receipt" HorizontalAlignment="Left" Style="{StaticResource SecondaryButton}" Margin="0,6,0,0" Visibility="Collapsed"/>
           <ProgressBar x:Name="TransferProgress" Style="{StaticResource ThinProgress}" Visibility="Collapsed" Margin="0,7,0,0" Width="320" Minimum="0" Maximum="100" HorizontalAlignment="Left" AutomationProperties.Name="Transfer progress"/>
         </StackPanel>

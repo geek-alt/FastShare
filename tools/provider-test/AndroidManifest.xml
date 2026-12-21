@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.fastshare.providertrial">
+<uses-sdk android:minSdkVersion="26" android:targetSdkVersion="37"/>
+<application android:allowBackup="false" android:label="FastShare provider test">
+<provider android:name="com.fastshare.app.ProviderTrial$Fixture" android:authorities="com.fastshare.providertrial.documents" android:exported="true" android:permission="android.permission.MANAGE_DOCUMENTS" android:grantUriPermissions="true">
+<intent-filter><action android:name="android.content.action.DOCUMENTS_PROVIDER"/></intent-filter>
+</provider>
+</application>
+<instrumentation android:name="com.fastshare.app.ProviderTrial" android:targetPackage="com.fastshare.providertrial"/>
+</manifest>

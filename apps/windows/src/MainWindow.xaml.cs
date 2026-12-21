@@ -306,6 +306,8 @@ namespace FastShare.Windows
         private bool _offerDeclined;
         private bool _offerTimedOut;
         private string _activePeerPin;
+        private string[] _activeTrustedPins;
+        private string _signedReceipt;
         private OwnedUsbMapping _usbMapping;
         private CancellationTokenSource _usbCloseCts;
         private string _usbCleanupWarning;
@@ -492,6 +494,14 @@ namespace FastShare.Windows
             _successGlint3Scale = Find<ScaleTransform>("SuccessGlint3Scale");
             _statusTitle = Find<TextBlock>("StatusTitle");
             _statusDetail = Find<TextBlock>("StatusDetail");
+            Find<Button>("ExportProof").Click += delegate {
+                if (_signedReceipt == null) return;
+                var picker = new Microsoft.Win32.SaveFileDialog { FileName = _signedReceipt,
+                    Filter = "Signed FastShare receipt|*.fsreceipt", DefaultExt = ".fsreceipt" };
+                if (picker.ShowDialog() != true) return;
+                try { File.Copy(Path.Combine(_paths.IdentityDirectory, "receipts", _signedReceipt), picker.FileName, false); }
+                catch (Exception) { MessageBox.Show(this, "Choose an unused filename in a writable folder."); }
+            };
             Find<Button>("CopyReceipt").Click += delegate {
                 try { Clipboard.SetText(_statusDetail.Text); }
                 catch (System.Runtime.InteropServices.COMException) { MessageBox.Show(this, "Clipboard unavailable. Try again."); }
@@ -696,11 +706,9 @@ namespace FastShare.Windows
             _visibleCheckBox.Unchecked += OnVisibleToNearbyChanged;
             _receiveNearbyButton.Click += OnReceiveNearbyClick;
             Find<Button>("QuickListen").Click += async delegate {
-                if (!CanInteractWithForm() || _mode != OperationKind.Send) return;
-                var id = _selectedDeviceId;
-                SelectMode(OperationKind.Receive);
-                if (_selectedDeviceId == id && _deviceStore.Find(id) != null)
-                    await ReceiveNearbyAsync();
+                if (!CanInteractWithForm() || _deviceStore.Devices.Count == 0) return;
+                if (_mode != OperationKind.Receive) SelectMode(OperationKind.Receive);
+                await ReceiveNearbyAsync(true);
             };
             _appearanceButton.Click += OnAppearanceButtonClick;
             _appearanceDismissLayer.MouseLeftButtonDown += OnAppearanceDismissMouseDown;
@@ -1882,10 +1890,10 @@ namespace FastShare.Windows
             DeviceProfile selected = _deviceStore.Find(_selectedDeviceId);
             string destination = EffectiveReceiveDestination();
             var shortcut = Find<Button>("QuickListen");
-            shortcut.Visibility = _mode == OperationKind.Send && selected != null &&
-                _transport == TransportKind.Wifi && !_offlineMode && string.IsNullOrEmpty(_filePath)
+            shortcut.Visibility = !_busy && _deviceStore.Devices.Count > 0 &&
+                _transport == TransportKind.Wifi && !_offlineMode && (_mode == OperationKind.Receive || string.IsNullOrEmpty(_filePath))
                 ? Visibility.Visible : Visibility.Collapsed;
-            shortcut.Content = selected == null ? "" : "Receive from " + selected.Name + " · 10 min";
+            shortcut.Content = "Receive from any trusted device · 10 min";
             _receiveNearbyDestinationText.Text = "Saves to " + destination + ". Existing files are never overwritten.";
             _receiveNearbyDestinationText.ToolTip = destination;
 
@@ -2125,7 +2133,9 @@ namespace FastShare.Windows
         /// --advertise (FastShare-PC) on normal Wi-Fi Receive. No redundant review, no new trust,
         /// no visibility outside this receive, and every offered file still requires Accept.
         /// </summary>
-        internal async Task<bool> ReceiveNearbyAsync()
+        internal Task<bool> ReceiveNearbyAsync() { return ReceiveNearbyAsync(false); }
+
+        private async Task<bool> ReceiveNearbyAsync(bool anyTrusted)
         {
             if (!CanInteractWithForm()) return false;
             if (_mode != OperationKind.Receive || _transport != TransportKind.Wifi || _offlineMode)
@@ -2133,7 +2143,7 @@ namespace FastShare.Windows
                 SetStatus(StatusKind.Idle, "Receive nearby needs normal Wi-Fi", "Switch to Receive on Wi-Fi with Offline Wi-Fi and USB off, then choose Receive nearby. Nothing was started.");
                 return false;
             }
-            DeviceProfile saved = _deviceStore.Find(_selectedDeviceId);
+            DeviceProfile saved = anyTrusted ? _deviceStore.Devices.FirstOrDefault() : _deviceStore.Find(_selectedDeviceId);
             if (saved == null)
             {
                 if (_deviceStore.Devices.Count == 0)
@@ -2195,6 +2205,7 @@ namespace FastShare.Windows
             raw.LocalIp = localIp;
             raw.Port = port;
             raw.PeerPin = saved.Pin;
+            if (anyTrusted) raw.TrustedPins = _deviceStore.Devices.Select(d => d.Pin).ToArray();
             raw.DestinationDirectory = destination;
             raw.Advertise = true; // this explicit tap is the visibility opt-in for this receive only
             raw.Offline = false;
@@ -2206,9 +2217,9 @@ namespace FastShare.Windows
                 return false;
             }
 
-            PersistSavedSelection(saved.Pin);
+            if (!anyTrusted) PersistSavedSelection(saved.Pin);
             _quickReceiveActive = true;
-            _quickReceivePeerName = saved.Name;
+            _quickReceivePeerName = anyTrusted ? "trusted devices" : saved.Name;
             _visibilityTimedOut = false;
             UpdateReceiveNearbyUi();
             UpdateInteractionState();
@@ -3033,6 +3044,8 @@ namespace FastShare.Windows
             _lastStatusDetail = detail;
             _statusTitle.Text = title ?? string.Empty;
             _statusDetail.Text = detail ?? string.Empty;
+            Find<Button>("ExportProof").Visibility = kind == StatusKind.Success && _signedReceipt != null
+                ? Visibility.Visible : Visibility.Collapsed;
             Find<Button>("CopyReceipt").Visibility = kind == StatusKind.Success && _statusDetail.Text.Contains("\nSHA-256: ")
                 ? Visibility.Visible : Visibility.Collapsed;
             _statusDetail.Visibility = string.IsNullOrEmpty(detail) ? Visibility.Collapsed : Visibility.Visible;
@@ -4446,6 +4459,8 @@ namespace FastShare.Windows
             _usbCleanupWarning = null;
             _visibilityTimedOut = false;
             _activeAdvertise = request.Advertise;
+            _activeTrustedPins = request.TrustedPins;
+            _signedReceipt = null;
             _activePeerPin = request.PeerPin;
             _offerTimer.Stop();
             _offerPending = false;
@@ -4466,7 +4481,7 @@ namespace FastShare.Windows
             UpdateReceiveNearbyUi();
             _progressTimer.Start();
 
-            bool wasManual = _deviceStore.Find(_selectedDeviceId) == null;
+            bool wasManual = request.TrustedPins == null && _deviceStore.Find(_selectedDeviceId) == null;
             string enginePath = ResolveEnginePath();
             if (enginePath == null)
             {
@@ -4555,7 +4570,7 @@ namespace FastShare.Windows
                 }
             }
             if (result.Kind == StatusKind.Success && result.Detail != null && result.Detail.Contains("\nSHA-256: "))
-                result.Detail += "\nPeer public key fingerprint: " + request.PeerPin;
+                result.Detail += "\nPeer public key fingerprint: " + _activePeerPin;
             SetStatus(result.Kind, result.Title, result.Detail);
             if (result.Kind == StatusKind.Success && wasManual)
             {
@@ -4754,6 +4769,7 @@ namespace FastShare.Windows
 
                 session = start.Session;
                 ProcessOutcome outcome = await session.ReadAsync(parser, OnEngineEventFromPump);
+                _signedReceipt = parser.SignedReceipt;
                 if (_closing) return null;
                 return EngineActions.InterpretTransferOutcome(request.Kind, outcome, parser);
             }
@@ -4840,6 +4856,7 @@ namespace FastShare.Windows
                     }
                     EngineOutputParser parser = new EngineOutputParser();
                     ProcessOutcome outcome = await session.ReadAsync(parser, OnEngineEventFromPump);
+                    _signedReceipt = parser.SignedReceipt;
                     if (_closing) return null;
                     return EngineActions.InterpretTransferOutcome(request.Kind, outcome, parser);
                 }
@@ -4877,6 +4894,7 @@ namespace FastShare.Windows
                     {
                         await readTask;
                         if (_closing) return null;
+                        _signedReceipt = parser.SignedReceipt;
                         return EngineActions.InterpretTransferOutcome(request.Kind, outcomeBox[0], parser);
                     }
                     if (_closing)
@@ -4919,6 +4937,7 @@ namespace FastShare.Windows
                     SetWorkingFrame("Waiting for the phone over USB", "Phone port " + request.PhonePort + " now reaches 127.0.0.1:" + request.Port + ". Start sending on the phone and keep the USB cable connected.", 0.0, false);
                     await readTask;
                     if (_closing) return null;
+                    _signedReceipt = parser.SignedReceipt;
                     return EngineActions.InterpretTransferOutcome(request.Kind, outcomeBox[0], parser);
                 }
             }
@@ -5118,6 +5137,12 @@ namespace FastShare.Windows
         {
             if (engineEvent == null || _offerPending || _offerDecisionSent || _closing || !_busy) return;
             if (engineEvent.OfferCount < 1 || string.IsNullOrEmpty(engineEvent.OfferPath)) return;
+            if (_activeTrustedPins != null) {
+                string actual = _activeTrustedPins.Length == 1 ? _activeTrustedPins[0] : engineEvent.AuthenticatedPin;
+                if (actual == null || !_activeTrustedPins.Contains(actual, StringComparer.OrdinalIgnoreCase)
+                    || _deviceStore.FindByPin(actual) == null) { _session?.Cancel(); return; }
+                _activePeerPin = actual;
+            }
             DeviceProfile known = string.IsNullOrEmpty(_activePeerPin) ? null : _deviceStore.FindByPin(_activePeerPin);
             string safeName = FastShareValidation.SanitizeOfferFileName(engineEvent.OfferPath);
             int count = engineEvent.OfferCount;
@@ -5130,6 +5155,8 @@ namespace FastShare.Windows
                 ? "This saved sender offered you a file. Nothing is saved unless you accept, and only a verified transfer counts as complete."
                 : "A phone that is not saved on this PC offered you a file. Accept only if you trust it; nothing is saved unless you accept.";
             _offerFromValue.Text = known != null ? known.Name + " \u00b7 saved sender" : "Unsaved sender \u00b7 not in Devices";
+            if (_activeTrustedPins != null && known != null)
+                _offerFromValue.Text += " · " + _activePeerPin.Substring(0, 8);
             _offerFileValue.Text = count > 1
                 ? safeName + "  (+" + (count - 1).ToString(System.Globalization.CultureInfo.InvariantCulture) + " more)"
                 : safeName;

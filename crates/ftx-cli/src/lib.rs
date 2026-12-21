@@ -8,3 +8,7 @@ pub mod failover;
 pub mod guarded_sender;
 pub mod local_ip;
 pub mod watch;
+#[cfg(all(windows, not(test)))]
+mod vpn;
+#[cfg(all(windows, not(test)))]
+mod native;

@@ -9,6 +9,10 @@ require-hybrid = []
 pq-identity = ["require-hybrid"]
 
 [dependencies]
+anyhow.workspace = true
+hex.workspace = true
+ftx-core = { path = "../ftx-core" }
+aws-lc-rs = "1"
 rcgen.workspace = true
 rustls.workspace = true
 sha2.workspace = true

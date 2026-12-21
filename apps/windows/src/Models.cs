@@ -40,6 +40,7 @@ namespace FastShare.Windows
         public int OfflinePrefix { get; set; }
         public string PeerPin { get; set; }
         public string FilePath { get; set; }
+        public string[] TrustedPins { get; set; }
         public bool SendFolder { get; set; }
         public string[] ExtraFiles { get; set; }
         public string SelectionLabel => SendFolder ? "Folder and contents" :
@@ -63,6 +64,7 @@ namespace FastShare.Windows
                 OfflinePrefix = OfflinePrefix,
                 PeerPin = PeerPin,
                 FilePath = FilePath,
+                TrustedPins = TrustedPins == null ? null : (string[])TrustedPins.Clone(),
                 SendFolder = SendFolder,
                 ExtraFiles = ExtraFiles == null ? null : (string[])ExtraFiles.Clone(),
                 DestinationDirectory = DestinationDirectory
@@ -127,6 +129,7 @@ namespace FastShare.Windows
         public int OfferCount { get; set; }
         public long OfferTotalBytes { get; set; }
         public string OfferPath { get; set; }
+        public string AuthenticatedPin { get; set; }
     }
 
     public sealed class EngineFileResult

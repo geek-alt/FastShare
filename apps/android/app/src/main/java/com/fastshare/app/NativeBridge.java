@@ -45,6 +45,9 @@ public final class NativeBridge {
 
     /** Generate the local identity if needed and return its SPKI fingerprint (hex). */
     public static native String identity(String identityDir);
+    // Read on the transfer worker only: state belongs to this JNI thread.
+    static native String authenticatedPin();
+    static native String signedReceipt();
 
     /**
      * Poll byte progress of the current regular FTX send or receive.

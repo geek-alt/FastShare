@@ -682,6 +682,10 @@ dependencies = [
 name = "ftx-transport"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "aws-lc-rs",
+ "ftx-core",
+ "hex",
  "rcgen",
  "rustls",
  "sha2",

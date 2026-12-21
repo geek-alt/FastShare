@@ -17,6 +17,8 @@
 
 ---
 
+**Development branch · 0.6.0** — [Native folders, trusted-device receiving, signed receipts and physical Wi-Fi measurements](docs/DEVELOPMENT-0.6.md). These changes are under test. The public download links below still point to the existing releases.
+
 ## What is FastShare?
 
 FastShare is a local file-sharing app for **Android and Windows**. Pair two devices with a one-time QR code, choose a file, and the receiver explicitly accepts it. Files travel over your local Wi-Fi using pinned TLS 1.3. There is no account, no upload quota and no cloud storage.

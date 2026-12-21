@@ -1,13 +1,14 @@
 # FastShare for Windows
 
-WPF desktop front end for FastShare 0.5.0-preview. It runs the shared native engine `ftx.exe` next to `FastShare.exe`.
+FastShare 0.6.0 development build. Keep `FastShare.exe`, `fastshare_engine.dll` and `ftx.exe` together. The x64 UI runs normal transfers in process. Pairing, discovery, identity and trust operations still use the CLI.
 
 ## What it does
 
 - **Pair phone** displays a one-time QR invitation (with an explicit code confirmation on the PC).
 - Remembers saved phones by public-key pin; a sole saved phone is selected automatically at startup, multiple saved phones restore the last explicit selection.
+- **Receive from any trusted device** accepts offers from the saved pin list for one session and identifies the actual sender before approval.
 - **Receive nearby** starts pinned TLS receive for a saved phone with a bounded ten-minute Wi-Fi advertisement; every incoming file still requires Accept/Decline. **Visible to nearby phones** is an explicit manual visibility option, never automatic.
-- Send flow: choose or drop files, select **Folder as ZIP**, or use **Paste text**, then choose the saved phone, optionally **Find nearby** to refresh the address, review the file/device summary and confirm **Send now**.
+- Send flow: choose or drop files, select **Folder**, or use **Paste text**, then choose the saved phone, optionally **Find nearby** to refresh the address, review the file/device summary and confirm **Send now**.
 - Rate display uses decimal MB/s from actual rolling byte counts; stalled transfers do not show stale speed or ETA.
 - Shows the active Wi-Fi band and hardware capability popup; 2.4 GHz gets a yellow warning with a recommendation.
 - Color modes beside **My key**: Default, Red–green, Blue–yellow, High contrast.
@@ -15,7 +16,7 @@ WPF desktop front end for FastShare 0.5.0-preview. It runs the shared native eng
 
 The default quick-receive folder is `%USERPROFILE%\Downloads\FastShare`; existing files are never overwritten. The engine uses existing routes and firewall policy. A newly extracted copy at a new path may trigger a Windows Firewall prompt.
 
-Multiple files travel as a single ZIP. Text travels as a UTF-8 note. After success, **Copy receipt** copies the displayed result, key exchange, peer fingerprint, timestamp and SHA-256.
+Folders and multi-file selections stream directly by default, with ZIP as an option. [Signed receipt instructions](../../docs/DEVELOPMENT-0.6.md#independent-receipt-verification). Text travels as a UTF-8 note. After success, **Copy receipt** copies the displayed result, key exchange, peer fingerprint, timestamp and SHA-256.
 
 ## Build and test
 
@@ -26,7 +27,7 @@ cargo build --locked --offline --release -p ftx-cli
 powershell -NoProfile -File apps/windows/run-tests.ps1
 ```
 
-The script compiles with the installed .NET Framework 4.8 WPF assemblies and Roslyn `csc.dll`, runs the offline checks, and writes `FastShare.exe`, `FastShare.Tests.exe` and `ftx.exe` into `apps/windows/bin-next/`. It does not touch firewall rules, network profiles, running transfers or installed copies. Run `apps/windows/run-tests.ps1 -SkipBuild` to reuse the last build.
+The script compiles with the installed .NET Framework 4.8 WPF assemblies and Roslyn `csc.dll`, runs the offline checks, and writes `FastShare.exe`, `FastShare.Tests.exe`, `fastshare_engine.dll` and `ftx.exe` into `apps/windows/bin-next/`. It does not touch firewall rules, network profiles, running transfers or installed copies. Run `apps/windows/run-tests.ps1 -SkipBuild` to reuse the last build.
 
 ## Source layout
 

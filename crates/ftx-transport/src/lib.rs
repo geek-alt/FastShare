@@ -3,6 +3,7 @@
 //! Phase 3 uses self-signed device certificates and explicit peer pins. The
 //! Phase 4 pairing flow replaces the manual fingerprint exchange.
 
+pub mod receipt;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
@@ -372,14 +373,14 @@ impl ServerCertVerifier for PinnedServerCertVerifier {
 
 #[derive(Debug)]
 pub struct PinnedClientCertVerifier {
-    expected: [u8; 32],
+    expected: Vec<[u8; 32]>,
     provider: Arc<CryptoProvider>,
 }
 
 impl PinnedClientCertVerifier {
     pub fn new(expected: [u8; 32]) -> Self {
         Self {
-            expected,
+            expected: vec![expected],
             provider: provider(),
         }
     }
@@ -398,7 +399,7 @@ impl ClientCertVerifier for PinnedClientCertVerifier {
     ) -> Result<ClientCertVerified, rustls::Error> {
         let actual = spki_fingerprint(end_entity.as_ref())
             .map_err(|error| rustls::Error::General(error.to_string()))?;
-        if actual != self.expected {
+        if !self.expected.contains(&actual) {
             return Err(rustls::Error::General("peer fingerprint mismatch".into()));
         }
         Ok(ClientCertVerified::assertion())

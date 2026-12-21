@@ -378,7 +378,30 @@ fn finish(result: std::thread::Result<Result<String, BridgeError>>) -> Result<St
     }
 }
 
+thread_local! {
+    static AUTH_PIN: std::cell::RefCell<String> = Default::default();
+    static PROOF: std::cell::RefCell<String> = Default::default();
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastshare_app_NativeBridge_authenticatedPin(mut env: JNIEnv, _: JClass) -> jstring {
+    respond(&mut env, Ok(AUTH_PIN.with(|v|v.borrow().clone())))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastshare_app_NativeBridge_signedReceipt(mut env: JNIEnv, _: JClass) -> jstring {
+    respond(&mut env, Ok(PROOF.with(|v|v.borrow().clone())))
+}
+
+fn save_proof(stream:&mut ftx_transport::TlsStream, id:&Identity, outcome:&TransferOutcome, dir:&str) {
+    if let Ok(Some(path))=ftx_transport::receipt::finish(stream,id,outcome,Path::new(dir)) {
+        PROOF.with(|v|*v.borrow_mut()=path.file_name().unwrap().to_string_lossy().into_owned());
+    }
+}
+
 fn reset_status() {
+    AUTH_PIN.with(|v|v.borrow_mut().clear());
+    PROOF.with(|v|v.borrow_mut().clear());
     PROGRESS_DONE.store(0, Ordering::SeqCst);
     PROGRESS_TOTAL.store(0, Ordering::SeqCst);
     PREP_AUTHENTICATED.store(0, Ordering::SeqCst);
@@ -505,7 +528,7 @@ pub extern "system" fn Java_com_fastshare_app_NativeBridge_sendSelection(
             .map_err(|error| BridgeError(format!("setting TCP_NODELAY: {error}")))?;
         tune_socket(&stream);
         set_stream_io_timeouts(&stream, HANDSHAKE_IO_TIMEOUT)?;
-        let mut stream = ftx_transport::connect(stream, identity, peer)
+        let mut stream = ftx_transport::receipt::connect(stream, &identity, peer)
             .map_err(|error| BridgeError(format!("TLS connect: {error}")))?;
         mark_authenticated();
         set_tls_io_timeouts(&stream, TRANSFER_IDLE_TIMEOUT)?;
@@ -520,6 +543,7 @@ pub extern "system" fn Java_com_fastshare_app_NativeBridge_sendSelection(
             )
         })
         .map_err(|error| BridgeError(format!("send error: {error}")))?;
+        save_proof(&mut stream,&identity,&outcome,&identity_dir);
         Ok(outcome_lines(&outcome, &stream, peer))
     })));
     respond(&mut env, result)
@@ -613,6 +637,7 @@ fn run_handshake_interruptible<T: Send + 'static>(
     }
 }
 
+#[cfg(test)]
 fn accept_tls_interruptible(
     stream: TcpStream,
     identity: Identity,
@@ -633,7 +658,7 @@ fn connect_tls_offline_interruptible(
     peer: [u8; 32],
 ) -> Result<ftx_transport::TlsStream, BridgeError> {
     let result = run_handshake_interruptible(
-        move || ftx_transport::connect(stream, identity, peer),
+        move || ftx_transport::receipt::connect(stream, &identity, peer),
         SocketScope::Offline,
         "offline transfer stopped",
     )?;
@@ -651,8 +676,12 @@ fn receive_on(
     scope: SocketScope,
     offline: Option<OfflineNetwork>,
 ) -> Result<String, BridgeError> {
-    let peer = ftx_transport::parse_fingerprint(peer_fingerprint)
-        .map_err(|error| BridgeError(format!("invalid fingerprint: {error}")))?;
+    if peer_fingerprint.contains(',') && (consent.is_none() || offline.is_some() || bind_host != "0.0.0.0") {
+        fail!("multiple pins require LAN consent");
+    }
+    let peers = peer_fingerprint.split(',').map(ftx_transport::parse_fingerprint)
+        .collect::<Result<Vec<_>,_>>().map_err(|e|BridgeError(format!("invalid fingerprint: {e}")))?;
+    if peers.is_empty() || peers.len()>64 { fail!("invalid trusted device count"); }
     std::fs::create_dir_all(out_dir)
         .map_err(|error| BridgeError(format!("creating {out_dir}: {error}")))?;
     scope.reset_stop();
@@ -711,7 +740,11 @@ fn receive_on(
     if scope.is_stopped() {
         fail!("receiver stopped");
     }
-    let mut stream = accept_tls_interruptible(stream, identity, peer, scope)?;
+    let signer=identity.clone();
+    let (mut stream,peer)=run_handshake_interruptible(
+        move || ftx_transport::receipt::accept(stream,&signer,peers),scope,"receiver stopped"
+    )?.map_err(|e|BridgeError(format!("TLS accept: {e}")))?;
+    AUTH_PIN.with(|v|*v.borrow_mut()=hex32(peer));
     if scope.is_stopped() {
         fail!("receiver stopped");
     }
@@ -750,6 +783,7 @@ fn receive_on(
         }),
     }
     .map_err(|error| BridgeError(format!("receive error: {error}")))?;
+    save_proof(&mut stream,&identity,&outcome,identity_dir);
     Ok(outcome_lines(&outcome, &stream, peer))
 }
 
@@ -996,7 +1030,7 @@ pub extern "system" fn Java_com_fastshare_app_NativeBridge_sendOfflineSelection(
             .map_err(|error| BridgeError(format!("setting TCP_NODELAY: {error}")))?;
         tune_socket(&stream);
         set_stream_io_timeouts(&stream, HANDSHAKE_IO_TIMEOUT)?;
-        let mut stream = connect_tls_offline_interruptible(stream, identity, peer)?;
+        let mut stream = connect_tls_offline_interruptible(stream, identity.clone(), peer)?;
         if SocketScope::Offline.is_stopped() {
             fail!("offline transfer stopped");
         }
@@ -1013,6 +1047,7 @@ pub extern "system" fn Java_com_fastshare_app_NativeBridge_sendOfflineSelection(
             )
         })
         .map_err(|error| BridgeError(format!("send error: {error}")))?;
+        save_proof(&mut stream,&identity,&outcome,&identity_dir);
         Ok(outcome_lines(&outcome, &stream, peer))
     })));
     respond(&mut env, result)

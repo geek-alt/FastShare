@@ -119,6 +119,11 @@ public class MainActivity extends Activity {
     private static final int REQUEST_SAVE_TREE = 1013;
     private int pendingTreeGeneration = -1;
     private Button quickListen;
+    private static final int REQUEST_EXPORT_RECEIPT = 1014;
+    private static final int PERMISSION_ANY_TRUSTED = 24;
+    private boolean listeningToTrusted;
+    private String currentProof;
+    private File pendingProof;
     private static final int REQUEST_FILE = 1001;
     private static final int REQUEST_LOCAL_NETWORK = 1002;
     private static final int REQUEST_SAVE_COPY = 1003;
@@ -287,6 +292,11 @@ public class MainActivity extends Activity {
     private String activeReceiveName = "";
     private final Runnable nearbyVisibilityTimeout = () -> {
         if (visibleNearby) {
+            if (listeningToTrusted && this.receiving) {
+                if (NativeBridge.preparation()[0] == 0) stopReceiving();
+                else disableNearbyVisibility(true, null);
+                return;
+            }
             disableNearbyVisibility(true, "Nearby visibility ended after 10 minutes — receiver is still listening only for your selected device.");
         }
     };
@@ -1401,7 +1411,7 @@ public class MainActivity extends Activity {
                         ? "Receiving — waiting for the " + (pcWording ? "PC" : "other device") + " to connect…"
                         : "Sending — connecting…");
                 if (receive) {
-                    String targetName = selectedPeer == null ? "the paired sender" : selectedPeer.name;
+                    String targetName = listeningToTrusted ? "a trusted device" : selectedPeer == null ? "the paired sender" : selectedPeer.name;
                     String detail;
                     if (usb) {
                         detail = "Listening on 127.0.0.1:9440 over USB — waiting for "
@@ -1636,13 +1646,10 @@ public class MainActivity extends Activity {
         quickListen = FastShareUi.quietButton(this, "Receive nearby", FastShareUi.MUTED, FastShareUi.PRIMARY);
         quickListen.setVisibility(View.GONE);
         quickListen.setOnClickListener(v -> {
-            if (selectedPeer == null || connectionMode != ConnectionMode.LAN || offlineSessionBusy()
-                    || isModeSwitchBlocked() || currentMode != MODE_SEND) return;
-            String pin = selectedPeer.pin;
+            if (trustedPeers == null || trustedPeers.size() == 0 || connectionMode != ConnectionMode.LAN
+                    || isModeSwitchBlocked() || scanning) return;
             setMode(MODE_RECEIVE, true);
-            if (currentMode == MODE_RECEIVE && selectedPeer != null && pin.equals(selectedPeer.pin)) {
-                onReceiveNearbyClicked();
-            }
+            if (currentMode == MODE_RECEIVE) requestLocalNetworkFor(PERMISSION_ANY_TRUSTED, null, null, null);
         });
         deviceSection.addView(quickListen);
         return deviceSection;
@@ -1694,7 +1701,7 @@ public class MainActivity extends Activity {
             setTextIfChanged(receiveNearbyButton, active
                     ? NearbyPolicy.STOP_NEARBY_LABEL : NearbyPolicy.RECEIVE_NEARBY_LABEL);
             receiveNearbyButton.setContentDescription(active
-                    ? "Stop nearby visibility. Receiver keeps listening only for your selected saved device."
+                    ? (listeningToTrusted ? "Stop nearby listening" : "Stop nearby visibility. Receiver keeps listening only for your selected saved device.")
                     : "Receive nearby on standard Wi-Fi, visible for up to 10 minutes; every offer still asks.");
             applyReceiveNearbyButtonStyle(active);
             boolean idleBlocked = pairingActive || savingReceived || preparing || transferring
@@ -1707,7 +1714,9 @@ public class MainActivity extends Activity {
         if (nearbyHelperView != null) {
             String selectedName = selectedPeer == null ? null : selectedPeer.name;
             String helper;
-            if (active && selectedName != null) {
+            if (active && listeningToTrusted) {
+                helper = "Visible to nearby devices. Only trusted devices can offer files. Accept each transfer.";
+            } else if (active && selectedName != null) {
                 String phoneName = nameField == null || nameField.getText() == null
                         ? "" : sanitize(nameField.getText().toString());
                 helper = "Visible on this Wi-Fi as " + phoneName
@@ -1747,6 +1756,11 @@ public class MainActivity extends Activity {
             return;
         }
         if (visibleNearby && (activeReceiveAdvertised || nearbyDeadlineMs > 0L)) {
+            if (listeningToTrusted && receiving) {
+                if (NativeBridge.preparation()[0] == 0) stopReceiving();
+                else disableNearbyVisibility(true, null);
+                return;
+            }
             disableNearbyVisibility(true,
                     "Nearby visibility off — receiver is still listening only for your selected device.");
             return;
@@ -1903,6 +1917,12 @@ public class MainActivity extends Activity {
     /** Async NSD registration failure while nearby ready is on: guide and stop visibility only. */
     private void handleNearbyAdvertiseFailure(String reason) {
         boolean wasVisible = visibleNearby || activeReceiveAdvertised;
+        if (listeningToTrusted && receiving && wasVisible) {
+            if (NativeBridge.preparation()[0] == 0) stopReceiving();
+            else disableNearbyVisibility(true, null);
+            status("Nearby discovery stopped. " + reason);
+            return;
+        }
         mainHandler.removeCallbacks(nearbyVisibilityTimeout);
         nearbyDeadlineMs = 0L;
         visibleNearby = false;
@@ -3887,10 +3907,10 @@ public class MainActivity extends Activity {
             rebuildDeviceCards(localSubnet, nowElapsed);
         }
         if (quickListen != null) {
-            boolean show = selectedPeer != null && send && !usb && !offlineSessionBusy()
+            boolean show = trustedPeers != null && trustedPeers.size() > 0 && !usb && !offlineSessionBusy()
                     && !isModeSwitchBlocked() && preparedSource == null && !preparing;
             quickListen.setVisibility(show ? View.VISIBLE : View.GONE);
-            if (show) setTextIfChanged(quickListen, "Receive nearby from " + selectedPeer.name + " · 10 min");
+            if (show) setTextIfChanged(quickListen, "Receive from any trusted device · 10 min");
         }
         boolean savedSelected = selectedPeer != null;
         int savedCount = trustedPeers == null ? 0 : trustedPeers.size();
@@ -6989,8 +7009,8 @@ public class MainActivity extends Activity {
                 return false;
             } catch (RuntimeException error) {
                 clearPendingLocalNetwork();
-                dispatchPermissionAction(action, invitation, target, source, true);
-                return true;
+                dispatchPermissionAction(action, invitation, target, source, false);
+                return false;
             }
         }
         dispatchPermissionAction(action, invitation, target, source, true);
@@ -7025,6 +7045,15 @@ public class MainActivity extends Activity {
                     toast("Local-network permission denied");
                     status("Cannot start receive: local-network permission denied.");
                 }
+                break;
+            case PERMISSION_ANY_TRUSTED:
+                if (allowed && !isModeSwitchBlocked() && currentMode == MODE_RECEIVE
+                        && connectionMode == ConnectionMode.LAN && trustedPeers != null && trustedPeers.size() > 0) {
+                    visibleNearby = true;
+                    startReceivingInternal(true, true);
+                    if (!receiving) visibleNearby = false;
+                    refreshVisibilityPanelUi();
+                } else status("Nearby receiver did not start. Check local network access.");
                 break;
             case PERMISSION_ACTION_NEARBY:
                 if (allowed) {
@@ -7728,7 +7757,8 @@ public class MainActivity extends Activity {
                 String result = runNativeTransfer(source.documents == null ? source.file.getAbsolutePath() : null, source.documents,
                         target.host, target.port, target.pin, target.usb, target.offline);
                 LocalStager.delete(source);
-                runOnUiThread(() -> finishTransfer(result));
+                String proof = NativeBridge.signedReceipt();
+                runOnUiThread(() -> { currentProof = proof; finishTransfer(result); });
             });
         } catch (RejectedExecutionException error) {
             transferring = false;
@@ -7777,7 +7807,8 @@ public class MainActivity extends Activity {
                     LocalStager.deleteTree(dir);
                 }
                 final String finalResult = result;
-                runOnUiThread(() -> finishTransfer(finalResult));
+                String proof = NativeBridge.signedReceipt();
+                runOnUiThread(() -> { currentProof = proof; finishTransfer(finalResult); });
             });
         } catch (RejectedExecutionException error) {
             transferring = false;
@@ -7851,6 +7882,19 @@ public class MainActivity extends Activity {
 
     private void completionStatus(String result, String fallback) {
         java.util.regex.Matcher receipt = RECEIPT.matcher(result);
+        final String proof = currentProof;
+        if (proof != null && proof.matches("[0-9a-f]{64}\\.fsreceipt")) {
+            status("Verified · Tap to export signed receipt");
+            statusView.setOnClickListener(v -> {
+                pendingProof = new File(new File(identityDir, "receipts"), proof);
+                try {
+                    startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream")
+                        .putExtra(Intent.EXTRA_TITLE, proof), REQUEST_EXPORT_RECEIPT);
+                } catch (RuntimeException unavailable) { pendingProof = null; toast("Document picker unavailable"); }
+            });
+            return;
+        }
         if (!receipt.find()) { status(fallback); return; }
         String exchange = receipt.group(1);
         String details = result.substring(receipt.end()).trim() + "\n" + java.time.Instant.now()
@@ -8071,7 +8115,11 @@ public class MainActivity extends Activity {
         startReceivingInternal(true);
     }
 
-    private void startReceivingInternal(final boolean requireApproval) {
+    private void startReceivingInternal(boolean requireApproval) {
+        startReceivingInternal(requireApproval, false);
+    }
+
+    private void startReceivingInternal(boolean requireApproval, boolean anyTrusted) {
         if (receiving) {
             return;
         }
@@ -8101,8 +8149,17 @@ public class MainActivity extends Activity {
             status("Cannot start receive: Offline Wi-Fi isn't ready yet.");
             return;
         }
-        String pin = effectivePin();
-        if (!validPin(pin)) {
+        List<String> pins = new ArrayList<>();
+        if (anyTrusted) {
+            if (offline || usb || !requireApproval || !visibleNearby) return;
+            for (TrustedPeers.Peer peer : trustedPeers.all()) {
+                if (!validPin(peer.pin)) return;
+                pins.add(peer.pin);
+            }
+            if (pins.isEmpty()) return;
+        }
+        String pin = anyTrusted ? String.join(",", pins) : effectivePin();
+        if (!anyTrusted && !validPin(pin)) {
             boolean pcWord = pairingPcWording();
             String word = pcWord ? "PC" : "device";
             boolean manualEmpty = selectedPeer == null && (pinField == null
@@ -8159,11 +8216,12 @@ public class MainActivity extends Activity {
             status("Cannot start receive: the received-files folder is not usable.");
             return;
         }
-        final TrustedPeers.Peer chosenPeer = selectedPeer;
+        final TrustedPeers.Peer chosenPeer = anyTrusted ? null : selectedPeer;
+        listeningToTrusted = anyTrusted;
         receiving = true;
         stoppingReceive = false;
         activeReceiveUsb = usb;
-        activeReceiveManualPin = chosenPeer == null;
+        activeReceiveManualPin = !anyTrusted && chosenPeer == null;
         activeReceivePin = pin.toLowerCase(Locale.US);
         activeReceivePort = port;
         activeReceiveName = name;
@@ -8208,7 +8266,7 @@ public class MainActivity extends Activity {
         } else if (advertiseOnLan && requireApproval && visibleNearby) {
             status("Receive nearby on — visible as " + name
                     + " on this Wi-Fi for up to 10 minutes. Only "
-                    + (selectedPeer == null ? "your selected saved device" : selectedPeer.name)
+                    + (anyTrusted ? "trusted devices" : selectedPeer == null ? "your selected saved device" : selectedPeer.name)
                     + " can send; every offer asks.");
             armNearbyVisibilityDeadline();
             refreshVisibilityPanelUi();
@@ -8260,7 +8318,7 @@ public class MainActivity extends Activity {
                         output = NativeBridge.receiveApproved(receivePort, outDir.getAbsolutePath(),
                                 identityDir, journalPath, senderPin, usb,
                                 (firstName, fileCount, totalBytes) -> requestOfferConfirmation(
-                                        offerGen, senderPin, firstName, fileCount, totalBytes));
+                                        offerGen, anyTrusted ? NativeBridge.authenticatedPin() : senderPin, firstName, fileCount, totalBytes));
                     } else if (usb) {
                         output = NativeBridge.receiveUsb(receivePort, outDir.getAbsolutePath(),
                                 identityDir, journalPath, senderPin);
@@ -8283,7 +8341,8 @@ public class MainActivity extends Activity {
                 }
                 // Parsing and filesystem verification run here, off the UI thread.
                 final ReceiveVerification verification = verifyReceiveOutput(result, outDir);
-                runOnUiThread(() -> finishReceive(result, outDir, verification));
+                String proof = NativeBridge.signedReceipt();
+                runOnUiThread(() -> { currentProof = proof; finishReceive(result, outDir, verification); });
             });
         } catch (RejectedExecutionException error) {
             receiving = false;
@@ -8403,7 +8462,8 @@ public class MainActivity extends Activity {
                 || isFinishing() || isDestroyed()) {
             return false;
         }
-        final String senderName = localSenderName(peerPin);
+        if (listeningToTrusted && (trustedPeers == null || trustedPeers.find(peerPin) == null)) return false;
+        final String senderName = localSenderName(peerPin) + " · " + peerPin.substring(0, 8);
         final IncomingOffer offer = IncomingOffer.sanitize(firstName, count, totalBytes);
         final CountDownLatch latch = new CountDownLatch(1);
         synchronized (offerLock) {
@@ -9343,6 +9403,21 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        if (requestCode == REQUEST_EXPORT_RECEIPT) {
+            File source = pendingProof;
+            pendingProof = null;
+            Uri target = data == null ? null : data.getData();
+            if (source != null && resultCode == RESULT_OK && target != null && "content".equals(target.getScheme())) {
+                exportExecutor.execute(() -> {
+                    try (java.io.OutputStream out = getContentResolver().openOutputStream(target, "wt")) {
+                        if (out == null) throw new IOException();
+                        java.nio.file.Files.copy(source.toPath(), out);
+                    } catch (Exception failed) { runOnUiThread(() -> toast("Receipt export failed")); return; }
+                    runOnUiThread(() -> toast("Signed receipt exported"));
+                });
+            }
+            return;
+        }
         if (requestCode == REQUEST_SAVE_TREE) {
             int generation = pendingTreeGeneration;
             pendingTreeGeneration = -1;
@@ -9700,6 +9775,7 @@ public class MainActivity extends Activity {
         if (transferPathView != null) {
             transferPathView.setAppActive(false);
         }
+        if (listeningToTrusted && receiving && !offerDialogActive && NativeBridge.preparation()[0] == 0) stopReceiving();
         if (visibleNearby || activeReceiveAdvertised) {
             // Stop nearby visibility when backgrounded; never interrupt the pinned
             // receiver or any active authentication/transfer.

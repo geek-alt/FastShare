@@ -504,6 +504,13 @@ namespace FastShare.Windows
 
             // LAN visibility is a receive-only, Wi-Fi-LAN-only choice. USB and Offline Wi-Fi never advertise.
             result.Advertise = !send && input.Transport == TransportKind.Wifi && input.Advertise && !result.Offline;
+            if (input.TrustedPins != null) {
+                if (!result.Advertise || input.TrustedPins.Length < 1 || input.TrustedPins.Length > 256)
+                { error = "Choose trusted devices for nearby receive."; return false; }
+                foreach (string p in input.TrustedPins)
+                    if (!IsNormalizedPin(p)) { error = "Invalid trusted device key."; return false; }
+                result.TrustedPins = (string[])input.TrustedPins.Clone();
+            }
 
             if (send)
             {

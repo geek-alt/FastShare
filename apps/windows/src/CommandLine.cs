@@ -156,7 +156,7 @@ namespace FastShare.Windows
             arguments.Add("--confirm-offer");
             AddOfflineGuard(arguments, normalized);
             arguments.Add("--peer");
-            arguments.Add(normalized.PeerPin);
+            arguments.Add(normalized.TrustedPins == null ? normalized.PeerPin : string.Join(",", normalized.TrustedPins));
             arguments.Add("--tls");
             arguments.Add("--identity");
             arguments.Add(paths.IdentityDirectory);

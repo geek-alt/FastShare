@@ -145,6 +145,7 @@ namespace FastShare.Windows
         private readonly string _workingDirectory;
         private readonly bool _leaveInputOpen;
         private readonly object _gate = new object();
+        private NativeTransfer _native;
         private Process _process;
         private bool _startAttempted;
         private bool _disposed;
@@ -184,6 +185,10 @@ namespace FastShare.Windows
         {
             if (_startAttempted) return false;
             _startAttempted = true;
+            if (NativeTransfer.Available(_command)) {
+                _native = new NativeTransfer(_command);
+                return true;
+            }
             Process process = new Process();
             try
             {
@@ -240,6 +245,7 @@ namespace FastShare.Windows
         /// </summary>
         public bool WriteInputLine(string line)
         {
+            if (_native != null) return _native.Decide(line);
             Process process;
             lock (_gate)
             {
@@ -260,6 +266,7 @@ namespace FastShare.Windows
 
         public Task<ProcessOutcome> ReadAsync(EngineOutputParser parser, Action<EngineEvent> onEvent)
         {
+            if (_native != null) return _native.Run(parser, onEvent);
             Process process;
             lock (_gate)
             {
@@ -485,6 +492,7 @@ namespace FastShare.Windows
         public void Cancel()
         {
             _cancelRequested = true;
+            if (_native != null) { _native.Cancel(); return; }
             Process process;
             lock (_gate)
             {
@@ -502,6 +510,7 @@ namespace FastShare.Windows
 
         public bool WaitForExit(int milliseconds)
         {
+            if (_native != null) return _native.Wait(milliseconds);
             Process process;
             lock (_gate)
             {
@@ -520,6 +529,7 @@ namespace FastShare.Windows
 
         public void Dispose()
         {
+            if (_native != null) { _native.Cancel(); return; }
             Process process;
             lock (_gate)
             {
@@ -561,6 +571,8 @@ namespace FastShare.Windows
 
         private readonly List<EngineFileResult> _files = new List<EngineFileResult>();
 
+        private string authenticatedPin;
+        public string SignedReceipt { get; private set; }
         private string exchange;
         private string digest;
         public string Receipt { get; private set; }
@@ -583,6 +595,15 @@ namespace FastShare.Windows
         {
             if (string.IsNullOrEmpty(line)) return null;
 
+            if (line.StartsWith("FTX_TRUSTED ", StringComparison.Ordinal) && !OfferSeen) {
+                var pin = line.Substring("FTX_TRUSTED ".Length);
+                authenticatedPin = IsHexRange(pin, 64, 64) ? pin : null;
+                return null;
+            }
+            if (Regex.IsMatch(line, @"\AFTX_RECEIPT [a-f0-9]{64}\.fsreceipt\z")) {
+                SignedReceipt = line.Substring("FTX_RECEIPT ".Length);
+                return null;
+            }
             if (line == "key-exchange X25519MLKEM768" || line == "key-exchange X25519" || line == "key-exchange other")
             {
                 exchange = line.Substring("key-exchange ".Length);
@@ -655,7 +676,7 @@ namespace FastShare.Windows
                 }
                 if (relativePath.Length == 0) return null;
                 OfferSeen = true;
-                return new EngineEvent { Kind = EngineEventKind.Offer, OfferCount = count, OfferTotalBytes = total, OfferPath = relativePath };
+                return new EngineEvent { Kind = EngineEventKind.Offer, OfferCount = count, OfferTotalBytes = total, OfferPath = relativePath, AuthenticatedPin = authenticatedPin };
             }
 
             Match counters = CounterLineRegex.Match(line);
