@@ -377,8 +377,19 @@ pub enum CoreError {
     Unsupported(String),
 }
 
+mod tree;
+pub use tree::scan_folder;
+
+/// A seekable document provider. Each call returns an independently owned
+/// read handle positioned at the start; never retain an entire folder of fds.
+pub trait DocumentSource: std::fmt::Debug + Send + Sync {
+    fn open(&self, index: usize) -> io::Result<File>;
+}
+
 #[derive(Debug, Clone)]
 pub struct SendConfig {
+    pub relative_names: Option<Vec<String>>,
+    pub documents: Option<Arc<dyn DocumentSource>>,
     pub transfer_id: [u8; 16],
     pub sender_label: Option<String>,
     pub resume: bool,
@@ -391,6 +402,8 @@ pub struct SendConfig {
 impl Default for SendConfig {
     fn default() -> Self {
         Self {
+            relative_names: None,
+            documents: None,
             transfer_id: random_id16(),
             sender_label: None,
             resume: false,
@@ -518,10 +531,37 @@ pub struct TransferOutcome {
 
 #[derive(Clone)]
 struct SourceFile {
+    input: Input,
     path: PathBuf,
     entry: ManifestEntry,
     size: u64,
     sha256: [u8; 32],
+}
+
+#[derive(Clone)]
+struct Input {
+    parent_depth: usize,
+    index: usize,
+    documents: Option<Arc<dyn DocumentSource>>,
+}
+
+impl Input {
+    fn open(&self, path: &Path) -> Result<File, CoreError> {
+        if let Some(provider) = &self.documents {
+            let mut file = provider.open(self.index)?;
+            if !file.metadata()?.is_file() {
+                return Err(CoreError::Unsupported("document must be a regular file; use ZIP for virtual documents".into()));
+            }
+            std::io::Seek::rewind(&mut file)?;
+            return Ok(file);
+        }
+        // Recheck the selected tree on every reopen, including after consent.
+        for parent in path.ancestors().skip(1).take(self.parent_depth) {
+            tree::check_link(&fs::symlink_metadata(parent)?)?;
+        }
+        tree::regular(path)?;
+        Ok(File::open(path)?)
+    }
 }
 
 /// Send files over a single reliable byte stream.
@@ -560,9 +600,21 @@ fn send_files_inner<R: Read + Write>(
     let measure = config.measure.as_deref();
     let rolling_ack = rolling_ack_enabled();
     let prepare_start = Instant::now();
+    let names = match &config.relative_names {
+        Some(names) if names.len() == files.len() => names.clone(),
+        Some(_) => return Err(CoreError::Invalid("source count mismatch".into())),
+        None => files.iter().map(|p| p.file_name().and_then(|n| n.to_str())
+            .map(str::to_owned).ok_or_else(|| CoreError::Invalid("invalid file name".into())))
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    let validated = validate_path_set(names.iter().map(String::as_str), local_platform())?;
+    let inputs: Vec<Input> = (0..files.len()).map(|index| Input {
+        parent_depth: validated[index].segments.len() - 1,
+        index, documents: config.documents.clone(),
+    }).collect();
     let resume_manifest = if config.resume {
         Some(build_resume_manifest(
-            files,
+            files, &validated, &inputs,
             journal.ok_or_else(|| CoreError::Invalid("resume requires a sender journal".into()))?,
         )?)
     } else {
@@ -578,7 +630,7 @@ fn send_files_inner<R: Read + Write>(
                 resume.transfer_id,
             )
         } else {
-            let (sources, entries, total_bytes, manifest_digest) = build_manifest(files, measure)?;
+            let (sources, entries, total_bytes, manifest_digest) = build_manifest(files, &validated, &inputs, measure)?;
             (
                 sources,
                 entries,
@@ -981,6 +1033,7 @@ fn receive_files_inner<R: Read + Write>(
         .map(|entry| entry.relative_path.as_str())
         .collect();
     validate_path_set(paths, platform)?;
+    for entry in &entries { tree::check_destination(destination, &entry.relative_path)?; }
     if let Some(consent) = current_offer_consent() {
         if !consent(
             entries[0].relative_path.as_str(),
@@ -1357,7 +1410,7 @@ fn sample_hashes(
             let candidate = last.saturating_mul(index) / 7;
             indexes.insert(candidate);
         }
-        let mut handle = File::open(&source.path)?;
+        let mut handle = source.input.open(&source.path)?;
         for index in indexes {
             if index > last {
                 continue;
@@ -1444,6 +1497,7 @@ fn receive_resume<R: Read + Write>(
             .committed_path
             .clone()
             .unwrap_or_else(|| file.relative_path.clone());
+        tree::check_destination(destination, &relative)?;
         let final_path = destination.join(&relative);
         let digest = if final_path.is_file() {
             hash_file(&final_path).ok()
@@ -1812,7 +1866,7 @@ fn send_one_file<S: Read + Write>(
         if let Some(measure) = measure {
             measure.stage("file_start", "running", None);
         }
-        let mut file = File::open(&source.path)?;
+        let mut file = source.input.open(&source.path)?;
         if current_start > 0 {
             file.seek(SeekFrom::Start(current_start))?;
         }
@@ -2175,6 +2229,7 @@ fn receive_one_file<R: Read + Write>(
         progress.begin_file(entry.size, start_offset);
     }
 
+    tree::check_destination(destination, &entry.relative_path)?;
     if collision_policy == COLLISION_SKIP {
         let final_path = destination.join(&entry.relative_path);
         if final_path.exists() {
@@ -2251,7 +2306,7 @@ fn receive_one_file<R: Read + Write>(
     } else {
         let journal = journal
             .ok_or_else(|| CoreError::Invalid("resume requires a receiver journal".into()))?;
-        if fs::metadata(&staging).map(|meta| meta.len()).unwrap_or(0) < start_offset {
+        if tree::regular(&staging)?.len() < start_offset {
             return Err(CoreError::Invalid(
                 "staging file is shorter than the durable offset".into(),
             ));
@@ -2267,7 +2322,7 @@ fn receive_one_file<R: Read + Write>(
         StreamingSha256::deserialize(&state)?
     };
     let mut file = if start_offset == 0 {
-        File::create(&staging)?
+        fs::OpenOptions::new().write(true).create_new(true).open(&staging)?
     } else {
         std::fs::OpenOptions::new()
             .read(true)
@@ -2665,6 +2720,7 @@ fn receive_one_file<R: Read + Write>(
     }
 
     let publish_start = Instant::now();
+    tree::check_destination(destination, &entry.relative_path)?;
     let (final_path, committed_relative) = unique_destination(destination, &entry.relative_path)?;
     if let Some(parent) = final_path.parent() {
         fs::create_dir_all(parent)?;
@@ -2680,6 +2736,7 @@ fn receive_one_file<R: Read + Write>(
     }
     maybe_fault(FaultPoint::BeforeCommit, entry.size, fault_plan);
     let rename_start = Instant::now();
+    tree::check_destination(destination, &committed_relative)?;
     fs::rename(&staging, &final_path)?;
     if let Some(measure) = measure {
         let rename_ns = rename_start.elapsed().as_nanos() as u64;
@@ -2739,6 +2796,8 @@ struct ResumeManifest {
 
 fn build_resume_manifest(
     files: &[PathBuf],
+    validated: &[ftx_path::ValidatedPath],
+    inputs: &[Input],
     journal: &Journal,
 ) -> Result<ResumeManifest, CoreError> {
     let transfer = journal
@@ -2757,21 +2816,18 @@ fn build_resume_manifest(
     let mut sources = Vec::with_capacity(files.len());
     let mut entries = Vec::with_capacity(files.len());
     let mut total_bytes = 0u64;
-    for path in files {
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| CoreError::Invalid("file name is not UTF-8".into()))?;
+    for ((path, validated), input) in files.iter().zip(validated).zip(inputs) {
+        let name = &validated.normalized;
         let stored = by_path.remove(name).ok_or_else(|| {
             CoreError::Invalid(format!("{name} is not part of the previous transfer"))
         })?;
-        let metadata = fs::metadata(path)?;
+        let metadata = input.open(path)?.metadata()?;
         if metadata.len() != stored.expected_size {
             return Err(CoreError::Invalid(format!(
                 "{name} changed size since the previous transfer"
             )));
         }
-        let sha256 = hash_file_with_progress(path, preparation.as_mut())?;
+        let sha256 = hash_reader(input.open(path)?, preparation.as_mut())?;
         if sha256.as_slice() != stored.expected_sha256.as_slice() {
             return Err(CoreError::Invalid(format!(
                 "{name} changed content since the previous transfer"
@@ -2789,6 +2845,7 @@ fn build_resume_manifest(
         };
         total_bytes = checked_total_bytes(total_bytes, stored.expected_size)?;
         sources.push(SourceFile {
+            input: input.clone(),
             path: path.clone(),
             entry: entry.clone(),
             size: stored.expected_size,
@@ -2840,31 +2897,16 @@ fn build_resume_manifest(
 
 fn build_manifest(
     files: &[PathBuf],
+    validated: &[ftx_path::ValidatedPath],
+    inputs: &[Input],
     measure: Option<&Measure>,
 ) -> Result<(Vec<SourceFile>, Vec<ManifestEntry>, u64, Bytes), CoreError> {
-    let mut names = Vec::with_capacity(files.len());
-    for path in files {
-        let metadata = fs::metadata(path)?;
-        if !metadata.is_file() {
-            return Err(CoreError::Unsupported(format!(
-                "only regular files are supported in Phase 1: {}",
-                path.display()
-            )));
-        }
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| CoreError::Invalid("file name is not UTF-8".into()))?;
-        names.push(name.to_string());
-    }
-    let validated = validate_path_set(names.iter().map(String::as_str), local_platform())?;
-
     // Determine the logical byte total before hashing so preparation progress
     // always starts at (0, total).
     let mut sizes = Vec::with_capacity(files.len());
     let mut planned_total = 0u64;
-    for path in files {
-        let size = fs::metadata(path)?.len();
+    for (path,input) in files.iter().zip(inputs) {
+        let size = input.open(path)?.metadata()?.len();
         planned_total = checked_total_bytes(planned_total, size)?;
         sizes.push(size);
     }
@@ -2877,9 +2919,9 @@ fn build_manifest(
     let mut sources = Vec::with_capacity(files.len());
     let mut entries = Vec::with_capacity(files.len());
     let mut total_bytes = 0u64;
-    for ((path, validated), size) in files.iter().zip(validated).zip(sizes) {
+    for (((path, validated), size), input) in files.iter().zip(validated).zip(sizes).zip(inputs) {
         let hash_start = Instant::now();
-        let sha256 = hash_file_with_progress(path, preparation.as_mut())?;
+        let sha256 = hash_reader(input.open(path)?, preparation.as_mut())?;
         if let Some(measure) = measure {
             let hash_ns = hash_start.elapsed().as_nanos() as u64;
             measure.update(|counters| counters.hash_sha256_ns += hash_ns);
@@ -2898,6 +2940,7 @@ fn build_manifest(
         };
         total_bytes = checked_total_bytes(total_bytes, size)?;
         sources.push(SourceFile {
+            input: input.clone(),
             path: path.clone(),
             entry: entry.clone(),
             size,
@@ -3373,14 +3416,13 @@ fn unexpected(frame: Frame, expected: FrameType) -> CoreError {
 }
 
 fn hash_file(path: &Path) -> Result<[u8; 32], CoreError> {
-    hash_file_with_progress(path, None)
+    hash_reader(File::open(path)?, None)
 }
 
-fn hash_file_with_progress(
-    path: &Path,
+fn hash_reader(
+    mut file: File,
     mut preparation: Option<&mut PreparationProgress>,
 ) -> Result<[u8; 32], CoreError> {
-    let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {

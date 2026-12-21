@@ -98,6 +98,8 @@ namespace FastShare.Windows.Tests
                         SetField(window, "_filePath", file);
                         InvokePrivate(window, "UpdateChooserState");
                         Pump(window);
+                        var grid = (Grid)FindSimpleCard(window, pixel.Id).Content;
+                        Check.True(grid.Children.OfType<Button>().Any(b => (string)b.Content == "Send now"), "saved card offers explicit direct send after selection");
                         Check.Equal("Choose a phone", Ui<Button>(window, "PrimaryButton").Content as string, "after choosing a file the primary asks for a phone");
                         Click(Ui<Button>(window, "PrimaryButton"));
                         Pump(window);

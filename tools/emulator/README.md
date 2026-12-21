@@ -11,4 +11,6 @@ To run a similar check:
 3. Place the dex and JNI library under `/data/local/tmp/` on both emulators and run `dalvikvm -Djava.library.path=<dir> -cp <dir>/classes.dex com.fastshare.app.EmulatorPeer host|guest <self-ip> <peer-ip> <prefix>`.
 4. Drive the host and guest standard-input lines as a controller: `URI ...`, `CODE ...` / `MATCH`, then `READY ...` / `LISTEN` / `SEND`.
 
-The actual shipped app was additionally installed on both emulators to verify the UI pairing flow; see the validation document.
+Run four rounds after pairing: guest to host (decline), guest to host (accept), host to guest (accept), then guest to host (accept the two-file tree). Match the sender's READY digest against the receiver's RECEIVED digest for each accepted round. The fourth round checks the second file separately and verifies that both descriptors were reopened. Wait for DONE from both peers.
+
+The tree test uses ParcelFileDescriptor with disposable local files. Testing the Android system document picker, provider grants and folder export requires a separate app-level run.

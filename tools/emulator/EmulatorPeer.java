@@ -63,22 +63,40 @@ public final class EmulatorPeer {
         new TrustedPeers(store).remember(pin,other,PeerAddress.format(peer,9440),1);
         expect(new TrustedPeers(store).find(pin).name.equals(other),"saved");
         send("PAIRED "+pin);
-        for(int round=0;round<3;round++){
+        for(int round=0;round<4;round++){
             final boolean accept=round!=0;
             final String tag="trial"+round;
-            final String name=tag+".bin";
-            final int size=4_194_317+round;
+            final boolean tree=round==3;
+            final String name=tree?"Album/one/photo.bin":tag+".bin";
+            final String second="Album/two/photo.bin";
+            final int size=tree ? 131_079 : 4_194_317+round;
             int port=19832+round;
             if(host==(round==2)){
-                File f=new File(name);
+                File f=new File(tag+".bin");
                 byte[] data=new byte[size];
                 new java.util.Random(81+round).nextBytes(data);
                 Files.write(f.toPath(),data);
                 send("READY "+digest(f));
                 expect("SEND".equals(read()),"send gate");
-                String response=NativeBridge.send(peer,port,pin,"id",tag+".sqlite",new String[]{f.getAbsolutePath()});
+                String response;
+                if(tree) {
+                    File otherFile = new File(tag+"-2.bin");
+                    Files.write(otherFile.toPath(), new byte[]{1,2,3});
+                    int[] opens = new int[2];
+                    response=NativeBridge.sendSelection(peer,port,pin,"id",tag+".sqlite",
+                        new String[]{name,second},index->{
+                            opens[index]++;
+                            try(android.os.ParcelFileDescriptor fd = android.os.ParcelFileDescriptor.open(
+                                index==0?f:otherFile, android.os.ParcelFileDescriptor.MODE_READ_ONLY)) {
+                                return fd.detachFd();
+                            }
+                        });
+                    expect(opens[0]>=2 && opens[1]>=2,"reopened documents");
+                } else {
+                    response=NativeBridge.send(peer,port,pin,"id",tag+".sqlite",new String[]{f.getAbsolutePath()});
+                }
                 expect(response.startsWith(accept?"OK":"ERR"),"sender");
-                if(accept) expect(response.contains("receipt X25519MLKEM768 "+digest(f)+" "+pin+"\n"),"send receipt");
+                if(accept && !tree) expect(response.contains("receipt X25519MLKEM768 "+digest(f)+" "+pin+"\n"),"send receipt");
                 send("SENT");
             }else{
                 File out=new File(tag);
@@ -86,12 +104,13 @@ public final class EmulatorPeer {
                 send("LISTEN");
                 boolean[] offered={false};
                 String response=NativeBridge.receiveApproved(port,tag,"id",tag+".sqlite",pin,false,(n,c,s)->{
-                    offered[0]=name.equals(n)&&c==1&&s==size;
+                    offered[0]=name.equals(n)&&c==(tree?2:1)&&s==(tree?size+3:size);
                     return offered[0]&&accept;
                 });
                 File output=new File(out,name);
                 expect(offered[0] && response.startsWith(accept?"OK":"ERR") && output.exists()==accept,"receive");
-                if(accept) expect(response.contains("receipt X25519MLKEM768 "+digest(output)+" "+pin+"\n"),"receive receipt");
+                if(accept && !tree) expect(response.contains("receipt X25519MLKEM768 "+digest(output)+" "+pin+"\n"),"receive receipt");
+                if(tree) expect(java.util.Arrays.equals(Files.readAllBytes(new File(out,second).toPath()),new byte[]{1,2,3}),"nested file");
                 send("RECEIVED "+(accept?digest(output):"DECLINED"));
             }
         }

@@ -234,16 +234,77 @@ fn text(env: &mut JNIEnv, value: JString) -> Result<String, BridgeError> {
         .map_err(|error| BridgeError(format!("invalid JNI string: {error}")))
 }
 
+// The Java object owns URI grants; only one read-only descriptor crosses
+// the bridge at a time. The blocking send never outlives this global ref.
+#[cfg(target_os = "android")]
+struct AndroidDocuments {
+    vm: JavaVM,
+    plan: GlobalRef,
+}
+
+#[cfg(target_os = "android")]
+impl std::fmt::Debug for AndroidDocuments {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AndroidDocuments")
+    }
+}
+
+#[cfg(target_os = "android")]
+impl ftx_core::DocumentSource for AndroidDocuments {
+    fn open(&self, index: usize) -> io::Result<std::fs::File> {
+        use std::os::fd::FromRawFd;
+        let mut env = self.vm.attach_current_thread().map_err(io::Error::other)?;
+        let result = env.call_method(self.plan.as_obj(), "detachReadFd", "(I)I",
+                                     &[JValue::Int(index as jint)]);
+        let fd = match result.and_then(|value| value.i()) {
+            Ok(fd) if fd >= 0 => fd,
+            _ => {
+                let _ = env.exception_clear();
+                return Err(io::Error::other("document unavailable; reselect or use ZIP"));
+            }
+        };
+        // SAFETY: DocumentPlan.detachReadFd calls ParcelFileDescriptor.detachFd
+        // on a fresh open and transfers exclusive ownership to this File.
+        Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+    }
+}
+
+fn send_config(env: &mut JNIEnv, plan: JObject, files: &[String]) -> Result<SendConfig, BridgeError> {
+    if plan.is_null() {
+        return Ok(SendConfig::default());
+    }
+    #[cfg(target_os = "android")]
+    {
+        let docs = AndroidDocuments {
+            vm: env.get_java_vm().map_err(|_| BridgeError("document VM unavailable".into()))?,
+            plan: env.new_global_ref(plan).map_err(|_| BridgeError("document plan unavailable".into()))?,
+        };
+        Ok(SendConfig {
+            relative_names: Some(files.to_vec()),
+            documents: Some(Arc::new(docs)),
+            ..Default::default()
+        })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (env, files);
+        Err(BridgeError("document plans require Android".into()))
+    }
+}
+
 fn string_array(env: &mut JNIEnv, values: JObjectArray) -> Result<Vec<String>, BridgeError> {
     let length = env
         .get_array_length(&values)
         .map_err(|error| BridgeError(format!("invalid JNI array: {error}")))?;
+    if length > 10_000 { fail!("too many documents"); }
     let mut items = Vec::with_capacity(length as usize);
     for index in 0..length {
         let value = env
             .get_object_array_element(&values, index)
             .map_err(|error| BridgeError(format!("invalid JNI array element: {error}")))?;
-        items.push(text(env, JString::from(value))?);
+        let value = env.auto_local(JString::from(value));
+        let name = env.get_string(&value).map_err(|_| BridgeError("invalid document name".into()))?;
+        items.push(name.into());
     }
     Ok(items)
 }
@@ -411,7 +472,7 @@ pub extern "system" fn Java_com_fastshare_app_NativeBridge_preparation(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_fastshare_app_NativeBridge_send(
+pub extern "system" fn Java_com_fastshare_app_NativeBridge_sendSelection(
     mut env: JNIEnv,
     _class: JClass,
     host: JString,
@@ -420,6 +481,7 @@ pub extern "system" fn Java_com_fastshare_app_NativeBridge_send(
     identity_dir: JString,
     journal: JString,
     files: JObjectArray,
+    documents: JObject,
 ) -> jstring {
     let result = finish(catch_unwind(AssertUnwindSafe(|| {
         reset_status();
@@ -449,8 +511,8 @@ pub extern "system" fn Java_com_fastshare_app_NativeBridge_send(
         set_tls_io_timeouts(&stream, TRANSFER_IDLE_TIMEOUT)?;
         let journal = Journal::open(Path::new(&journal_path))
             .map_err(|error| BridgeError(format!("journal error: {error}")))?;
+        let config = send_config(&mut env, documents, &files)?;
         let sources: Vec<PathBuf> = files.into_iter().map(PathBuf::from).collect();
-        let config = SendConfig::default();
         let outcome = progress_scope(|| {
             ftx_core::with_preparation(
                 |hashed, total| report_preparation(hashed, total),
@@ -891,7 +953,7 @@ fn offline_endpoints_match(stream: &TcpStream, local_ip: Ipv4Addr, host: Ipv4Add
 /// preparation, timeouts and journal as regular send. No offer consent on a
 /// sender. `stopOffline` cancels this scoped socket and handshake.
 #[no_mangle]
-pub extern "system" fn Java_com_fastshare_app_NativeBridge_sendOffline(
+pub extern "system" fn Java_com_fastshare_app_NativeBridge_sendOfflineSelection(
     mut env: JNIEnv,
     _class: JClass,
     local_ip: JString,
@@ -902,6 +964,7 @@ pub extern "system" fn Java_com_fastshare_app_NativeBridge_sendOffline(
     identity_dir: JString,
     journal: JString,
     files: JObjectArray,
+    documents: JObject,
 ) -> jstring {
     let result = finish(catch_unwind(AssertUnwindSafe(|| {
         reset_status();
@@ -941,8 +1004,8 @@ pub extern "system" fn Java_com_fastshare_app_NativeBridge_sendOffline(
         set_tls_io_timeouts(&stream, TRANSFER_IDLE_TIMEOUT)?;
         let journal = Journal::open(Path::new(&journal_path))
             .map_err(|error| BridgeError(format!("journal error: {error}")))?;
+        let config = send_config(&mut env, documents, &files)?;
         let sources: Vec<PathBuf> = files.into_iter().map(PathBuf::from).collect();
-        let config = SendConfig::default();
         let outcome = progress_scope(|| {
             ftx_core::with_preparation(
                 |hashed, total| report_preparation(hashed, total),

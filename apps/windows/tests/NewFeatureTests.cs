@@ -27,6 +27,30 @@ namespace FastShare.Windows.Tests
             RegisterUsb(suite);
             RegisterNearbyAndOffer(suite);
             RegisterDropFiles(suite);
+            suite.Add("Native selection keeps folder intent explicit and validates every file", delegate {
+                using (var temp = new TempDir("selection"))
+                {
+                    var paths = new EnginePaths(Path.Combine(temp.Path, "profile"));
+                    string engine = RequireEngine();
+                    var request = new TransferRequest { Kind = OperationKind.Send, LocalIp = "192.168.1.10",
+                        PeerIp = "192.168.1.50", Port = 9440, PeerPin = Pin, FilePath = temp.Path };
+                    Check.Throws<ArgumentException>(() => FtxCommandBuilder.BuildSend(request, paths, engine), "no accidental recursion");
+                    request.SendFolder = true;
+                    var folder = FtxCommandBuilder.BuildSend(request.Clone(), paths, engine);
+                    Check.True(folder.Arguments.Contains("--folder"), "explicit folder");
+                    request.SendFolder = false;
+                    request.FilePath = Path.Combine(temp.Path, "one.txt");
+                    var second = Path.Combine(temp.Path, "two.txt");
+                    File.WriteAllText(request.FilePath, "one");
+                    File.WriteAllText(second, "two");
+                    request.ExtraFiles = new[] { second };
+                    var multi = FtxCommandBuilder.BuildSend(request.Clone(), paths, engine);
+                    Check.Equal(second, multi.Arguments.Last(), "second file");
+                    Check.False(multi.Arguments.Contains("--folder"), "files only");
+                    request.ExtraFiles[0] = request.FilePath;
+                    Check.Throws<ArgumentException>(() => FtxCommandBuilder.BuildSend(request, paths, engine), "duplicate leaf");
+                }
+            });
             suite.Add("Receipt requires key exchange and saved outcome", delegate {
                 var parser = new EngineOutputParser();
                 parser.ParseLine("key-exchange X25519MLKEM768");

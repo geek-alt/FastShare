@@ -113,8 +113,10 @@ namespace FastShare.Windows
             arguments.Add(paths.IdentityDirectory);
             arguments.Add("--journal");
             arguments.Add(paths.SendJournal);
+            if (normalized.SendFolder) arguments.Add("--folder");
             arguments.Add("--");
             arguments.Add(normalized.FilePath);
+            if (normalized.ExtraFiles != null) arguments.AddRange(normalized.ExtraFiles);
             // FASTSHARE_PROGRESS=1 is attached to this child only by FtxSession.
             return new FtxCommand(enginePath, arguments.ToArray(), true);
         }

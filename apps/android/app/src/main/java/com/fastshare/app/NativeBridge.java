@@ -13,6 +13,11 @@ public final class NativeBridge {
         System.loadLibrary("ftx_jni");
     }
 
+    interface DocumentOpener {
+        /** Returns a newly detached descriptor owned exclusively by the caller. */
+        int detachReadFd(int index) throws java.io.IOException;
+    }
+
     private NativeBridge() {
     }
 
@@ -63,13 +68,23 @@ public final class NativeBridge {
     public static native long[] preparation();
 
     /** Send files to {@code host:port} over TLS 1.3 with the pinned peer fingerprint. */
-    public static native String send(
+    public static String send(
             String host,
             int port,
             String peerFingerprint,
             String identityDir,
             String journal,
-            String[] files);
+            String[] files) {
+        return sendSelection(host, port, peerFingerprint, identityDir, journal, files, null);
+    }
+
+    static native String sendSelection(
+            String host,
+            int port,
+            String peerFingerprint,
+            String identityDir,
+            String journal,
+            String[] files, DocumentOpener documents);
 
     /** Accept one sender on {@code port}, writing files under {@code outDir}. */
     public static native String receive(
@@ -200,7 +215,7 @@ public final class NativeBridge {
      * VPN exemption. Uses the same pinned mutual TLS, progress, preparation,
      * handshake/idle timeouts and journal as {@link #send}.
      */
-    public static native String sendOffline(
+    public static String sendOffline(
             String localIp,
             int prefixLength,
             String host,
@@ -208,7 +223,19 @@ public final class NativeBridge {
             String peerFingerprint,
             String identityDir,
             String journal,
-            String[] files);
+            String[] files) {
+        return sendOfflineSelection(localIp, prefixLength, host, port, peerFingerprint, identityDir, journal, files, null);
+    }
+
+    static native String sendOfflineSelection(
+            String localIp,
+            int prefixLength,
+            String host,
+            int port,
+            String peerFingerprint,
+            String identityDir,
+            String journal,
+            String[] files, DocumentOpener documents);
 
     /**
      * Offline-only receive for an explicit Android hotspot, with mandatory

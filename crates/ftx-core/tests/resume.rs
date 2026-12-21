@@ -23,6 +23,15 @@ fn recv_expect<R: Read>(stream: &mut R, expected: FrameType) -> Frame {
 
 #[test]
 fn resumes_after_first_chunk() {
+    check_resume("resume.bin");
+}
+
+#[test]
+fn resumes_nested_path_after_first_chunk() {
+    check_resume("Photos/2026/resume.bin");
+}
+
+fn check_resume(relative: &str) {
     let source_dir = tempfile::tempdir().unwrap();
     let destination_dir = tempfile::tempdir().unwrap();
     let journal_dir = tempfile::tempdir().unwrap();
@@ -214,7 +223,10 @@ fn resumes_after_first_chunk() {
     let first = send_files_with_journal(
         &mut sender_stream,
         std::slice::from_ref(&source_path),
-        &SendConfig::default(),
+        &SendConfig {
+            relative_names: (relative != "resume.bin").then(|| vec![relative.to_owned()]),
+            ..Default::default()
+        },
         &sender_journal,
     );
     assert!(first.is_err(), "first attempt should be interrupted");
@@ -233,6 +245,7 @@ fn resumes_after_first_chunk() {
     let mut sender_stream = TcpStream::connect(address).unwrap();
     let sender_journal = Journal::open(&sender_journal_path).unwrap();
     let config = SendConfig {
+        relative_names: (relative != "resume.bin").then(|| vec![relative.to_owned()]),
         resume: true,
         ..Default::default()
     };
@@ -242,10 +255,10 @@ fn resumes_after_first_chunk() {
     let received = receiver.join().unwrap().unwrap();
     assert_eq!(sent.transfer_id, received.transfer_id);
     assert_eq!(
-        fs::read(destination_dir.path().join("resume.bin")).unwrap(),
+        fs::read(destination_dir.path().join(relative)).unwrap(),
         content
     );
-    assert_eq!(received.files[0].committed_path, "resume.bin");
+    assert_eq!(received.files[0].committed_path, relative);
 }
 
 // Local shim so the test can use the same helper name without a dependency.

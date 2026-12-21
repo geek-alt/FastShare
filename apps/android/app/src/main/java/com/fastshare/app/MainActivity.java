@@ -114,6 +114,11 @@ import java.util.concurrent.TimeUnit;
 public class MainActivity extends Activity {
     private static final String TAG = "FastShare";
     private static final int REQUEST_FOLDER = 1010;
+    private static final int REQUEST_ZIP_FOLDER = 1011;
+    private static final int REQUEST_ZIP_FILES = 1012;
+    private static final int REQUEST_SAVE_TREE = 1013;
+    private int pendingTreeGeneration = -1;
+    private Button quickListen;
     private static final int REQUEST_FILE = 1001;
     private static final int REQUEST_LOCAL_NETWORK = 1002;
     private static final int REQUEST_SAVE_COPY = 1003;
@@ -1628,6 +1633,18 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         cardsLp.topMargin = dp(10);
         deviceSection.addView(deviceCardsHost, cardsLp);
+        quickListen = FastShareUi.quietButton(this, "Receive nearby", FastShareUi.MUTED, FastShareUi.PRIMARY);
+        quickListen.setVisibility(View.GONE);
+        quickListen.setOnClickListener(v -> {
+            if (selectedPeer == null || connectionMode != ConnectionMode.LAN || offlineSessionBusy()
+                    || isModeSwitchBlocked() || currentMode != MODE_SEND) return;
+            String pin = selectedPeer.pin;
+            setMode(MODE_RECEIVE, true);
+            if (currentMode == MODE_RECEIVE && selectedPeer != null && pin.equals(selectedPeer.pin)) {
+                onReceiveNearbyClicked();
+            }
+        });
+        deviceSection.addView(quickListen);
         return deviceSection;
     }
 
@@ -3869,6 +3886,12 @@ public class MainActivity extends Activity {
             lastCardSignature = signature;
             rebuildDeviceCards(localSubnet, nowElapsed);
         }
+        if (quickListen != null) {
+            boolean show = selectedPeer != null && send && !usb && !offlineSessionBusy()
+                    && !isModeSwitchBlocked() && preparedSource == null && !preparing;
+            quickListen.setVisibility(show ? View.VISIBLE : View.GONE);
+            if (show) setTextIfChanged(quickListen, "Receive nearby from " + selectedPeer.name + " · 10 min");
+        }
         boolean savedSelected = selectedPeer != null;
         int savedCount = trustedPeers == null ? 0 : trustedPeers.size();
         if (advancedContent != null) {
@@ -4085,6 +4108,7 @@ public class MainActivity extends Activity {
         Set<String> known = knownPinSet();
         boolean busy = pairingActive || transferring || receiving || preparing || offlineStarting();
         StringBuilder signature = new StringBuilder();
+        signature.append(prepareGeneration).append(preparedSource == null ? '-' : '+');
         signature.append(currentMode == MODE_SEND ? 'S' : 'R')
                 .append(connectionMode == ConnectionMode.USB ? 'U' : 'L')
                 .append(isOfflineActive() ? 'A' : (offlineSessionBusy() ? 'B' : 'i'))
@@ -4213,6 +4237,29 @@ public class MainActivity extends Activity {
         card.setContentDescription(peer.name + ", " + label
                 + (isSelected ? ", selected" : "")
                 + ". Double tap to select, long press to rename or forget.");
+        final LocalStager.PreparedSource selection = preparedSource;
+        if (selection != null && currentMode == MODE_SEND && !busy && !scanning
+                && connectionMode == ConnectionMode.LAN && !offlineSessionBusy()
+                && (seenNearby || !peer.address.isEmpty())) {
+            for (TrustedPeers.Peer other : trustedPeers.all()) {
+                if (!other.pin.equals(peer.pin) && other.name.equalsIgnoreCase(peer.name)) return card;
+            }
+            LinearLayout actions = new LinearLayout(this);
+            actions.setOrientation(LinearLayout.VERTICAL);
+            actions.addView(card);
+            Button send = FastShareUi.secondaryButton(this, "Send now");
+            send.setContentDescription("Send now to " + peer.name);
+            send.setOnClickListener(v -> {
+                if (currentMode != MODE_SEND || preparedSource != selection || isModeSwitchBlocked()
+                        || scanning || connectionMode != ConnectionMode.LAN || trustedPeers.find(peer.pin) == null) return;
+                selectPeerInternal(peer, false);
+                Target target = readTargetOrNull();
+                if (target != null && target.savedPeer && peer.pin.equalsIgnoreCase(target.pin))
+                    onSendConfirmed(selection, target);
+            });
+            actions.addView(send);
+            return actions;
+        }
         return card;
     }
 
@@ -7005,6 +7052,11 @@ public class MainActivity extends Activity {
                     status("Not sent — the prepared file changed while waiting for permission.");
                     break;
                 }
+                if (target.savedPeer && (selectedPeer == null || !target.pin.equalsIgnoreCase(selectedPeer.pin)
+                        || trustedPeers.find(target.pin) == null)) {
+                    status("Trusted device changed — nothing sent.");
+                    break;
+                }
                 startPreparedTransfer(source, target);
                 break;
             case PERMISSION_ACTION_PAIR:
@@ -7093,7 +7145,7 @@ public class MainActivity extends Activity {
     // Share intake and local preparation
     // ---------------------------------------------------------------------
 
-    private void selectDocuments(Intent data, boolean shared) {
+    private void selectDocuments(Intent data, boolean shared, boolean zip) {
         try {
             ArrayList<Uri> files = new ArrayList<>();
             android.content.ClipData clip = data.getClipData();
@@ -7118,8 +7170,8 @@ public class MainActivity extends Activity {
                 if (file == null || !"content".equals(file.getScheme())
                         || android.text.TextUtils.isEmpty(file.getAuthority())) throw new IllegalArgumentException();
             }
-            if (files.size() == 1) prepareUri(files.get(0), shared);
-            else prepareSelection(null, new LocalStager.BundleSource(files, null, null), shared);
+            if (files.size() == 1 && !zip) prepareUri(files.get(0), shared);
+            else prepareSelection(null, new LocalStager.BundleSource(files, null, null, zip), shared);
         } catch (RuntimeException invalid) {
             toast("Choose up to 10,000 readable documents");
         }
@@ -7146,7 +7198,7 @@ public class MainActivity extends Activity {
     private void acceptShareIntent(Intent intent) {
         if (transferring || currentMode != MODE_SEND) { toast("Finish the current operation first"); return; }
         if (Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
-            selectDocuments(intent, true);
+            selectDocuments(intent, true, false);
             return;
         }
         try {
@@ -7341,7 +7393,7 @@ public class MainActivity extends Activity {
                 selectedNameView.setText("Preparing file…");
                 selectedNameView.setContentDescription("Preparing file");
                 selectedMetaView.setVisibility(View.GONE);
-                selectedStateView.setText("Copying to private staging…");
+                selectedStateView.setText("Preparing selection…");
                 UiTheme.setTextColor(selectedStateView, FastShareUi.PRIMARY);
                 changeFileButton.setEnabled(true);
                 removeButton.setEnabled(true);
@@ -7351,7 +7403,7 @@ public class MainActivity extends Activity {
                 selectedNameView.setContentDescription("Prepared file " + source.displayName);
                 selectedMetaView.setVisibility(View.VISIBLE);
                 selectedMetaView.setText(formatBytes(source.size) + " (" + source.size + " bytes)");
-                selectedStateView.setText("Prepared locally — not sent");
+                selectedStateView.setText(source.documents == null ? "Prepared locally — not sent" : "Direct · no ZIP copy");
                 UiTheme.setTextColor(selectedStateView, FastShareUi.PRIMARY);
                 changeFileButton.setEnabled(true);
                 removeButton.setEnabled(true);
@@ -7389,7 +7441,7 @@ public class MainActivity extends Activity {
             toast("Choose or share a file first");
             return;
         }
-        if (!source.file.isFile() || source.file.length() != source.size) {
+        if (source.documents == null && (!source.file.isFile() || source.file.length() != source.size)) {
             discardPreparedSource("Prepared file is no longer valid — prepare it again.");
             toast("Prepared file is no longer valid");
             return;
@@ -7673,7 +7725,7 @@ public class MainActivity extends Activity {
                         : "Sending — live progress shown above."));
         try {
             worker.execute(() -> {
-                String result = runNativeTransfer(source.file.getAbsolutePath(),
+                String result = runNativeTransfer(source.documents == null ? source.file.getAbsolutePath() : null, source.documents,
                         target.host, target.port, target.pin, target.usb, target.offline);
                 LocalStager.delete(source);
                 runOnUiThread(() -> finishTransfer(result));
@@ -7717,7 +7769,7 @@ public class MainActivity extends Activity {
                     try (FileOutputStream output = new FileOutputStream(file)) {
                         output.write(content.getBytes(StandardCharsets.UTF_8));
                     }
-                    result = runNativeTransfer(file.getAbsolutePath(),
+                    result = runNativeTransfer(file.getAbsolutePath(), null,
                             target.host, target.port, target.pin, target.usb, target.offline);
                 } catch (Throwable error) {
                     result = "ERR\n" + describe(error);
@@ -7740,8 +7792,9 @@ public class MainActivity extends Activity {
      * hard-wired to the loopback bridge (127.0.0.1:9440): no Wi-Fi lock is taken
      * and there is no fallback to any LAN address.
      */
-    private String runNativeTransfer(String path, String host, int port, String pin, boolean usb,
+    private String runNativeTransfer(String path, LocalStager.DocumentPlan documents, String host, int port, String pin, boolean usb,
                                      boolean offline) {
+        String[] files = documents == null ? new String[]{path} : documents.names();
         if (offline) {
             // Offline Wi-Fi target: same-subnet private IPv4 only, bind the hotspot's
             // local address via sendOffline and never fall back to a LAN/other address.
@@ -7762,8 +7815,8 @@ public class MainActivity extends Activity {
             acquireCpuLock();
             acquireWifiLock();
             try {
-                return NativeBridge.sendOffline(offlineLocalIp, offlinePrefix, host, port, pin,
-                        identityDir, journalPath, new String[]{path});
+                return NativeBridge.sendOfflineSelection(offlineLocalIp, offlinePrefix, host, port, pin,
+                        identityDir, journalPath, files, documents);
             } catch (Throwable error) {
                 return "ERR\n" + describe(error);
             } finally {
@@ -7780,8 +7833,8 @@ public class MainActivity extends Activity {
             acquireWifiLock();
         }
         try {
-            return NativeBridge.send(targetHost, targetPort, pin, identityDir, journalPath,
-                    new String[]{path});
+            return NativeBridge.sendSelection(targetHost, targetPort, pin, identityDir, journalPath,
+                    files, documents);
         } catch (Throwable error) {
             return "ERR\n" + describe(error);
         } finally {
@@ -8545,7 +8598,7 @@ public class MainActivity extends Activity {
         result = RECEIPT.matcher(result).replaceFirst("OK\n");
         lines = result.split("\n", -1);
         for (int index = 1; index < lines.length; index++) {
-            if (!lines[index].isEmpty()) {
+            if (index <= 10 && !lines[index].isEmpty()) {
                 verification.logLines.add(lines[index]);
             }
         }
@@ -8743,7 +8796,12 @@ public class MainActivity extends Activity {
         }
         SpannableStringBuilder builder = new SpannableStringBuilder();
         builder.append(receivedHeadline == null ? "" : receivedHeadline);
+        int displayed = 0;
         for (ReceivedFiles.ExportFile export : receivedExports) {
+            if (++displayed > 10) {
+                builder.append("\nAnd ").append(String.valueOf(receivedExports.size() - 10)).append(" more files");
+                break;
+            }
             builder.append("\n");
             int nameStart = builder.length();
             builder.append(export.committedPath);
@@ -8760,7 +8818,9 @@ public class MainActivity extends Activity {
                 builder.append(export.senderPath);
             }
         }
+        displayed = 0;
         for (String note : receivedUnavailable) {
+            if (++displayed > 10) { builder.append("\nMore files unavailable."); break; }
             builder.append("\n• ").append(note);
         }
         if (savingReceived) {
@@ -8772,7 +8832,24 @@ public class MainActivity extends Activity {
 
         if (receivedActionsBox != null) {
             receivedActionsBox.removeAllViews();
-            for (int index = 0; index < receivedExports.size(); index++) {
+            if (receivedExports.size() > 1 || (receivedExports.size() == 1
+                    && receivedExports.get(0).committedPath.contains("/"))) {
+                Button saveAll = FastShareUi.secondaryButton(this, "Save all to folder…");
+                saveAll.setEnabled(!savingReceived && !receiving);
+                saveAll.setOnClickListener(v -> {
+                    if (savingReceived || receiving || receivedExports.isEmpty()) return;
+                    pendingTreeGeneration = receivedGeneration;
+                    try {
+                        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                                .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION), REQUEST_SAVE_TREE);
+                    } catch (RuntimeException unavailable) {
+                        pendingTreeGeneration = -1;
+                        toast("Folder picker unavailable");
+                    }
+                });
+                receivedActionsBox.addView(saveAll);
+            }
+            for (int index = 0; index < Math.min(10, receivedExports.size()); index++) {
                 ReceivedFiles.ExportFile export = receivedExports.get(index);
                 Button saveButton = FastShareUi.secondaryButton(this, receivedExports.size() == 1
                         ? "Save a copy…"
@@ -8843,6 +8920,64 @@ public class MainActivity extends Activity {
             receivedUnavailable.add(target.committedPath + " — " + note);
             receivedGeneration++;
             updateReceivedUi();
+        }
+    }
+
+    private void saveTree(Uri tree, int generation) {
+        if (generation != receivedGeneration || savingReceived || receiving || receivedExports.isEmpty()
+                || tree == null || !"content".equals(tree.getScheme())
+                || !android.provider.DocumentsContract.isTreeUri(tree)) return;
+        List<ReceivedFiles.ExportFile> files = new ArrayList<>(receivedExports);
+        savingReceived = true;
+        updateReceivedUi();
+        try {
+            exportExecutor.execute(() -> {
+                int saved = 0;
+                try {
+                    ContentResolver resolver = getContentResolver();
+                    Uri parent = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,
+                            android.provider.DocumentsContract.getTreeDocumentId(tree));
+                    java.util.Map<String,Uri> folders = new java.util.HashMap<>();
+                    for (ReceivedFiles.ExportFile file : files) {
+                        if (Thread.currentThread().isInterrupted()) throw new IOException("save cancelled");
+                        ReceivedFiles.verifyForExport(file.receiveRoot, file.entry);
+                        Uri folder = parent;
+                        String prefix = "";
+                        String[] parts = file.committedPath.split("/");
+                        for (int i = 0; i < parts.length - 1; i++) {
+                            prefix += parts[i] + "/";
+                            Uri next = folders.get(prefix);
+                            if (next == null) {
+                                next = android.provider.DocumentsContract.createDocument(resolver, folder,
+                                        android.provider.DocumentsContract.Document.MIME_TYPE_DIR, parts[i]);
+                                if (next == null) throw new IOException("Folder creation failed");
+                                folders.put(prefix, next);
+                            }
+                            folder = next;
+                        }
+                        Uri target = android.provider.DocumentsContract.createDocument(resolver, folder,
+                                "application/octet-stream", parts[parts.length - 1]);
+                        if (target == null) throw new IOException("File creation failed");
+                        copyReceivedFile(file, target);
+                        saved++;
+                    }
+                } catch (Exception failure) {
+                    Log.w(TAG, "Folder export stopped: " + failure.getClass().getSimpleName());
+                }
+                int completed = saved;
+                runOnUiThread(() -> {
+                    savingReceived = false;
+                    if (isDestroyed()) return;
+                    updateReceivedUi();
+                    if (generation == receivedGeneration) status(completed == files.size()
+                            ? "Saved " + completed + " files."
+                            : "Saved " + completed + " of " + files.size() + ". Check storage and remove any partial copy.");
+                });
+            });
+        } catch (RejectedExecutionException stopped) {
+            savingReceived = false;
+            updateReceivedUi();
+            toast("Save could not start");
         }
     }
 
@@ -9155,18 +9290,18 @@ public class MainActivity extends Activity {
             return;
         }
         new AlertDialog.Builder(this).setTitle("What would you like to send?")
-                .setItems(new String[]{"Files · multiple files become a ZIP", "Folder as ZIP", "Text or link"},
+                .setItems(new String[]{"Files", "Folder · files only", "Text or link", "Files as ZIP", "Folder as ZIP"},
                         (d, index) -> {
                             if (index == 2) composeNote("", false);
-                            else openDocuments(index == 1);
+                            else openDocuments(index == 1 || index == 4, index >= 3);
                         }).show();
     }
 
-    private void openDocuments(boolean folder) {
+    private void openDocuments(boolean folder, boolean zip) {
         if (folder) {
             try {
                 startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), REQUEST_FOLDER);
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), zip ? REQUEST_ZIP_FOLDER : REQUEST_FOLDER);
             } catch (RuntimeException e) { toast("No folder picker available"); }
             return;
         }
@@ -9179,7 +9314,7 @@ public class MainActivity extends Activity {
         intent.setType("*/*");
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try {
-            startActivityForResult(intent, REQUEST_FILE);
+            startActivityForResult(intent, zip ? REQUEST_ZIP_FILES : REQUEST_FILE);
             settlePaperOnResume = true;
         } catch (RuntimeException error) {
             settlePaperOnResume = false;
@@ -9208,6 +9343,12 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        if (requestCode == REQUEST_SAVE_TREE) {
+            int generation = pendingTreeGeneration;
+            pendingTreeGeneration = -1;
+            if (resultCode == RESULT_OK && data != null) saveTree(data.getData(), generation);
+            return;
+        }
         if (requestCode == REQUEST_SAVE_COPY) {
             ReceivedFiles.ExportFile target = pendingSaveFile;
             pendingSaveFile = null;
@@ -9233,14 +9374,14 @@ public class MainActivity extends Activity {
             return;
         }
         if (resultCode != RESULT_OK || data == null) return;
-        if (requestCode == REQUEST_FOLDER) {
+        if (requestCode == REQUEST_FOLDER || requestCode == REQUEST_ZIP_FOLDER) {
             Uri tree = data.getData();
             if (tree != null && "content".equals(tree.getScheme())
                     && android.provider.DocumentsContract.isTreeUri(tree)) {
-                prepareSelection(null, new LocalStager.BundleSource(null, tree, null), false);
+                prepareSelection(null, new LocalStager.BundleSource(null, tree, null, requestCode == REQUEST_ZIP_FOLDER), false);
             } else toast("Choose a document folder");
-        } else if (requestCode == REQUEST_FILE) {
-            selectDocuments(data, false);
+        } else if (requestCode == REQUEST_FILE || requestCode == REQUEST_ZIP_FILES) {
+            selectDocuments(data, false, requestCode == REQUEST_ZIP_FILES);
         }
     }
 
@@ -9259,7 +9400,7 @@ public class MainActivity extends Activity {
             status("transfer failed" + (detail.isEmpty() ? "" : " — " + detail));
             return;
         }
-        for (int i = 1; i < lines.length; i++) {
+        for (int i = 1; i < Math.min(11, lines.length); i++) {
             if (!lines[i].isEmpty()) {
                 log(lines[i]);
             }

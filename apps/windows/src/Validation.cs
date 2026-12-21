@@ -509,12 +509,47 @@ namespace FastShare.Windows
             {
                 string filePath;
                 string fileError;
-                if (!TryValidateSendFile(input.FilePath, out filePath, out fileError))
+                if (input.SendFolder)
+                {
+                    error = "Choose a local folder below the drive root, without symbolic links.";
+                    if (input.ExtraFiles != null || !IsFullyQualifiedWindowsPath(input.FilePath) ||
+                        input.FilePath.StartsWith(@"\\", StringComparison.Ordinal) || !Directory.Exists(input.FilePath))
+                        return false;
+                    try
+                    {
+                        var dir = new DirectoryInfo(input.FilePath);
+                        if (dir.Parent == null || new DriveInfo(dir.Root.FullName).DriveType == DriveType.Network) return false;
+                        for (var p = dir; p != null; p = p.Parent)
+                            if ((p.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+                        filePath = dir.FullName;
+                    }
+                    catch (Exception) { return false; }
+                    result.SendFolder = true;
+                    error = null;
+                }
+                else if (!TryValidateSendFile(input.FilePath, out filePath, out fileError))
                 {
                     error = "File: " + fileError;
                     return false;
                 }
                 result.FilePath = filePath;
+                if (input.ExtraFiles != null)
+                {
+                    var all = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Path.GetFileName(filePath) };
+                    int length = filePath.Length + 4;
+                    if (input.ExtraFiles.Length == 0 || input.ExtraFiles.Length >= 10000)
+                    { error = "Select between 2 and 10,000 files."; return false; }
+                    result.ExtraFiles = new string[input.ExtraFiles.Length];
+                    for (int i = 0; i < input.ExtraFiles.Length; i++)
+                    {
+                        string path;
+                        if (!TryValidateDroppedLocalFile(input.ExtraFiles[i], out path, out error)) return false;
+                        length += path.Length + 4;
+                        if (!all.Add(Path.GetFileName(path)) || length > 28000)
+                        { error = "Duplicate names or too many paths. Choose a folder or select ZIP instead."; return false; }
+                        result.ExtraFiles[i] = path;
+                    }
+                }
             }
             else
             {
@@ -550,12 +585,12 @@ namespace FastShare.Windows
                     : string.Empty;
                 return new ConfirmationSummary
                 {
-                    Headline = send ? (normalized.Offline ? "Send this file over Offline Wi-Fi?" : "Send this file?") : (normalized.Offline ? "Start listening over Offline Wi-Fi?" : "Start listening for one sender?"),
+                    Headline = send ? (normalized.SendFolder || normalized.ExtraFiles != null ? "Send this selection?" : normalized.Offline ? "Send this file over Offline Wi-Fi?" : "Send this file?") : (normalized.Offline ? "Start listening over Offline Wi-Fi?" : "Start listening for one sender?"),
                     Intro = normalized.Offline
                         ? "ftx.exe will run over the phone's Offline Wi-Fi with pinned TLS, the exact peer below, and the strict local-address/subnet guard. Check every value before you continue."
                         : "ftx.exe will run with TLS and the exact pinned peer below. Check every value before you continue.",
                     Mode = send
-                        ? (normalized.Offline ? "Send one file over Offline Wi-Fi (phone hotspot, no router)" : "Send one file to the approved receiver")
+                        ? (normalized.SendFolder || normalized.ExtraFiles != null ? normalized.SelectionLabel : normalized.Offline ? "Send one file over Offline Wi-Fi (phone hotspot, no router)" : "Send one file to the approved receiver")
                         : (normalized.Offline ? "Receive one file over Offline Wi-Fi (phone hotspot, no router)" : "Receive one file from the approved sender"),
                     Address = send
                         ? string.Format(CultureInfo.InvariantCulture, "Connect to {0}:{1}, binding this PC to {2}{3}", normalized.PeerIp, normalized.Port, normalized.LocalIp, offlineSuffix)
@@ -573,8 +608,8 @@ namespace FastShare.Windows
                           (normalized.Advertise ? " Advertised over mDNS while listening so nearby phones can find this PC." : "") +
                           " Incoming offers wait for your explicit Accept or Decline; nothing is saved unless you accept and verification succeeds.",
                     PinDisplay = FormatPinRows(normalized.PeerPin),
-                    PathLabel = send ? "File to send" : "Save folder",
-                    Path = send ? normalized.FilePath : normalized.DestinationDirectory,
+                    PathLabel = send ? normalized.SelectionLabel : "Save folder",
+                    Path = send ? normalized.SelectionPaths : normalized.DestinationDirectory,
                     Notice = "Approve only if you obtained this fingerprint directly from the other device. FastShare does not discover devices, open firewall rules, or save the pin." +
                              (normalized.Offline ? " Offline Wi-Fi changes no Wi-Fi profile, VPN, route, or firewall setting." : string.Empty),
                     ApproveLabel = approve
@@ -583,10 +618,10 @@ namespace FastShare.Windows
 
             return new ConfirmationSummary
             {
-                Headline = send ? "Send this file over USB?" : "Start listening over USB?",
+                Headline = send ? (normalized.SendFolder || normalized.ExtraFiles != null ? "Send this selection over USB?" : "Send this file over USB?") : "Start listening over USB?",
                 Intro = "ftx.exe will run over the USB cable with TLS and the exact pinned peer below. Check every value before you continue.",
                 Mode = send
-                    ? "Send one file to the authorized phone over USB (ADB)"
+                    ? (normalized.SendFolder || normalized.ExtraFiles != null ? normalized.SelectionLabel + " over USB" : "Send one file to the authorized phone over USB (ADB)")
                     : "Receive one file from the authorized phone over USB (ADB)",
                 Address = send
                     ? string.Format(
@@ -602,8 +637,8 @@ namespace FastShare.Windows
                     ? "Exactly one authorized USB device. Loopback pinned TLS only. The adb mapping is removed when the transfer ends. No Wi-Fi fallback."
                     : "Exactly one authorized USB device. Loopback pinned TLS listener; existing names are renamed by ftx.exe. The adb mapping is removed when receiving ends. Incoming offers wait for your explicit Accept or Decline. No Wi-Fi fallback.",
                 PinDisplay = FormatPinRows(normalized.PeerPin),
-                PathLabel = send ? "File to send" : "Save folder",
-                Path = send ? normalized.FilePath : normalized.DestinationDirectory,
+                PathLabel = send ? normalized.SelectionLabel : "Save folder",
+                Path = send ? normalized.SelectionPaths : normalized.DestinationDirectory,
                 Notice = "USB mode changes no ADB settings, permissions, firewall rules, or network configuration. Keep the phone connected until the transfer finishes. FastShare never falls back to Wi-Fi.",
                 ApproveLabel = approve
             };

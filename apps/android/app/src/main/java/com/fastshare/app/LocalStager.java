@@ -67,7 +67,47 @@ final class LocalStager {
         void onProgress(long copiedBytes, long declaredTotalBytes);
     }
 
+    /** A selection stores only names, sizes and document grants. The engine
+     * reopens one document at a time for hashing and transfer. */
+    static final class DocumentPlan implements NativeBridge.DocumentOpener {
+        final ContentResolver resolver;
+        final java.util.List<Uri> uris = new java.util.ArrayList<>();
+        final java.util.List<String> paths = new java.util.ArrayList<>();
+        final java.util.List<Long> sizes = new java.util.ArrayList<>();
+        long total;
+
+        DocumentPlan(ContentResolver resolver) { this.resolver = resolver; }
+
+        void add(Uri uri, String path) throws IOException {
+            if (path.getBytes(StandardCharsets.UTF_8).length > 1024 || path.split("/").length > 32)
+                throw new IOException("Folder path too long");
+            long size = queryMetadata(resolver, uri).size;
+            if (size < 0) {
+                try (android.os.ParcelFileDescriptor fd = resolver.openFileDescriptor(uri, "r")) {
+                    if (fd == null || (size = fd.getStatSize()) < 0)
+                        throw new IOException("Provider requires ZIP");
+                }
+            }
+            total = Math.addExact(total, size);
+            uris.add(uri);
+            paths.add(path);
+            sizes.add(size);
+        }
+
+        // JNI takes ownership of the detached descriptor, including on errors.
+        public int detachReadFd(int index) throws IOException {
+            try (android.os.ParcelFileDescriptor fd = resolver.openFileDescriptor(uris.get(index), "r")) {
+                if (fd == null || fd.getStatSize() != sizes.get(index))
+                    throw new IOException("File changed or unavailable");
+                return fd.detachFd();
+            }
+        }
+
+        String[] names() { return paths.toArray(new String[0]); }
+    }
+
     static final class PreparedSource {
+        final DocumentPlan documents;
         final File directory;
         final File file;
         final String displayName;
@@ -77,12 +117,23 @@ final class LocalStager {
 
         PreparedSource(File directory, File file, String displayName, long size,
                        String sha256, boolean fromShareSheet) {
+            documents = null;
             this.directory = directory;
             this.file = file;
             this.displayName = displayName;
             this.size = size;
             this.sha256 = sha256;
             this.fromShareSheet = fromShareSheet;
+        }
+
+        PreparedSource(DocumentPlan plan, String title, boolean shared) {
+            directory = null;
+            file = null;
+            displayName = title;
+            size = plan.total;
+            sha256 = "Calculated per file before transfer";
+            fromShareSheet = shared;
+            documents = plan;
         }
     }
 
@@ -100,6 +151,8 @@ final class LocalStager {
 
     static final class BundleSource {
         final java.util.List<Uri> files;
+        final boolean zipRequested;
+        private DocumentPlan documents;
         final Uri tree;
         final String text;
         final byte[] buffer = new byte[BUFFER_BYTES];
@@ -107,6 +160,11 @@ final class LocalStager {
         long bytes;
 
         BundleSource(java.util.List<Uri> files, Uri tree, String text) {
+            this(files, tree, text, false);
+        }
+
+        BundleSource(java.util.List<Uri> files, Uri tree, String text, boolean zipRequested) {
+            this.zipRequested = zipRequested;
             this.files = files;
             this.tree = tree;
             this.text = text;
@@ -124,6 +182,33 @@ final class LocalStager {
                 candidate = i + "-" + name;
             }
             return candidate;
+        }
+
+        PreparedSource list(ContentResolver resolver, CancelCheck cancel, boolean shared)
+                throws PreparationException, PreparationCancelledException {
+            documents = new DocumentPlan(resolver);
+            try {
+                String title;
+                if (tree != null) {
+                    String id = DocumentsContract.getTreeDocumentId(tree);
+                    Uri root = DocumentsContract.buildDocumentUriUsingTree(tree, id);
+                    title = safeFileName(queryMetadata(resolver, root).displayName);
+                    folder(resolver, null, id, title + "/", 0, cancel);
+                } else {
+                    Set<String> names = new HashSet<>();
+                    for (Uri uri : files) {
+                        checkCancelled(cancel);
+                        add(resolver, null, uri, unique(names, queryMetadata(resolver, uri).displayName), cancel);
+                    }
+                    title = documents.paths.size() + " selected files";
+                }
+                checkCancelled(cancel);
+                if (documents.paths.isEmpty()) throw new PreparationException("No files found in this folder");
+                if (tree != null) title += " · " + documents.paths.size() + " files";
+                return new PreparedSource(documents, title, shared);
+            } catch (IOException | RuntimeException error) {
+                throw new PreparationException("Cannot read this selection directly. Try ZIP or choose a smaller folder.");
+            }
         }
 
         void write(ContentResolver resolver, OutputStream out, CancelCheck cancel)
@@ -164,8 +249,10 @@ final class LocalStager {
                     String path = prefix + unique(siblings, rows.getString(1));
                     if (Document.MIME_TYPE_DIR.equals(rows.getString(2))) {
                         if (++entries > 10000) throw new IOException("Too many entries");
-                        zip.putNextEntry(new ZipEntry(path + "/"));
-                        zip.closeEntry();
+                        if (zip != null) {
+                            zip.putNextEntry(new ZipEntry(path + "/"));
+                            zip.closeEntry();
+                        }
                         folder(resolver, zip, child, path + "/", depth + 1, cancel);
                     } else {
                         add(resolver, zip, DocumentsContract.buildDocumentUriUsingTree(tree, child), path, cancel);
@@ -178,6 +265,10 @@ final class LocalStager {
                          CancelCheck cancel) throws IOException, PreparationCancelledException {
             checkCancelled(cancel);
             if (++entries > 10000) throw new IOException("Too many entries");
+            if (zip == null) {
+                documents.add(uri, path);
+                return;
+            }
             zip.putNextEntry(new ZipEntry(path));
             try (InputStream in = resolver.openInputStream(uri)) {
                 if (in == null) throw new IOException("Unavailable document");
@@ -224,6 +315,9 @@ final class LocalStager {
         }
         checkCancelled(cancel);
 
+        if (bundle != null && bundle.text == null && !bundle.zipRequested) {
+            return bundle.list(context.getContentResolver(), cancel, fromShareSheet);
+        }
         File root = new File(context.getFilesDir(), ROOT_NAME);
         if (!root.exists() && !root.mkdirs()) {
             throw new PreparationException("Could not create private staging storage");
@@ -349,7 +443,7 @@ final class LocalStager {
 
     /** Delete a prepared source and its private staging directory. */
     static void delete(PreparedSource source) {
-        if (source != null) {
+        if (source != null && source.directory != null) {
             deleteJob(source.directory);
         }
     }

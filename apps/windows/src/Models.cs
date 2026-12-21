@@ -40,6 +40,12 @@ namespace FastShare.Windows
         public int OfflinePrefix { get; set; }
         public string PeerPin { get; set; }
         public string FilePath { get; set; }
+        public bool SendFolder { get; set; }
+        public string[] ExtraFiles { get; set; }
+        public string SelectionLabel => SendFolder ? "Folder and contents" :
+            ExtraFiles != null ? (ExtraFiles.Length + 1) + " files" : "File to send";
+        public string SelectionPaths => ExtraFiles == null ? FilePath :
+            FilePath + Environment.NewLine + string.Join(Environment.NewLine, ExtraFiles);
         public string DestinationDirectory { get; set; }
 
         public TransferRequest Clone()
@@ -57,6 +63,8 @@ namespace FastShare.Windows
                 OfflinePrefix = OfflinePrefix,
                 PeerPin = PeerPin,
                 FilePath = FilePath,
+                SendFolder = SendFolder,
+                ExtraFiles = ExtraFiles == null ? null : (string[])ExtraFiles.Clone(),
                 DestinationDirectory = DestinationDirectory
             };
         }

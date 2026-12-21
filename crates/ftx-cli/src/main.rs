@@ -157,7 +157,10 @@ enum Command {
         /// Route evidence recorded in measurement events (default: derived).
         #[arg(long)]
         measure_route_evidence: Option<String>,
-        /// Files to send. Phase 1 supports regular files only.
+        /// Recursively stream one named folder, without staging an archive.
+        #[arg(long)]
+        folder: bool,
+        /// Regular files, or one directory with --folder.
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
@@ -454,8 +457,16 @@ fn main() -> Result<()> {
             measure_workload,
             measure_route,
             measure_route_evidence,
+            folder,
             files,
         } => {
+            let (files, relative_names) = if folder {
+                if files.len() != 1 { anyhow::bail!("--folder requires exactly one directory"); }
+                let (paths, names) = ftx_core::scan_folder(&files[0])?;
+                (paths, Some(names))
+            } else {
+                (files, None)
+            };
             if let Some(prefix) = offline_prefix {
                 let required = require_local_ip.ok_or_else(|| {
                     anyhow::anyhow!(
@@ -497,7 +508,7 @@ fn main() -> Result<()> {
                 let auto_resume = attempt > 0
                     && journal
                         .as_deref()
-                        .map(|path| has_resumable_send(path, &files))
+                        .map(|path| has_resumable_send(path, &files, relative_names.as_deref()))
                         .unwrap_or(false);
                 let resume = resume || auto_resume;
                 if attempt > 0 {
@@ -645,6 +656,7 @@ fn main() -> Result<()> {
                         let outcome = send_outcome(
                             &mut stream,
                             &files,
+                            relative_names.as_deref(),
                             resume,
                             journal.as_deref(),
                             handle.as_ref(),
@@ -728,6 +740,7 @@ fn main() -> Result<()> {
                                 send_outcome(
                                     tls_stream,
                                     &files,
+                                    relative_names.as_deref(),
                                     resume,
                                     journal.as_deref(),
                                     handle.as_ref(),
@@ -736,6 +749,7 @@ fn main() -> Result<()> {
                                 send_outcome(
                                     plain.as_mut().expect("plain stream"),
                                     &files,
+                                    relative_names.as_deref(),
                                     resume,
                                     journal.as_deref(),
                                     handle.as_ref(),
@@ -1365,11 +1379,13 @@ fn nearby_tcp_lines(services: &[DiscoveredService]) -> Vec<String> {
 fn send_outcome<S: Read + Write>(
     stream: &mut S,
     files: &[PathBuf],
+    relative_names: Option<&[String]>,
     resume: bool,
     journal_path: Option<&Path>,
     measure: Option<&(PathBuf, Arc<Measure>)>,
 ) -> Result<TransferOutcome> {
     let config = SendConfig {
+        relative_names: relative_names.map(|names| names.to_vec()),
         resume,
         measure: measure.map(|(_, handle)| Arc::clone(handle)),
         ..Default::default()
@@ -1430,7 +1446,7 @@ fn receive_outcome<S: Read + Write>(
 ///
 /// Retrying without such a record must not enable resume, because the core would
 /// reject it with "no previous send transfer to resume".
-fn has_resumable_send(journal_path: &Path, files: &[PathBuf]) -> bool {
+fn has_resumable_send(journal_path: &Path, files: &[PathBuf], names: Option<&[String]>) -> bool {
     let Ok(journal) = Journal::open(journal_path) else {
         return false;
     };
@@ -1447,6 +1463,9 @@ fn has_resumable_send(journal_path: &Path, files: &[PathBuf]) -> bool {
         .iter()
         .map(|file| file.relative_path.as_str())
         .collect();
+    if let Some(names) = names {
+        return names.iter().all(|name| stored.contains(name.as_str()));
+    }
     files.iter().all(|path| {
         path.file_name()
             .and_then(|name| name.to_str())
@@ -1913,10 +1932,10 @@ mod tests {
         let source = dir.join("sample.bin");
         std::fs::write(&source, b"0123456789").unwrap();
         seed_send_journal(&journal, "sample.bin", false);
-        assert!(has_resumable_send(&journal, std::slice::from_ref(&source)));
-        assert!(!has_resumable_send(&journal, &[dir.join("other.bin")]));
+        assert!(has_resumable_send(&journal, std::slice::from_ref(&source), None));
+        assert!(!has_resumable_send(&journal, &[dir.join("other.bin")], None));
         seed_send_journal(&journal, "sample.bin", true);
-        assert!(!has_resumable_send(&journal, &[source]));
+        assert!(!has_resumable_send(&journal, &[source], None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2017,7 +2036,7 @@ mod tests {
     #[test]
     fn missing_journal_is_not_resumable() {
         let dir = scratch("resume-missing");
-        assert!(!has_resumable_send(&dir.join("absent.sqlite"), &[]));
+        assert!(!has_resumable_send(&dir.join("absent.sqlite"), &[], None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

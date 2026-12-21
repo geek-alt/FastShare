@@ -45,7 +45,7 @@ final class ReceivedFiles {
     private static final int MAX_PATH_BYTES = 1024;
     private static final int MAX_SEGMENT_BYTES = 255;
     private static final int MAX_DEPTH = 32;
-    private static final int MAX_ENTRIES = 1024;
+    private static final int MAX_ENTRIES = 10000;
     private static final int MAX_LINE_CHARS = 4096;
 
     private static final Pattern RESULT_LINE = Pattern.compile(

@@ -321,6 +321,8 @@ namespace FastShare.Windows
 
         private OperationKind _mode;
         private string _filePath;
+        private bool _sendFolder;
+        private string[] _extraFiles;
         private string _folderPath;
         private string _localFingerprint;
         private string _keyError;
@@ -642,11 +644,11 @@ namespace FastShare.Windows
             Find<Button>("BundleFolder").Click += delegate {
                 if (!CanAcceptDroppedFileNow()) return;
                 using (var picker = new System.Windows.Forms.FolderBrowserDialog {
-                    Description = "Include this folder and all its contents in a ZIP, including hidden files.",
+                    Description = "Send all files in this folder and its subfolders, including hidden files.",
                     ShowNewFolderButton = false })
                 {
                     if (picker.ShowDialog() == System.Windows.Forms.DialogResult.OK)
-                        PrepareBundle(new[] { picker.SelectedPath }, null);
+                        SelectFiles(new[] { picker.SelectedPath }, true);
                 }
             };
             Find<Button>("BundleText").Click += delegate {
@@ -693,6 +695,13 @@ namespace FastShare.Windows
             _visibleCheckBox.Checked += OnVisibleToNearbyChanged;
             _visibleCheckBox.Unchecked += OnVisibleToNearbyChanged;
             _receiveNearbyButton.Click += OnReceiveNearbyClick;
+            Find<Button>("QuickListen").Click += async delegate {
+                if (!CanInteractWithForm() || _mode != OperationKind.Send) return;
+                var id = _selectedDeviceId;
+                SelectMode(OperationKind.Receive);
+                if (_selectedDeviceId == id && _deviceStore.Find(id) != null)
+                    await ReceiveNearbyAsync();
+            };
             _appearanceButton.Click += OnAppearanceButtonClick;
             _appearanceDismissLayer.MouseLeftButtonDown += OnAppearanceDismissMouseDown;
             for (int i = 0; i < _appearanceOptions.Length; i++)
@@ -1872,6 +1881,11 @@ namespace FastShare.Windows
             if (_receiveNearbyPanel == null || _receiveNearbyHelperText == null) return;
             DeviceProfile selected = _deviceStore.Find(_selectedDeviceId);
             string destination = EffectiveReceiveDestination();
+            var shortcut = Find<Button>("QuickListen");
+            shortcut.Visibility = _mode == OperationKind.Send && selected != null &&
+                _transport == TransportKind.Wifi && !_offlineMode && string.IsNullOrEmpty(_filePath)
+                ? Visibility.Visible : Visibility.Collapsed;
+            shortcut.Content = selected == null ? "" : "Receive from " + selected.Name + " · 10 min";
             _receiveNearbyDestinationText.Text = "Saves to " + destination + ". Existing files are never overwritten.";
             _receiveNearbyDestinationText.ToolTip = destination;
 
@@ -2034,6 +2048,27 @@ namespace FastShare.Windows
                     textStack.Children.Add(nameText);
                     textStack.Children.Add(metaText);
                     layout.Children.Add(textStack);
+                    if (send && !string.IsNullOrEmpty(_filePath) && !_sendFolder && !_advancedOpen &&
+                        _transport == TransportKind.Wifi && !_offlineMode && (seen || !string.IsNullOrEmpty(device.Address))
+                        && _deviceStore.Devices.Count(d => string.Equals(d.Name, device.Name, StringComparison.OrdinalIgnoreCase)) == 1)
+                    {
+                        string selection = _filePath;
+                        string[] extras = _extraFiles;
+                        var sendNow = new Button { Content = "Send now", Style = _root.TryFindResource("SecondaryButton") as Style,
+                            Padding = new Thickness(10, 5, 10, 5), Margin = new Thickness(4,0,0,0),
+                            ToolTip = "Send the current selection to " + device.Name + " without another review" };
+                        AutomationProperties.SetName(sendNow, "Send now to " + device.Name);
+                        sendNow.Click += delegate(object sender, RoutedEventArgs e) {
+                            e.Handled = true;
+                            if (!CanInteractWithForm() || _mode != OperationKind.Send || _offlineMode || _advancedOpen ||
+                                _transport != TransportKind.Wifi || selection != _filePath || _sendFolder || extras != _extraFiles ||
+                                _deviceStore.Find(device.Id)?.Pin != device.Pin || !SelectDevice(device.Id)) return;
+                            PrepareRequest(device.Pin);
+                        };
+                        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                        Grid.SetColumn(sendNow, 2);
+                        layout.Children.Add(sendNow);
+                    }
                     card.Content = layout;
                     AutomationProperties.SetName(card, device.Name + ", " + label + (send ? ", send target" : ", receive sender"));
                     AutomationProperties.SetAutomationId(card, "DeviceCard_" + device.Id);
@@ -2780,12 +2815,15 @@ namespace FastShare.Windows
         private void UpdateChooserState()
         {
             UpdatePrimaryAction();
+            RefreshDeviceCards();
             bool send = _mode == OperationKind.Send;
             string selectedPath = send ? _filePath : _folderPath;
             bool hasSelection = !string.IsNullOrEmpty(selectedPath);
             _chooserEmptyPanel.Visibility = hasSelection ? Visibility.Collapsed : Visibility.Visible;
             _chooserSelectedPanel.Visibility = hasSelection ? Visibility.Visible : Visibility.Collapsed;
             // Subtle drop hint only on the empty Send chooser; never on Receive and never while a file is chosen.
+            Find<CheckBox>("UseZip").Visibility = send ? Visibility.Visible : Visibility.Collapsed;
+            UpdateReceiveNearbyUi();
             Find<StackPanel>("BundleActions").Visibility = send ? Visibility.Visible : Visibility.Collapsed;
             _chooserDropHint.Visibility = (send && !hasSelection) ? Visibility.Visible : Visibility.Collapsed;
             if (!send) _dropCue.Visibility = Visibility.Collapsed;
@@ -2793,7 +2831,7 @@ namespace FastShare.Windows
             if (!hasSelection)
             {
                 _emptyTitleText.Text = send ? "Choose a file" : "Choose a folder";
-                _emptySubtitleText.Text = send ? "Multiple files travel as one ZIP" : "Keep this screen open while waiting.";
+                _emptySubtitleText.Text = send ? "Send files and folders directly" : "Keep this screen open while waiting.";
                 _browseEmptyButton.Content = send ? "Browse files\u2026" : "Browse folders\u2026";
                 _browseEmptyButton.ToolTip = send
                     ? "Choose files. Nothing is sent until you review and confirm."
@@ -2801,7 +2839,7 @@ namespace FastShare.Windows
                 return;
             }
 
-            _selectedMetaLabel.Text = send ? "Selected file" : "Selected folder";
+            _selectedMetaLabel.Text = send && !_sendFolder ? "Selected file" : "Selected folder";
             _selectedBaseNameText.Text = SafeLeafName(selectedPath);
             _selectedBaseNameText.ToolTip = selectedPath;
             if (send)
@@ -2816,7 +2854,8 @@ namespace FastShare.Windows
                 {
                     size = "Size unavailable";
                 }
-                _selectedMetaText.Text = size;
+                _selectedMetaText.Text = _sendFolder ? "Includes hidden files. Empty folders are omitted." :
+                    _extraFiles != null ? (_extraFiles.Length + 1) + " files · verified individually" : size;
             }
             else
             {
@@ -3121,7 +3160,11 @@ namespace FastShare.Windows
 
         private void OnPrimaryClick(object sender, RoutedEventArgs e)
         {
-            
+            PrepareRequest(null);
+        }
+
+        private async void PrepareRequest(string directPin)
+        {
             if (!CanInteractWithForm()) return;
             try
             {
@@ -3166,6 +3209,8 @@ namespace FastShare.Windows
                 // A saved device always contributes its stored pin; the manual box is neither read nor shown.
                 raw.PeerPin = saved != null ? saved.Pin : _pinBox.Text;
                 raw.FilePath = _filePath;
+                raw.SendFolder = send && _sendFolder;
+                raw.ExtraFiles = send ? _extraFiles : null;
                 raw.DestinationDirectory = _folderPath;
                 // LAN visibility is opt-in, receive-only, Wi-Fi-LAN-only; USB and Offline Wi-Fi never advertise.
                 raw.Advertise = !send && _transport == TransportKind.Wifi && _visibleToNearby && !_offlineMode;
@@ -3293,6 +3338,13 @@ namespace FastShare.Windows
                     return;
                 }
                 
+                if (directPin != null)
+                {
+                    if (!send || usb || normalized.Offline || normalized.SendFolder || saved == null ||
+                        !string.Equals(directPin, normalized.PeerPin, StringComparison.OrdinalIgnoreCase)) return;
+                    await RunTransferAsync(normalized);
+                    return;
+                }
                 OpenConfirmation(normalized);
             }
             catch (Exception)
@@ -3326,10 +3378,10 @@ namespace FastShare.Windows
             if (friendly)
             {
                 string target = send ? normalized.FilePath : normalized.DestinationDirectory;
-                _confirmFriendlyKindText.Text = send ? "FILE TO SEND" : "SAVE FOLDER";
+                _confirmFriendlyKindText.Text = send ? normalized.SelectionLabel.ToUpperInvariant() : "SAVE FOLDER";
                 _confirmFriendlyPrimaryText.Text = SafeLeafName(target);
                 _confirmFriendlyPrimaryText.ToolTip = target;
-                _confirmFriendlyPathText.Text = target;
+                _confirmFriendlyPathText.Text = send ? normalized.SelectionPaths : target;
                 string transport;
                 if (normalized.Offline)
                 {
@@ -3733,8 +3785,22 @@ namespace FastShare.Windows
         private OutgoingBundle _bundle;
         private CancellationTokenSource _bundleCancel;
 
+        private void SelectFiles(string[] paths, bool folder)
+        {
+            if (Find<CheckBox>("UseZip").IsChecked == true) { PrepareBundle(paths, null); return; }
+            ReleaseBundle();
+            _filePath = paths[0];
+            _sendFolder = folder;
+            if (paths.Length > 1) _extraFiles = paths.Skip(1).ToArray();
+            ClearRememberOffer();
+            UpdateChooserState();
+            SetStatus(StatusKind.Idle, folder ? "Folder selected" : "Files selected", "No ZIP copy needed.");
+        }
+
         private void ReleaseBundle()
         {
+            _sendFolder = false;
+            _extraFiles = null;
             _bundle?.Dispose();
             _bundle = null;
         }
@@ -3798,7 +3864,7 @@ namespace FastShare.Windows
                 bool? accepted = dialog.ShowDialog(this);
                 if (accepted == true && !string.IsNullOrWhiteSpace(dialog.FileName))
                 {
-                    if (dialog.FileNames.Length > 1) { PrepareBundle(dialog.FileNames, null); return; }
+                    if (dialog.FileNames.Length > 1) { SelectFiles(dialog.FileNames, false); return; }
                     ReleaseBundle();
                     _filePath = dialog.FileName;
                     UpdateChooserState();
@@ -4120,7 +4186,7 @@ namespace FastShare.Windows
             string[] paths = GetDroppedFilePaths(data);
             if (!ValidDrop(paths)) return false;
             if (paths.Length == 1) return TryAcceptDroppedFile(paths[0]);
-            PrepareBundle(paths, null);
+            SelectFiles(paths, false);
             return true;
         }
 

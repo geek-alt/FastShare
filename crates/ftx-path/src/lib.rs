@@ -1,6 +1,5 @@
 //! Cross-platform path validation for FTX v1 (`17-path-and-filename-rules.md`).
 
-use std::collections::HashSet;
 use unicode_normalization::UnicodeNormalization;
 
 pub const MAX_PATH_BYTES: usize = 1024;
@@ -130,7 +129,7 @@ pub fn validate_path_set<'a, I>(
 where
     I: IntoIterator<Item = &'a str>,
 {
-    let mut seen: HashSet<Vec<String>> = HashSet::new();
+    let mut seen = Vec::new();
     let mut validated = Vec::new();
     for path in paths {
         let path = validate_relative_path(path, platform)?;
@@ -139,15 +138,14 @@ where
             .iter()
             .map(|segment| segment.to_lowercase())
             .collect();
-        for existing in &seen {
-            if is_prefix(existing, &folded) || is_prefix(&folded, existing) {
-                return Err(PathError::Collision);
-            }
-        }
-        if !seen.insert(folded) {
-            return Err(PathError::Collision);
-        }
+        seen.push(folded);
         validated.push(path);
+    }
+    // A path sorts immediately before its descendants. Preserve the original
+    // order in validated so hashes and source handles remain aligned.
+    seen.sort_unstable();
+    if seen.windows(2).any(|p| is_prefix(&p[0], &p[1])) {
+        return Err(PathError::Collision);
     }
     Ok(validated)
 }

@@ -294,3 +294,60 @@ fn journaled_transfer_records_committed_files() {
         b"journaled content"
     );
 }
+
+#[test]
+fn native_tree_roundtrip_with_duplicate_leaf_names_and_no_archive() {
+    let source = tempfile::tempdir().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let root = source.path().join("Pictures");
+    for name in ["one", "two"] {
+        fs::create_dir_all(root.join(name)).unwrap();
+        fs::write(root.join(name).join("photo.jpg"), name).unwrap();
+    }
+    fs::write(root.join("empty.txt"), []).unwrap();
+    let (paths, names) = ftx_core::scan_folder(&root).unwrap();
+    assert_eq!(names, ["Pictures/empty.txt", "Pictures/one/photo.jpg", "Pictures/two/photo.jpg"]);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let target = dest.path().to_owned();
+    let receiver = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        receive_files(&mut stream, &target).unwrap()
+    });
+    let config = SendConfig { relative_names: Some(names), ..Default::default() };
+    let mut stream = TcpStream::connect(address).unwrap();
+    let sent = send_files(&mut stream, &paths, &config).unwrap();
+    let received = receiver.join().unwrap();
+    assert_eq!(sent.files.len(), 3);
+    assert_eq!(received.files.len(), 3);
+    for (a,b) in sent.files.iter().zip(received.files) {
+        assert_eq!(a.sha256,b.sha256);
+        assert_eq!(fs::read(dest.path().join(&a.path)).unwrap(),fs::read(source.path().join(&a.path)).unwrap());
+    }
+}
+
+#[test]
+fn native_tree_rejects_empty_or_non_directory() {
+    let root = tempfile::tempdir().unwrap();
+    assert!(ftx_core::scan_folder(root.path()).is_err());
+    let file = root.path().join("test.txt");
+    fs::write(&file,b"x").unwrap();
+    assert!(ftx_core::scan_folder(&file).is_err());
+}
+
+#[test]
+fn tree_names_preserve_unicode_and_reject_traversal_before_offer() {
+    let source = tempfile::tempdir().unwrap();
+    let root = source.path().join("旅行");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("café.txt"), b"sample").unwrap();
+    let (paths, names) = ftx_core::scan_folder(&root).unwrap();
+    assert_eq!(names, ["旅行/café.txt"]);
+    let mut stream = std::io::Cursor::new(Vec::new());
+    let config = SendConfig {
+        relative_names: Some(vec!["../escape".into()]),
+        ..Default::default()
+    };
+    assert!(send_files(&mut stream, &paths, &config).is_err());
+    assert!(stream.into_inner().is_empty());
+}

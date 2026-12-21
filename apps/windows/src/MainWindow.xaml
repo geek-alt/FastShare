@@ -1019,12 +1019,13 @@
                 <Image x:Name="EmptyFrontImage" Width="144" Height="113" Stretch="Fill"/>
               </Grid>
               <TextBlock x:Name="EmptyTitleText" Text="Choose a file" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="24" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" HorizontalAlignment="Center" Margin="0,10,0,0" TextWrapping="Wrap" TextAlignment="Center"/>
-              <TextBlock x:Name="EmptySubtitleText" Text="Multiple files travel as one ZIP" FontSize="13" Foreground="{DynamicResource C_536380}" HorizontalAlignment="Center" Margin="0,4,0,0" TextAlignment="Center" TextWrapping="Wrap"/>
+              <TextBlock x:Name="EmptySubtitleText" Text="Send files and folders directly" FontSize="13" Foreground="{DynamicResource C_536380}" HorizontalAlignment="Center" Margin="0,4,0,0" TextAlignment="Center" TextWrapping="Wrap"/>
               <Button x:Name="BrowseEmptyButton" Content="Browse files&#x2026;" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Center" Margin="0,16,0,0" MinWidth="136" IsDefault="False"/>
               <StackPanel x:Name="BundleActions" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,8,0,0">
-                <Button x:Name="BundleFolder" Content="Folder as ZIP" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0"/>
+                <Button x:Name="BundleFolder" Content="Folder" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0"/>
                 <Button x:Name="BundleText" Content="Paste text" Style="{StaticResource SecondaryButton}"/>
               </StackPanel>
+              <CheckBox x:Name="UseZip" HorizontalAlignment="Center" Margin="0,10,0,0" Content="Prepare a ZIP instead" Foreground="{DynamicResource C_101B38}" ToolTip="For older devices or empty subfolders. Requires enough free space for a copy."/>
               <TextBlock x:Name="ChooserDropHint" Text="or drop files here" FontSize="12" Foreground="{DynamicResource C_536380}" HorizontalAlignment="Center" Margin="0,10,0,0" TextAlignment="Center"/>
             </StackPanel>
 
@@ -1122,6 +1123,7 @@
               <TextBlock x:Name="NearbyStatusText" AutomationProperties.AutomationId="NearbyStatusText" Style="{StaticResource HintText}" Margin="0,6,0,0" Visibility="Collapsed"/>
             </StackPanel>
 
+            <Button x:Name="QuickListen" Visibility="Collapsed" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" Margin="0,8,0,0" ToolTip="Switch to Receive and be visible on Wi-Fi for up to 10 minutes. Each offer needs approval."/>
             <Border x:Name="ReceiveNearbyPanel" Visibility="Collapsed" Background="{DynamicResource C_EAF0FF}" BorderBrush="{DynamicResource C_C9D8FA}" BorderThickness="1.2" CornerRadius="16" Padding="14,10" Margin="0,10,0,0">
               <StackPanel>
                 <Grid>

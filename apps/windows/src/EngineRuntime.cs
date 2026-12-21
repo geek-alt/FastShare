@@ -936,15 +936,16 @@ namespace FastShare.Windows
                     CultureInfo.InvariantCulture,
                     "Transfer complete and verified. {0} {1}.",
                     send ? "Receiver saved" : "Saved as",
-                    string.Join(", ", saved.ToArray()));
+                    saved.Count > 5 ? saved.Count + " files" : string.Join(", ", saved.ToArray()));
                 if (skipped.Count > 0)
                 {
-                    detail += " Skipped: " + string.Join(", ", skipped.ToArray()) + ".";
+                    detail += " Skipped: " + (skipped.Count > 5 ? skipped.Count + " files" : string.Join(", ", skipped.ToArray())) + ".";
                 }
                 return new OperationResult
                 {
                     Kind = StatusKind.Success,
-                    Title = send ? "File sent \u2014 Verified" : "File received \u2014 Verified",
+                    Title = saved.Count > 1 ? (send ? "Files sent — Verified" : "Files received — Verified") :
+                        (send ? "File sent \u2014 Verified" : "File received \u2014 Verified"),
                     Detail = detail + (parser.Receipt == null ? "" : "\n" + parser.Receipt)
                 };
             }
