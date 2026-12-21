@@ -9,13 +9,15 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- Opt-in Offline Wi-Fi (local-only hotspot): CHANGE_WIFI_STATE and, on
-         Android 13+, Nearby devices with neverForLocation. No location permission
-         is declared or requested; nothing is used to derive location. -->
+         Android 13+, Nearby devices with neverForLocation. No location is derived. -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission
         android:name="android.permission.NEARBY_WIFI_DEVICES"
         android:usesPermissionFlags="neverForLocation"
         tools:targetApi="s" />
+    <!-- Foreground-only, explicit Direct station check. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Android 17 (API 37): local-network access is blocked by default. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />

@@ -50,6 +50,13 @@ public final class WifiDirectBridgeActivity extends Activity {
     private Button approveButton;
     private Button denyButton;
     private boolean resumed;
+    private DirectVisibility visibility;
+    private boolean scanSafe() {
+        WifiDirectMonitorEngine.Status s = monitor.latestStatus();
+        long age = SystemClock.elapsedRealtime() - s.sampledMs;
+        return resumed && !destroyed && !core.hasSession() && !adapter.isRunning()
+                && s.healthy && age >= 0 && age < 500;
+    }
     private boolean ticking;
     private boolean destroyed;
 
@@ -60,7 +67,7 @@ public final class WifiDirectBridgeActivity extends Activity {
                 return;
             }
             core.onTick();
-            if (resumed) {
+            if (resumed && visibility == null) {
                 consumePendingRequest();
             }
             publishIfDirty();
@@ -146,6 +153,26 @@ public final class WifiDirectBridgeActivity extends Activity {
             updateUi();
         });
         root.addView(denyButton);
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            Button scan = new Button(this);
+            scan.setText("Check Direct visibility · 18 seconds");
+            TextView detail = new TextView(this);
+            detail.setText("Nearby devices may see this phone. No connection or file transfer.");
+            scan.setOnClickListener(v -> {
+                if (visibility != null) { visibility.stop(); return; }
+                if (!scanSafe()) { detail.setText("Wait for healthy network checks."); return; }
+                scan.setText("Stop discovery");
+                detail.setText("Checking nearby Wi-Fi Direct visibility…");
+                visibility = new DirectVisibility(this, this::scanSafe, message -> {
+                    visibility = null;
+                    detail.setText(message);
+                    scan.setText("Check Direct visibility · 18 seconds");
+                });
+                visibility.start(this);
+            });
+            root.addView(scan);
+            root.addView(detail);
+        }
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(root, new ViewGroup.LayoutParams(
@@ -172,6 +199,7 @@ public final class WifiDirectBridgeActivity extends Activity {
     @Override
     protected void onPause() {
         resumed = false;
+        if (visibility != null) visibility.stop();
         core.onPause();
         monitor.onForeground(false);
         publishIfDirty();

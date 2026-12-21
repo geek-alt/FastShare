@@ -15,6 +15,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (providers.gradleProperty("directLab").isPresent) applicationIdSuffix = ".directlab"
+        }
         release {
             isMinifyEnabled = false
         }

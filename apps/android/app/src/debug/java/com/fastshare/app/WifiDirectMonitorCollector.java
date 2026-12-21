@@ -57,6 +57,23 @@ final class WifiDirectMonitorCollector {
     private boolean activityForeground;
 
     private String baselineWifiIdentityHash;
+    private Network callbackStation;
+    private String callbackHash;
+    private java.util.Set<RouteInfo> vpnRoutes;
+
+    synchronized void stationChanged(Network network, NetworkCapabilities cap) {
+        callbackHash = null;
+        callbackStation = null;
+        if (cap == null || !cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                || cap.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                || !(cap.getTransportInfo() instanceof WifiInfo)) return;
+        WifiInfo info = (WifiInfo) cap.getTransportInfo();
+        if (info.getNetworkId() >= 0 && validExplicitSsid(info.getSSID())
+                && validExplicitBssid(info.getBSSID())) {
+            callbackStation = network;
+            callbackHash = identityHash(info.getSSID(), info.getBSSID(), info.getNetworkId());
+        }
+    }
     private boolean hasVpnBaseline;
     private long baselineVpnHandle;
     private int baselineThermal = -1;
@@ -72,6 +89,9 @@ final class WifiDirectMonitorCollector {
     synchronized void resetBaseline() {
         frozen = false;
         baselineWifiIdentityHash = null;
+        callbackHash = null;
+        callbackStation = null;
+        vpnRoutes = null;
         hasVpnBaseline = false;
         baselineVpnHandle = 0L;
         baselineThermal = -1;
@@ -179,7 +199,13 @@ final class WifiDirectMonitorCollector {
             return new Boolean[]{null, null};
         }
         boolean enabled = wifiManager.isWifiEnabled();
-        WifiInfo info = wifiManager.getConnectionInfo();
+        boolean modern = Build.VERSION.SDK_INT >= 31;
+        if (modern && (appContext.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED
+                || !appContext.getSystemService(android.location.LocationManager.class).isLocationEnabled())) {
+            return new Boolean[]{null, null};
+        }
+        WifiInfo info = modern ? null : wifiManager.getConnectionInfo();
         boolean connected = info != null && info.getSupplicantState() == SupplicantState.COMPLETED
                 && info.getNetworkId() >= 0;
         int candidateCount = 0;
@@ -193,7 +219,10 @@ final class WifiDirectMonitorCollector {
                     }
                     NetworkCapabilities cap = cm.getNetworkCapabilities(network);
                     if (cap != null && cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                            && cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                            && !cap.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
                             && cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                        if (modern) connected = network.equals(callbackStation) && callbackHash != null;
                         candidateCount++;
                         validatedCandidate = cap.hasCapability(
                                 NetworkCapabilities.NET_CAPABILITY_VALIDATED);
@@ -212,8 +241,8 @@ final class WifiDirectMonitorCollector {
             wifi = null; // ambiguous Wi-Fi transport candidates
         }
 
-        String identityHash = null;
-        if (connected && validExplicitSsid(info.getSSID()) && validExplicitBssid(info.getBSSID())) {
+        String identityHash = modern && connected ? callbackHash : null;
+        if (!modern && connected && validExplicitSsid(info.getSSID()) && validExplicitBssid(info.getBSSID())) {
             identityHash = identityHash(info.getSSID(), info.getBSSID(), info.getNetworkId());
         }
         if (!frozen && baselineWifiIdentityHash == null && identityHash != null) {
@@ -282,7 +311,8 @@ final class WifiDirectMonitorCollector {
                     }
                 }
             }
-            routes = defaultRoute;
+            if (defaultRoute && vpnRoutes == null && !frozen) vpnRoutes = new java.util.HashSet<>(routeInfos);
+            routes = defaultRoute && vpnRoutes != null && vpnRoutes.equals(new java.util.HashSet<>(routeInfos));
         }
         return new Boolean[]{vpn, routes};
     }
@@ -302,7 +332,8 @@ final class WifiDirectMonitorCollector {
         }
         String lower = bssid.toLowerCase(Locale.US);
         return !lower.equals("02:00:00:00:00:00") && !lower.equals("00:00:00:00:00:00")
-                && !lower.equals("ff:ff:ff:ff:ff:ff");
+                && !lower.equals("ff:ff:ff:ff:ff:ff")
+                && WifiDirectReadiness.classifyBssid(bssid) == WifiDirectReadiness.ApVerifiability.VERIFIABLE;
     }
 
     private String identityHash(String ssid, String bssid, int networkId) {

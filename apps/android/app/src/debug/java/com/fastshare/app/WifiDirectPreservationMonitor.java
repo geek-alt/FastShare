@@ -108,30 +108,24 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
                 }
             };
 
-    private final ConnectivityManager.NetworkCallback wifiNetworkCallback =
-            new ConnectivityManager.NetworkCallback() {
-                @Override
-                public void onAvailable(Network network) {
-                    requestImmediateSample();
-                }
+    private volatile ConnectivityManager.NetworkCallback wifiNetworkCallback;
 
-                @Override
-                public void onCapabilitiesChanged(Network network,
-                        NetworkCapabilities capabilities) {
-                    requestImmediateSample();
-                }
-
-                @Override
-                public void onLinkPropertiesChanged(Network network,
-                        android.net.LinkProperties linkProperties) {
-                    requestImmediateSample();
-                }
-
-                @Override
-                public void onLost(Network network) {
-                    requestImmediateSample();
-                }
-            };
+    @android.annotation.TargetApi(31)
+    private ConnectivityManager.NetworkCallback stationCallback() {
+        return new ConnectivityManager.NetworkCallback(
+                ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO) {
+            @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities cap) {
+                if (wifiNetworkCallback != this) return;
+                collector.stationChanged(network, cap);
+                requestImmediateSample();
+            }
+            @Override public void onLost(Network network) {
+                if (wifiNetworkCallback != this) return;
+                collector.stationChanged(network, null);
+                requestImmediateSample();
+            }
+        };
+    }
 
     private final Runnable sampleRunnable = new Runnable() {
         @Override
@@ -381,7 +375,11 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
             try {
                 NetworkRequest wifiRequest = new NetworkRequest.Builder()
                         .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                         .build();
+                wifiNetworkCallback = Build.VERSION.SDK_INT >= 31 ? stationCallback()
+                        : new ConnectivityManager.NetworkCallback();
                 cm.registerNetworkCallback(wifiRequest, wifiNetworkCallback, handler);
                 wifiCallbackRegistered = true;
             } catch (RuntimeException ignored) {
@@ -419,6 +417,7 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
         }
         defaultCallbackRegistered = false;
         wifiCallbackRegistered = false;
+        wifiNetworkCallback = null;
         ThermalRegistrar thermal = thermalRegistrar;
         thermalRegistrar = null;
         if (thermal != null) {

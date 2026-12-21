@@ -152,7 +152,7 @@ These are the measured numbers on the development pair: **OnePlus 12** and a **W
 - **Every transfer needs approval.** The receiver sees the sender, first filename, file count and total size before choosing **Accept** or **Decline**.
 - **Integrity is checked.** The receiver verifies SHA-256 and reports completion only when it matches. FTX v1 uses checkpointed chunks and immediate acknowledgement from the receiver.
 - **No accounts, ads or telemetry service.** There is no cloud component, analytics SDK or upload quota. File content stays on your local network.
-- **Small permission surface.** Android declares no location permission. Camera access is asked only when scanning a pairing code; local-network access is asked when a LAN action first needs it. QR invitations are protected from screenshots.
+- **Small permission surface.** The development build requests Precise location only for the optional Wi-Fi Direct station check. Normal sharing needs no location permission. Camera access is asked only when scanning a pairing code; local-network access is asked when a LAN action first needs it. QR invitations are protected from screenshots.
 - **Your system settings stay yours.** FastShare does not alter VPN configuration, router settings, firewall policy, default routes or saved Wi-Fi profiles. If an active VPN or network policy blocks the local peer, pairing stops with a clear message instead of bypassing it.
 
 ## Under the hood
@@ -191,7 +191,7 @@ cargo test --locked --offline --workspace
 
 - **Rust:** version pinned in `rust-toolchain.toml`. Install a C toolchain and CMake for AWS-LC. Run `cargo fetch --locked` before the first offline build.
 - **Android:** JDK 17, Android SDK platform 37, build-tools 36.0.0 and NDK 28.2.13676358.
-- **Windows:** Windows 10/11 with .NET Framework 4.8 and a .NET SDK-provided Roslyn compiler for WPF; no NuGet restore is needed.
+- **Windows:** Windows 10/11 with .NET Framework 4.8 and a .NET SDK-provided Roslyn compiler for WPF and the Windows SDK for WinRT metadata; no NuGet restore is needed.
 - **Signing:** align the Android release APK with `zipalign -P 16 4` and sign it with `apksigner` using your own keystore. The release published here uses a local development certificate for test updates. Windows release binaries are unsigned.
 
 See [apps/android/README.md](apps/android/README.md), [apps/windows/README.md](apps/windows/README.md) and [docs/VALIDATION.md](docs/VALIDATION.md) for details.

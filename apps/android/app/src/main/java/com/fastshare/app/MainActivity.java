@@ -656,6 +656,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        stationResumed = true;
+        if (pendingStation && stationAllowed()) {
+            pendingStation = false;
+            startStationCheck();
+        }
         if (transferPathView != null) {
             transferPathView.setAppActive(true);
         }
@@ -2505,16 +2510,69 @@ public class MainActivity extends Activity {
         dialog.show();
     }
 
-    /**
-     * Explicit tap only: a direct, read-only Wi-Fi Direct readiness dialog.
-     * Static public metadata is read synchronously; on Android 13+ with the
-     * Nearby Wi-Fi Devices grant a temporary WifiP2pManager channel issues
-     * only requestP2pState, requestConnectionInfo and requestGroupInfo, with
-     * a bounded timeout, stale-callback rejection and channel close. It never
-     * requests permissions, discovers peers, opens sockets, forms a group or
-     * changes any setting. Offered only in normal Wi-Fi Advanced, not Offline
-     * Wi-Fi or USB mode.
-     */
+    // Optional second step after the passive Wi-Fi Direct status dialog.
+    private static final int REQUEST_DIRECT_STATION = 1015;
+    private DirectStationWatch stationWatch;
+    private boolean pendingStation;
+    private boolean stationResumed;
+
+    private void explainStationCheck() {
+        if (Build.VERSION.SDK_INT < 31 || !stationResumed || isModeSwitchBlocked()) return;
+        new AlertDialog.Builder(this).setTitle("Verify Wi-Fi connection")
+                .setMessage("Android requires Precise location to identify the connected access point. Choose Precise and Only this time. Nearby devices lets FastShare check Wi-Fi Direct. No GPS coordinates are requested. The access point ID stays in memory during the check only.\n\nThis checks network stability for six seconds without making a connection.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Continue", (d, w) -> {
+                    if (!stationResumed || isModeSwitchBlocked()) return;
+                    if (stationAllowed()) { startStationCheck(); return; }
+                    pendingStation = true;
+                    java.util.ArrayList<String> permissions = new java.util.ArrayList<>();
+                    if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                        permissions.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+                        permissions.add(Manifest.permission.ACCESS_FINE_LOCATION);
+                    }
+                    if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES)
+                            != PackageManager.PERMISSION_GRANTED) permissions.add(Manifest.permission.NEARBY_WIFI_DEVICES);
+                    requestPermissions(permissions.toArray(new String[0]), REQUEST_DIRECT_STATION);
+                }).show();
+    }
+
+    private boolean stationAllowed() {
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                && (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES)
+                        == PackageManager.PERMISSION_GRANTED);
+    }
+
+    private void startStationCheck() {
+        if (Build.VERSION.SDK_INT < 31 || !stationResumed || !stationAllowed()
+                || isModeSwitchBlocked() || connectionMode != ConnectionMode.LAN || offlineSessionBusy()) return;
+        cancelWifiDirectReadinessCheck();
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Wi-Fi connection check")
+                .setMessage("Watching the access point and default network for six seconds…")
+                .setPositiveButton("Close", null).create();
+        wifiDirectCheckDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (wifiDirectCheckDialog == dialog) cancelWifiDirectReadinessCheck();
+        });
+        dialog.show();
+        wifiDirectLiveCheck = WifiDirectReadinessProbe.start(this, wifiDirectCheckGeneration, (generation, facts) -> {
+            if (generation != wifiDirectCheckGeneration || wifiDirectCheckDialog != dialog || !stationResumed) return;
+            wifiDirectLiveCheck = null;
+            boolean ready = Boolean.TRUE.equals(facts.p2pEnabled)
+                    && WifiDirectReadiness.resolveGroupPresence(facts.groupInfoPresent, facts.connectionGroupFormed)
+                        == WifiDirectReadiness.GroupPresence.ABSENT;
+            String radio = ready ? "Wi-Fi Direct enabled. No existing group." : "Wi-Fi Direct not ready or group state unavailable.";
+            stationWatch = new DirectStationWatch(this, message -> {
+                if (wifiDirectCheckDialog == dialog && dialog.isShowing()) dialog.setMessage(radio + "\n\n" + message);
+            });
+            stationWatch.start();
+        });
+    }
+
+    @Override protected void onPause() {
+        stationResumed = false;
+        cancelWifiDirectReadinessCheck();
+        super.onPause();
+    }
     private void showWifiDirectReadinessDialog() {
         if (isFinishing() || isDestroyed()) {
             return;
@@ -2535,6 +2593,10 @@ public class MainActivity extends Activity {
                 cancelWifiDirectReadinessCheck();
             }
         });
+        if (Build.VERSION.SDK_INT >= 31) {
+            dialog.setButton(AlertDialog.BUTTON_NEUTRAL, "Verify connection",
+                    (android.content.DialogInterface.OnClickListener) (d, w) -> explainStationCheck());
+        }
         wifiDirectCheckDialog = dialog;
         dialog.show();
         try {
@@ -2560,6 +2622,10 @@ public class MainActivity extends Activity {
 
     /** Cancels any temporary read-only P2P probe, closes its channel and dismisses the dialog. */
     private void cancelWifiDirectReadinessCheck() {
+        if (stationWatch != null) {
+            stationWatch.close();
+            stationWatch = null;
+        }
         wifiDirectCheckGeneration++;
         WifiDirectReadinessProbe.LiveCheck check = wifiDirectLiveCheck;
         wifiDirectLiveCheck = null;
@@ -7127,6 +7193,17 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == REQUEST_DIRECT_STATION) {
+            if (!pendingStation) return;
+            if (!stationAllowed()) {
+                pendingStation = false;
+                toast("This check requires Precise location and Nearby devices on Android 13+.");
+            } else if (stationResumed) {
+                pendingStation = false;
+                startStationCheck();
+            }
+            return;
+        }
         boolean granted = results != null && results.length > 0
                 && results[0] == PackageManager.PERMISSION_GRANTED;
         if (requestCode == REQUEST_LOCAL_NETWORK) {

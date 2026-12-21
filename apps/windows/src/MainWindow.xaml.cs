@@ -289,6 +289,7 @@ namespace FastShare.Windows
         private bool _wifiBandLoaded;
         private bool _wifiInfoOpen;
         private int _wifiBandRefreshId;
+        private CancellationTokenSource _directCheck;
         private CancellationTokenSource _wifiBandRefreshCts;
         private int _offerSecondsLeft;
         private bool _manualSelectionPreferred;
@@ -646,6 +647,27 @@ namespace FastShare.Windows
             _wifiBandButton.Click += OnWiFiBandClick;
             _wifiInfoDismissLayer.MouseLeftButtonDown += OnWiFiInfoDismissMouseDown;
             _wifiInfoCloseButton.Click += OnWiFiInfoCloseClick;
+            Find<Button>("DirectCheck").Click += async delegate {
+                if (_closing || _busy) return;
+                if (_directCheck != null) { _directCheck.Cancel(); return; }
+                var button = Find<Button>("DirectCheck");
+                var output = Find<TextBlock>("DirectCheckResult");
+                using (var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(25)))
+                {
+                    _directCheck = cancel;
+                    button.Content = "Cancel check";
+                    output.Visibility = Visibility.Visible;
+                    output.Text = "Keep FastShare in front while checking saved pairings and network stability…";
+                    try
+                    {
+                        var result = await Task.Run(() => DirectReadiness.CheckAsync(cancel.Token));
+                        if (!_closing) output.Text = result;
+                    }
+                    catch (OperationCanceledException) { output.Text = "Check cancelled or timed out."; }
+                    catch (Exception) { output.Text = "Windows could not verify Wi-Fi Direct status."; }
+                    finally { _directCheck = null; button.Content = "Check Wi-Fi Direct"; }
+                }
+            };
             Loaded += OnWindowLoadedWiFiBand;
             Activated += OnWindowActivatedWiFiBand;
             SizeChanged += OnWindowSizeChangedWiFiInfo;
@@ -5938,6 +5960,7 @@ namespace FastShare.Windows
 
         protected override void OnClosing(CancelEventArgs e)
         {
+            if (_directCheck != null) _directCheck.Cancel();
             bool startInFlight;
             Task startCompletion = null;
             lock (_sessionStartGate)

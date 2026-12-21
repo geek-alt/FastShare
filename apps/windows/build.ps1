@@ -66,7 +66,28 @@ $dotnetExe = (Get-Command dotnet.exe).Source
 $fw = Find-FrameworkDir
 $wpf = Join-Path $fw 'WPF'
 
+function Find-WindowsWinMd {
+    $candidates = @()
+    $kits = [Environment]::GetFolderPath('ProgramFilesX86')
+    if (-not $kits) { $kits = $env:ProgramFiles }
+    $unionRoot = Join-Path $kits 'Windows Kits\10\UnionMetadata'
+    if (Test-Path -LiteralPath $unionRoot) {
+        $candidates += Get-ChildItem -LiteralPath $unionRoot -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^\d+\.\d+' } |
+            Sort-Object { [version]$_.Name } -Descending |
+            ForEach-Object { Join-Path $_.FullName 'Windows.winmd' } |
+            Where-Object { Test-Path -LiteralPath $_ }
+    }
+    $selected = $candidates | Select-Object -First 1
+    if (-not $selected) { throw 'Windows SDK UnionMetadata Windows.winmd was not found; WinRT API compilation cannot be verified.' }
+    return $selected
+}
+
 $references = @(
+    (Find-WindowsWinMd),
+    (Join-Path $fw 'System.Runtime.dll'),
+    (Join-Path $fw 'System.Runtime.WindowsRuntime.dll'),
+    (Join-Path $fw 'System.Runtime.InteropServices.WindowsRuntime.dll'),
     (Join-Path $fw 'mscorlib.dll'),
     (Join-Path $fw 'System.dll'),
     (Join-Path $fw 'System.Core.dll'),

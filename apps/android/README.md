@@ -17,7 +17,7 @@ Not included: a concurrent Wi-Fi Direct transport alongside an existing Wi-Fi co
 
 ## Permissions
 
-Declared runtime permissions are requested only when the user takes the relevant action: camera for scanning a pairing QR; nearby Wi-Fi/devices and local network access for LAN discovery/listening/pairing; change Wi-Fi state for the optional local-only hotspot. No location permission is declared or requested by the app. The app does not grant permissions via ADB. For a personal build use the OS prompts.
+Declared runtime permissions are requested only when the user takes the relevant action: camera for scanning a pairing QR; nearby Wi-Fi/devices and local network access for LAN discovery/listening/pairing; change Wi-Fi state for the optional local-only hotspot. For the optional **Advanced → Wi-Fi Direct check → Verify connection** diagnostic, Android requires Precise location to observe the connected access point. Choose **Only this time**. Normal sharing does not request location. The diagnostic does not request GPS fixes, record access-point identifiers or connect to a peer. The app does not grant permissions via ADB. For a personal build use the OS prompts.
 
 ## Build
 

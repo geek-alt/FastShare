@@ -24,6 +24,17 @@ namespace FastShare.Windows.Tests
             RegisterPairing(suite);
             RegisterDevices(suite);
             RegisterWifi(suite);
+            suite.Add("Direct monitor rejects stale, ambiguous or incomplete preservation evidence", delegate
+            {
+                var sample = new FastShare.WiFiDirect.Windows.Passive.PassiveRawObservation {
+                    Wifi = true, Vpn = true, Routes = true, Tcp = true, Foreground = true
+                };
+                Check.True(FastShare.WiFiDirect.Windows.Passive.PassiveSampleEvaluator.Evaluate(1, 100, 100, sample, true).Healthy, "complete evidence");
+                Check.False(FastShare.WiFiDirect.Windows.Passive.PassiveSampleEvaluator.Evaluate(2, 200, 101, sample, true).Healthy, "slow sample");
+                Check.False(FastShare.WiFiDirect.Windows.Passive.PassiveSampleEvaluator.Evaluate(3, 300, 10, sample, null).Healthy, "unknown access point");
+                sample.Foreground = false;
+                Check.False(FastShare.WiFiDirect.Windows.Passive.PassiveSampleEvaluator.Evaluate(4, 400, 10, sample, true).Healthy, "lost foreground");
+            });
             RegisterUsb(suite);
             RegisterNearbyAndOffer(suite);
             RegisterDropFiles(suite);

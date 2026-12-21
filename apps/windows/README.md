@@ -20,6 +20,8 @@ Folders and multi-file selections stream directly by default, with ZIP as an opt
 
 ## Build and test
 
+**Advanced → Check Wi-Fi Direct** checks saved association endpoints, then observes the current access point, VPN routes, persistent TCP connections and foreground window. Keep FastShare in front. No connection is attempted.
+
 Run from the repository root (after building `ftx-cli` with Cargo):
 
 ```powershell
@@ -27,7 +29,7 @@ cargo build --locked --offline --release -p ftx-cli
 powershell -NoProfile -File apps/windows/run-tests.ps1
 ```
 
-The script compiles with the installed .NET Framework 4.8 WPF assemblies and Roslyn `csc.dll`, runs the offline checks, and writes `FastShare.exe`, `FastShare.Tests.exe`, `fastshare_engine.dll` and `ftx.exe` into `apps/windows/bin-next/`. It does not touch firewall rules, network profiles, running transfers or installed copies. Run `apps/windows/run-tests.ps1 -SkipBuild` to reuse the last build.
+The script compiles with Windows SDK `Windows.winmd`, the installed .NET Framework 4.8 WPF assemblies and Roslyn `csc.dll`, runs the offline checks, and writes `FastShare.exe`, `FastShare.Tests.exe`, `fastshare_engine.dll` and `ftx.exe` into `apps/windows/bin-next/`. It does not touch firewall rules, network profiles, running transfers or installed copies. Run `apps/windows/run-tests.ps1 -SkipBuild` to reuse the last build.
 
 ## Source layout
 
