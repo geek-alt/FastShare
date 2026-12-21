@@ -9,6 +9,8 @@ name = "ftx"
 path = "src/main.rs"
 
 [features]
+pq-identity = ["ftx-transport/pq-identity"]
+require-hybrid = ["ftx-transport/require-hybrid"]
 # Forwards to ftx-core's opt-in RustCrypto SHA-256 assembly backend, which only
 # takes effect on Android arm64. Default builds are unchanged.
 sha2-asm = ["ftx-core/sha2-asm"]

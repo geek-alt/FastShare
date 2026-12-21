@@ -87,7 +87,7 @@ namespace FastShare.Windows.Tests
                 // Hero chooser unchanged.
                 Check.Equal(Visibility.Visible, Ui<StackPanel>(window, "ChooserEmptyPanel").Visibility, "empty chooser visible");
                 Check.Equal("Choose a file", Ui<TextBlock>(window, "EmptyTitleText").Text, "empty chooser title");
-                Check.Equal("One file at a time", Ui<TextBlock>(window, "EmptySubtitleText").Text, "empty chooser subtitle");
+                Check.Equal("Multiple files travel as one ZIP", Ui<TextBlock>(window, "EmptySubtitleText").Text, "empty chooser subtitle");
                 Check.Equal("Browse files\u2026", Ui<Button>(window, "BrowseEmptyButton").Content as string, "browse action");
                 Check.Equal("Choose a file, then pick a phone. Nothing sends until you confirm.", Ui<TextBlock>(window, "ChooserPrivacyNote").Text, "friendly send tip");
                 Image back = Ui<Image>(window, "EmptyBackImage");
@@ -322,7 +322,7 @@ namespace FastShare.Windows.Tests
                 Check.Equal("Send to", Ui<TextBlock>(window, "FormHeading").Text, "send form heading");
                 Check.Equal("Receiver fingerprint", Ui<TextBlock>(window, "PeerPinLabel").Text, "send fingerprint label");
                 Check.Equal("Choose a file", Ui<TextBlock>(window, "EmptyTitleText").Text, "send chooser title");
-                Check.Equal("One file at a time", Ui<TextBlock>(window, "EmptySubtitleText").Text, "send chooser subtitle");
+                Check.Equal("Multiple files travel as one ZIP", Ui<TextBlock>(window, "EmptySubtitleText").Text, "send chooser subtitle");
                 Check.Equal("Browse files\u2026", Ui<Button>(window, "BrowseEmptyButton").Content as string, "send chooser button");
                 Check.Equal("Choose a file, then pick a phone. Nothing sends until you confirm.", Ui<TextBlock>(window, "ChooserPrivacyNote").Text, "send chooser tip");
                 Check.Equal("Receiver IP", Ui<TextBlock>(window, "ReceiverIpLabel").Text, "send receiver label");
@@ -512,7 +512,7 @@ namespace FastShare.Windows.Tests
                 Check.Equal("Receiver fingerprint", Ui<TextBlock>(window, "PeerPinLabel").Text, "send fingerprint label restored");
                 Check.Equal("Review send", Ui<Button>(window, "PrimaryButton").Content as string, "send primary copy restored");
                 Check.Equal("Choose a file", Ui<TextBlock>(window, "EmptyTitleText").Text, "send chooser title restored");
-                Check.Equal("One file at a time", Ui<TextBlock>(window, "EmptySubtitleText").Text, "send chooser subtitle restored");
+                Check.Equal("Multiple files travel as one ZIP", Ui<TextBlock>(window, "EmptySubtitleText").Text, "send chooser subtitle restored");
                 Check.Equal("Browse files\u2026", Ui<Button>(window, "BrowseEmptyButton").Content as string, "send chooser button restored");
                 Check.Equal("Choose a file, then pick a phone. Nothing sends until you confirm.", Ui<TextBlock>(window, "ChooserPrivacyNote").Text, "send chooser tip restored");
                 Check.Equal("Receiver IP", Ui<TextBlock>(window, "ReceiverIpLabel").Text, "Receiver IP label restored");

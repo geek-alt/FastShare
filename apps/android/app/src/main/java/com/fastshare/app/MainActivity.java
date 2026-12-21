@@ -113,6 +113,7 @@ import java.util.concurrent.TimeUnit;
  */
 public class MainActivity extends Activity {
     private static final String TAG = "FastShare";
+    private static final int REQUEST_FOLDER = 1010;
     private static final int REQUEST_FILE = 1001;
     private static final int REQUEST_LOCAL_NETWORK = 1002;
     private static final int REQUEST_SAVE_COPY = 1003;
@@ -2976,11 +2977,11 @@ public class MainActivity extends Activity {
         chooserEmptyColumn = new LinearLayout(this);
         chooserEmptyColumn.setOrientation(LinearLayout.VERTICAL);
         chooserEmptyColumn.setGravity(Gravity.CENTER_VERTICAL);
-        chooserTitleView = FastShareUi.textView(this, "Choose a file", 24f,
+        chooserTitleView = FastShareUi.textView(this, "Choose what to send", 24f,
                 FastShareUi.INK, FastShareUi.bold());
         chooserTitleView.setLetterSpacing(-0.02f);
         chooserTitleView.setLineSpacing(dp(1), 1.04f);
-        chooserSubtitleView = FastShareUi.textView(this, "One file at a time", 14.5f,
+        chooserSubtitleView = FastShareUi.textView(this, "Files, folders or text", 14.5f,
                 FastShareUi.MUTED, FastShareUi.sans());
         chooserEmptyColumn.addView(chooserTitleView);
         LinearLayout.LayoutParams subtitleLp = new LinearLayout.LayoutParams(
@@ -3677,13 +3678,13 @@ public class MainActivity extends Activity {
             resetHeroScaleOnly();
         } else if (send) {
             chooserIllustration.setDisplayMode(FolderIllustrationView.MODE_SEND);
-            chooserTitleView.setText("Choose a file");
-            chooserSubtitleView.setText("One file at a time");
+            chooserTitleView.setText("Choose what to send");
+            chooserSubtitleView.setText("Files, folders or text");
             chooserCard.setBackground(FastShareUi.chooserBackground(this));
             chooserCard.setClickable(true);
             chooserCard.setFocusable(true);
             chooserCard.setEnabled(true);
-            chooserCard.setContentDescription("Choose a file. One file at a time.");
+            chooserCard.setContentDescription("Choose what to send. Files, folders or text.");
             chooserCard.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
             chooserEmptyColumn.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         } else {
@@ -7092,7 +7093,72 @@ public class MainActivity extends Activity {
     // Share intake and local preparation
     // ---------------------------------------------------------------------
 
+    private void selectDocuments(Intent data, boolean shared) {
+        try {
+            ArrayList<Uri> files = new ArrayList<>();
+            android.content.ClipData clip = data.getClipData();
+            if (shared) {
+                if ((data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0) {
+                    throw new IllegalArgumentException();
+                }
+                ArrayList<Uri> streams = data.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+                if (streams != null) files.addAll(streams);
+            }
+            if (clip != null) {
+                if (clip.getItemCount() > 10000) throw new IllegalArgumentException();
+                ArrayList<Uri> items = new ArrayList<>();
+                for (int i = 0; i < clip.getItemCount(); i++) items.add(clip.getItemAt(i).getUri());
+                if (!files.isEmpty() && !files.equals(items)) throw new IllegalArgumentException();
+                files = items;
+            } else if (!shared && data.getData() != null) {
+                files.add(data.getData());
+            }
+            if (files.isEmpty() || files.size() > 10000) throw new IllegalArgumentException();
+            for (Uri file : files) {
+                if (file == null || !"content".equals(file.getScheme())
+                        || android.text.TextUtils.isEmpty(file.getAuthority())) throw new IllegalArgumentException();
+            }
+            if (files.size() == 1) prepareUri(files.get(0), shared);
+            else prepareSelection(null, new LocalStager.BundleSource(files, null, null), shared);
+        } catch (RuntimeException invalid) {
+            toast("Choose up to 10,000 readable documents");
+        }
+    }
+
+    private void composeNote(String initial, boolean shared) {
+        EditText editor = new EditText(this);
+        editor.setMinLines(3);
+        editor.setMaxLines(8);
+        editor.setHint("Type or paste text");
+        editor.setText(initial);
+        new AlertDialog.Builder(this).setTitle("Share as Note.txt").setView(editor)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Use text", (dialog, which) -> {
+                    String note = editor.getText().toString();
+                    if (note.trim().isEmpty() || note.length() > 1000000) {
+                        toast("Enter 1 to 1,000,000 characters");
+                        return;
+                    }
+                    prepareSelection(null, new LocalStager.BundleSource(null, null, note), shared);
+                }).show();
+    }
+
     private void acceptShareIntent(Intent intent) {
+        if (transferring || currentMode != MODE_SEND) { toast("Finish the current operation first"); return; }
+        if (Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
+            selectDocuments(intent, true);
+            return;
+        }
+        try {
+            if (!intent.hasExtra(Intent.EXTRA_STREAM) && intent.hasExtra(Intent.EXTRA_TEXT)
+                    && (intent.getClipData() == null || (intent.getClipData().getItemCount() == 1
+                    && intent.getClipData().getItemAt(0).getUri() == null))) {
+                CharSequence note = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+                if (note == null || note.length() > 1000000) { toast("Invalid text share"); return; }
+                composeNote(note.toString(), true);
+                return;
+            }
+        } catch (RuntimeException invalid) { toast("Invalid share"); return; }
         final Uri uri;
         try {
             uri = ShareIntentParser.parseSingleContentUri(intent);
@@ -7111,11 +7177,16 @@ public class MainActivity extends Activity {
     }
 
     private void prepareUri(Uri uri, boolean fromShareSheet) {
+        prepareSelection(uri, null, fromShareSheet);
+    }
+
+    private void prepareSelection(Uri uri, LocalStager.BundleSource bundle, boolean fromShareSheet) {
+        if (currentMode != MODE_SEND || isFinishing() || isDestroyed()) return;
         if (transferring) {
             toast("A transfer is in progress");
             return;
         }
-        if (uri == null) {
+        if (uri == null && bundle == null) {
             toast("No file was selected");
             return;
         }
@@ -7141,8 +7212,8 @@ public class MainActivity extends Activity {
         try {
             prepareFuture = prepareExecutor.submit(() -> {
                 try {
-                    LocalStager.PreparedSource result = LocalStager.prepare(
-                            appContext, uri, fromShareSheet,
+                    LocalStager.PreparedSource result = LocalStager.stage(
+                            appContext, uri, bundle, fromShareSheet,
                             () -> generation != prepareGeneration
                                     || Thread.currentThread().isInterrupted(),
                             (copied, total) -> {
@@ -7722,6 +7793,25 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static final java.util.regex.Pattern RECEIPT = java.util.regex.Pattern.compile(
+            "^OK\\nreceipt (X25519MLKEM768|X25519|other) ([0-9a-f]{64}) ([0-9a-f]{64})\\n");
+
+    private void completionStatus(String result, String fallback) {
+        java.util.regex.Matcher receipt = RECEIPT.matcher(result);
+        if (!receipt.find()) { status(fallback); return; }
+        String exchange = receipt.group(1);
+        String details = result.substring(receipt.end()).trim() + "\n" + java.time.Instant.now()
+                + "\nTLS 1.3 · " + exchange + "\n\nSHA-256\n" + receipt.group(2)
+                + "\n\nPeer public key fingerprint\n" + receipt.group(3);
+        status("Verified · " + exchange + " · Tap for receipt");
+        statusView.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("Transfer receipt").setMessage(details).setNegativeButton("Close", null)
+                .setPositiveButton("Copy", (dialog, which) -> {
+                    android.content.ClipboardManager clipboard = getSystemService(android.content.ClipboardManager.class);
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("FastShare receipt", details));
+                }).show());
+    }
+
     private void finishTransfer(String result) {
         boolean wasRegular = regularTransferActive;
         boolean ok = false;
@@ -7752,9 +7842,13 @@ public class MainActivity extends Activity {
         activeSendAddress = null;
         updatePreparedUi();
         refreshDeviceUi();
-        logResult(result);
+        logResult(ok ? RECEIPT.matcher(result).replaceFirst("OK\n") : result);
         if (ok) {
-            status("transfer complete — the receiver confirmed the file.");
+            if (result.contains(" bytes, skipped)\n")) {
+                status("Skipped — the receiver already has this file.");
+            } else {
+                completionStatus(result, "transfer complete — the receiver confirmed the file.");
+            }
             if (offerRemember) {
                 PeerAddress.Parsed parsed = manualAddress == null || manualAddress.isEmpty()
                         ? null : PeerAddress.parse(manualAddress);
@@ -8448,6 +8542,8 @@ public class MainActivity extends Activity {
             return null;
         }
         ReceiveVerification verification = new ReceiveVerification();
+        result = RECEIPT.matcher(result).replaceFirst("OK\n");
+        lines = result.split("\n", -1);
         for (int index = 1; index < lines.length; index++) {
             if (!lines[index].isEmpty()) {
                 verification.logLines.add(lines[index]);
@@ -8569,7 +8665,7 @@ public class MainActivity extends Activity {
                     ? "Received 1 verified file — ready to save."
                     : "Received " + verified.size() + " verified files — ready to save.";
             showReceivedResults(headline, verified, unavailable);
-            status("transfer complete — tap Save a copy to keep the received file.");
+            completionStatus(result, "transfer complete — tap Save a copy to keep the received file.");
         } else if (skipped > 0 && rejected == 0) {
             showReceivedResults("No new file was saved because the destination already existed.", verified, unavailable);
             status("transfer complete — no new file was saved (already existed).");
@@ -9058,10 +9154,27 @@ public class MainActivity extends Activity {
             toast("A transfer is in progress");
             return;
         }
+        new AlertDialog.Builder(this).setTitle("What would you like to send?")
+                .setItems(new String[]{"Files · multiple files become a ZIP", "Folder as ZIP", "Text or link"},
+                        (d, index) -> {
+                            if (index == 2) composeNote("", false);
+                            else openDocuments(index == 1);
+                        }).show();
+    }
+
+    private void openDocuments(boolean folder) {
+        if (folder) {
+            try {
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), REQUEST_FOLDER);
+            } catch (RuntimeException e) { toast("No folder picker available"); }
+            return;
+        }
         if (chooserIllustration != null) {
             chooserIllustration.animatePaperLift(8f, Motion.PAPER_LIFT_MS, true);
         }
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -9119,25 +9232,16 @@ public class MainActivity extends Activity {
             startSavingReceivedCopy(target, uri);
             return;
         }
-        if (requestCode != REQUEST_FILE) {
-            return;
+        if (resultCode != RESULT_OK || data == null) return;
+        if (requestCode == REQUEST_FOLDER) {
+            Uri tree = data.getData();
+            if (tree != null && "content".equals(tree.getScheme())
+                    && android.provider.DocumentsContract.isTreeUri(tree)) {
+                prepareSelection(null, new LocalStager.BundleSource(null, tree, null), false);
+            } else toast("Choose a document folder");
+        } else if (requestCode == REQUEST_FILE) {
+            selectDocuments(data, false);
         }
-        if (resultCode != RESULT_OK || data == null) {
-            status("No file selected — nothing changed.");
-            return;
-        }
-        Uri uri = data.getData();
-        if (uri == null) {
-            toast("No file was selected");
-            status("No file selected — nothing changed.");
-            return;
-        }
-        if (!"content".equalsIgnoreCase(uri.getScheme())) {
-            toast("Only content:// file selections are supported");
-            status("Unsupported file selection — only content:// files are accepted.");
-            return;
-        }
-        prepareUri(uri, false);
     }
 
     private void logResult(String result) {
@@ -9288,6 +9392,8 @@ public class MainActivity extends Activity {
                 statusRow.setVisibility(View.VISIBLE);
             }
             if (statusView != null) {
+                statusView.setOnClickListener(null);
+                statusView.setClickable(false);
                 statusView.setText(message);
             }
             lastStatusMessage = message;

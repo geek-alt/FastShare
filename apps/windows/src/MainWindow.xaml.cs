@@ -490,6 +490,10 @@ namespace FastShare.Windows
             _successGlint3Scale = Find<ScaleTransform>("SuccessGlint3Scale");
             _statusTitle = Find<TextBlock>("StatusTitle");
             _statusDetail = Find<TextBlock>("StatusDetail");
+            Find<Button>("CopyReceipt").Click += delegate {
+                try { Clipboard.SetText(_statusDetail.Text); }
+                catch (System.Runtime.InteropServices.COMException) { MessageBox.Show(this, "Clipboard unavailable. Try again."); }
+            };
             _transferProgress = Find<ProgressBar>("TransferProgress");
             Grid transferSceneHost = Find<Grid>("TransferSceneHost");
             _transferScene = new TransferScene();
@@ -635,6 +639,32 @@ namespace FastShare.Windows
             SizeChanged += OnWindowSizeChangedWiFiInfo;
             _pastePinButton.Click += OnPastePinClick;
             _browseEmptyButton.Click += OnBrowseEmptyClick;
+            Find<Button>("BundleFolder").Click += delegate {
+                if (!CanAcceptDroppedFileNow()) return;
+                using (var picker = new System.Windows.Forms.FolderBrowserDialog {
+                    Description = "Include this folder and all its contents in a ZIP, including hidden files.",
+                    ShowNewFolderButton = false })
+                {
+                    if (picker.ShowDialog() == System.Windows.Forms.DialogResult.OK)
+                        PrepareBundle(new[] { picker.SelectedPath }, null);
+                }
+            };
+            Find<Button>("BundleText").Click += delegate {
+                if (!CanAcceptDroppedFileNow()) return;
+                try {
+                    string text = Clipboard.GetText();
+                    if (string.IsNullOrWhiteSpace(text) || text.Length > 1000000) {
+                        SetStatus(StatusKind.Error, "Paste text", "Copy 1 to 1,000,000 characters first.");
+                        return;
+                    }
+                    if (MessageBox.Show(this, text.Substring(0, Math.Min(400, text.Length))
+                        + (text.Length > 400 ? "…" : "") + "\n\nPrepare all " + text.Length + " characters as Note.txt?",
+                        "Review clipboard text", MessageBoxButton.OKCancel) == MessageBoxResult.OK)
+                        PrepareBundle(null, text);
+                } catch (System.Runtime.InteropServices.COMException) {
+                    SetStatus(StatusKind.Error, "Clipboard unavailable", "Try copying the text again.");
+                }
+            };
             _changeSelectionButton.Click += OnChangeSelectionClick;
             _removeSelectionButton.Click += OnRemoveSelectionClick;
             _primaryButton.Click += OnPrimaryClick;
@@ -989,7 +1019,7 @@ namespace FastShare.Windows
 
         private bool CanInteractWithForm()
         {
-            return !_busy && !_identityBusy && !_confirmOpen && !_keyOpen && !_pairOpen && !_discovering && !_offerPending && !_offlineDialogOpen && !_closing;
+            return _bundleCancel == null && !_busy && !_identityBusy && !_confirmOpen && !_keyOpen && !_pairOpen && !_discovering && !_offerPending && !_offlineDialogOpen && !_closing;
         }
 
         public void SelectMode(OperationKind mode)
@@ -2756,16 +2786,17 @@ namespace FastShare.Windows
             _chooserEmptyPanel.Visibility = hasSelection ? Visibility.Collapsed : Visibility.Visible;
             _chooserSelectedPanel.Visibility = hasSelection ? Visibility.Visible : Visibility.Collapsed;
             // Subtle drop hint only on the empty Send chooser; never on Receive and never while a file is chosen.
+            Find<StackPanel>("BundleActions").Visibility = send ? Visibility.Visible : Visibility.Collapsed;
             _chooserDropHint.Visibility = (send && !hasSelection) ? Visibility.Visible : Visibility.Collapsed;
             if (!send) _dropCue.Visibility = Visibility.Collapsed;
 
             if (!hasSelection)
             {
                 _emptyTitleText.Text = send ? "Choose a file" : "Choose a folder";
-                _emptySubtitleText.Text = send ? "One file at a time" : "Keep this screen open while waiting.";
+                _emptySubtitleText.Text = send ? "Multiple files travel as one ZIP" : "Keep this screen open while waiting.";
                 _browseEmptyButton.Content = send ? "Browse files\u2026" : "Browse folders\u2026";
                 _browseEmptyButton.ToolTip = send
-                    ? "Choose one existing file. Nothing is sent until you review and confirm."
+                    ? "Choose files. Nothing is sent until you review and confirm."
                     : "Choose an existing folder for received files.";
                 return;
             }
@@ -2963,6 +2994,8 @@ namespace FastShare.Windows
             _lastStatusDetail = detail;
             _statusTitle.Text = title ?? string.Empty;
             _statusDetail.Text = detail ?? string.Empty;
+            Find<Button>("CopyReceipt").Visibility = kind == StatusKind.Success && _statusDetail.Text.Contains("\nSHA-256: ")
+                ? Visibility.Visible : Visibility.Collapsed;
             _statusDetail.Visibility = string.IsNullOrEmpty(detail) ? Visibility.Collapsed : Visibility.Visible;
             _statusIconBadge.Background = MakeBrush(badgeColor.R, badgeColor.G, badgeColor.B);
             _statusGlyph.Stroke = MakeBrush(glyphColor.R, glyphColor.G, glyphColor.B);
@@ -3683,7 +3716,7 @@ namespace FastShare.Windows
         {
             if (!CanInteractWithForm()) return;
             bool send = _mode == OperationKind.Send;
-            if (send) _filePath = null;
+            if (send) { ReleaseBundle(); _filePath = null; }
             else _folderPath = null;
             UpdateChooserState();
             SetStatus(StatusKind.Idle, "Ready", "");
@@ -3697,16 +3730,56 @@ namespace FastShare.Windows
             else BrowseForFolder();
         }
 
+        private OutgoingBundle _bundle;
+        private CancellationTokenSource _bundleCancel;
+
+        private void ReleaseBundle()
+        {
+            _bundle?.Dispose();
+            _bundle = null;
+        }
+
+        private async void PrepareBundle(string[] paths, string text)
+        {
+            if (!CanAcceptDroppedFileNow()) return;
+            _bundleCancel = new CancellationTokenSource();
+            var token = _bundleCancel.Token;
+            _root.IsEnabled = false;
+            SetStatus(StatusKind.Idle, "Preparing selection", "Nothing has been sent.");
+            try
+            {
+                var result = await Task.Run(() => new OutgoingBundle(paths, text, token));
+                if (_closing) { result.Dispose(); return; }
+                ReleaseBundle();
+                _bundle = result;
+                _filePath = result.FilePath;
+                ClearRememberOffer();
+                SetStatus(StatusKind.Idle, "Selection ready", "Review before sending.");
+            }
+            catch (Exception)
+            {
+                if (!_closing) SetStatus(StatusKind.Error, "Could not prepare selection",
+                    "Check storage and permissions. Avoid links, network drives and more than 10,000 entries.");
+            }
+            finally
+            {
+                _bundleCancel.Dispose();
+                _bundleCancel = null;
+                _root.IsEnabled = true;
+                if (!_closing) UpdateChooserState();
+            }
+        }
+
         private void BrowseForFile()
         {
             bool lifting = BeginPickerLift();
             try
             {
                 OpenFileDialog dialog = new OpenFileDialog();
-                dialog.Title = "Choose a file to send";
+                dialog.Title = "Choose files to send";
                 dialog.CheckFileExists = true;
                 dialog.CheckPathExists = true;
-                dialog.Multiselect = false;
+                dialog.Multiselect = true;
                 dialog.ValidateNames = true;
                 dialog.RestoreDirectory = true;
                 dialog.Filter = "All files (*.*)|*.*";
@@ -3725,6 +3798,8 @@ namespace FastShare.Windows
                 bool? accepted = dialog.ShowDialog(this);
                 if (accepted == true && !string.IsNullOrWhiteSpace(dialog.FileName))
                 {
+                    if (dialog.FileNames.Length > 1) { PrepareBundle(dialog.FileNames, null); return; }
+                    ReleaseBundle();
                     _filePath = dialog.FileName;
                     UpdateChooserState();
                     SetStatus(StatusKind.Idle, "File selected", "");
@@ -3988,6 +4063,7 @@ namespace FastShare.Windows
             string fullPath;
             string error;
             if (!FastShareValidation.TryValidateDroppedLocalFile(path, out fullPath, out error)) return false;
+            ReleaseBundle();
             _filePath = fullPath;
             ClearRememberOffer();
             UpdateChooserState();
@@ -4009,13 +4085,13 @@ namespace FastShare.Windows
             }
         }
 
-        private bool HasSingleDroppableLocalFile(IDataObject data)
+        private static bool ValidDrop(string[] paths)
         {
-            string[] paths = GetDroppedFilePaths(data);
-            if (paths == null || paths.Length != 1) return false;
-            string fullPath;
-            string error;
-            return FastShareValidation.TryValidateDroppedLocalFile(paths[0], out fullPath, out error);
+            if (paths == null || paths.Length == 0 || paths.Length > 10000) return false;
+            string fullPath, error;
+            foreach (string path in paths)
+                if (!FastShareValidation.TryValidateDroppedLocalFile(path, out fullPath, out error)) return false;
+            return true;
         }
 
         private void SetDropCue(bool visible)
@@ -4026,7 +4102,7 @@ namespace FastShare.Windows
         /// <summary>Evaluates a drag preview: shows the subtle drop cue only for one valid local regular file while Send is interactive.</summary>
         internal DragDropEffects EvaluateDragPreview(IDataObject data)
         {
-            bool ok = CanAcceptDroppedFileNow() && HasSingleDroppableLocalFile(data);
+            bool ok = CanAcceptDroppedFileNow() && ValidDrop(GetDroppedFilePaths(data));
             SetDropCue(ok);
             return ok ? DragDropEffects.Copy : DragDropEffects.None;
         }
@@ -4036,15 +4112,16 @@ namespace FastShare.Windows
             SetDropCue(false);
         }
 
-        /// <summary>Applies a drop: selects one validated local regular file only; unsafe paths, URLs, shares, folders and multi are ignored.</summary>
+        /// <summary>Applies a drop: selects one validated local regular file only; unsafe paths, URLs, shares, folders are ignored; multiple files are bundled.</summary>
         internal bool ApplyDrop(IDataObject data)
         {
             SetDropCue(false);
             if (!CanAcceptDroppedFileNow()) return false;
             string[] paths = GetDroppedFilePaths(data);
-            if (paths == null || paths.Length != 1) return false;
-            // Re-validates the single local regular file and selects it only; no review, child, or connection.
-            return TryAcceptDroppedFile(paths[0]);
+            if (!ValidDrop(paths)) return false;
+            if (paths.Length == 1) return TryAcceptDroppedFile(paths[0]);
+            PrepareBundle(paths, null);
+            return true;
         }
 
         private void OnChooserDragOver(object sender, DragEventArgs e)
@@ -4411,6 +4488,8 @@ namespace FastShare.Windows
                     result.Detail = result.Detail + " " + _usbCleanupWarning;
                 }
             }
+            if (result.Kind == StatusKind.Success && result.Detail != null && result.Detail.Contains("\nSHA-256: "))
+                result.Detail += "\nPeer public key fingerprint: " + request.PeerPin;
             SetStatus(result.Kind, result.Title, result.Detail);
             if (result.Kind == StatusKind.Success && wasManual)
             {
@@ -5857,6 +5936,8 @@ namespace FastShare.Windows
                 {
                 }
             }
+            _bundleCancel?.Cancel();
+            ReleaseBundle();
             base.OnClosing(e);
         }
 

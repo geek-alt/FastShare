@@ -1,10 +1,10 @@
 # FastShare for Android
 
-Android front end for FastShare 0.4.0 (versionCode 9, minSdk 26, targetSdk 37).
+Android front end for FastShare 0.5.0-preview (versionCode 10, minSdk 26, targetSdk 37).
 
 ## What it does
 
-- Sends or receives one file at a time over the current trusted Wi-Fi network.
+- Choose files, a folder, or text. Multiple files and folders become a ZIP; text becomes Note.txt. Android’s share sheet also accepts multiple documents. Review the selected device and confirm before sending. Tap the verified status to copy the transfer receipt.
 - Pairs with Windows or another Android using a one-time QR invitation on either side, with a short matching code confirmed on both screens. **Enter invitation** is the manual/camera-less fallback.
 - Remembers paired devices by public-key pin and remembers the selected device across restarts.
 - Supports **Receive nearby** (bounded Wi-Fi advertisement), **Receive privately** (no advertisement), explicit Accept/Decline for every incoming file and Save a copy for verified results.

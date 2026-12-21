@@ -27,6 +27,16 @@ namespace FastShare.Windows.Tests
             RegisterUsb(suite);
             RegisterNearbyAndOffer(suite);
             RegisterDropFiles(suite);
+            suite.Add("Receipt requires key exchange and saved outcome", delegate {
+                var parser = new EngineOutputParser();
+                parser.ParseLine("key-exchange X25519MLKEM768");
+                parser.ParseLine("transfer 0123456789abcdef0123456789abcdef complete");
+                parser.ParseLine("file-sha256 " + new string('a', 64));
+                Check.True(parser.Receipt == null, "no premature receipt");
+                parser.ParseLine("Note.txt -> Note.txt (15 bytes, saved)");
+                Check.True(parser.Receipt.Contains("X25519MLKEM768"), "hybrid label");
+                Check.True(parser.Receipt.Contains(new string('a', 64)), "digest");
+            });
             RegisterQrBitmap(suite);
             RegisterOfflineWifi(suite);
         }
@@ -1219,6 +1229,30 @@ namespace FastShare.Windows.Tests
 
         private static void RegisterDropFiles(TestSuite suite)
         {
+            suite.Add("ZIP and note staging preserve content and clean up", delegate {
+                using (TempDir temp = new TempDir("bundle"))
+                {
+                    string path = Path.Combine(temp.Path, "hello.txt");
+                    File.WriteAllText(path, "payload");
+                    string output;
+                    using (var bundle = new OutgoingBundle(new[] { path, path }, null, System.Threading.CancellationToken.None))
+                    {
+                        output = bundle.FilePath;
+                        using (var zip = new System.IO.Compression.ZipArchive(File.OpenRead(output)))
+                        {
+                            Check.Equal(2, zip.Entries.Count, "both entries");
+                            using (var reader = new StreamReader(zip.GetEntry("2-hello.txt").Open()))
+                                Check.Equal("payload", reader.ReadToEnd(), "duplicate contents");
+                        }
+                    }
+                    Check.False(File.Exists(output), "removed temporary ZIP");
+                    using (var folder = new OutgoingBundle(new[] { temp.Path }, null, System.Threading.CancellationToken.None))
+                    using (var zip = new System.IO.Compression.ZipArchive(File.OpenRead(folder.FilePath)))
+                        Check.Equal(2, zip.Entries.Count, "folder and child");
+                    using (var note = new OutgoingBundle(null, "hello 世界", System.Threading.CancellationToken.None))
+                        Check.Equal("hello 世界", File.ReadAllText(note.FilePath), "UTF-8");
+                }
+            });
             suite.Add("drop/startup file validation: one regular local file only; URLs, UNC network shares, folders, relative and missing paths ignored", delegate
             {
                 using (TempDir temp = new TempDir("drop-validate"))

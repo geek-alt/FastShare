@@ -70,6 +70,7 @@ $references = @(
     (Join-Path $fw 'mscorlib.dll'),
     (Join-Path $fw 'System.dll'),
     (Join-Path $fw 'System.Core.dll'),
+    (Join-Path $fw 'System.IO.Compression.dll'),
     (Join-Path $fw 'System.Xml.dll'),
     (Join-Path $fw 'System.Xaml.dll'),
     (Join-Path $fw 'System.Runtime.Serialization.dll'),

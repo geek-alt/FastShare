@@ -33,9 +33,9 @@ mdns-sd = "0.11"
 percent-encoding = "2"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rand = "0.8"
-rcgen = "0.13"
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "zeroize"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "prefer-post-quantum"] }
 socket2 = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"

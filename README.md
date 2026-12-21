@@ -6,7 +6,7 @@
   <a href="https://github.com/geek-alt/FastShare/releases/latest"><img alt="Release v0.4.0" src="https://img.shields.io/badge/release-v0.4.0-2656E8?style=for-the-badge&logo=github&logoColor=white"></a>
   <img alt="Android 8 or newer" src="https://img.shields.io/badge/Android-8%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white">
   <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=for-the-badge&logo=windows11&logoColor=white">
-  <a href="docs/VALIDATION.md"><img alt="640 tests passed" src="https://img.shields.io/badge/tests-640%20passed-0F9D76?style=for-the-badge"></a>
+  <a href="docs/VALIDATION.md"><img alt="640 tests passed in 0.4.0" src="https://img.shields.io/badge/tests-640%20passed-0F9D76?style=for-the-badge"></a>
   <a href="LICENSE"><img alt="License: MITNC-1.0 (source-available)" src="https://img.shields.io/badge/license-MITNC--1.0-c62828?style=for-the-badge"></a>
 </p>
 
@@ -23,13 +23,23 @@ FastShare is a local file-sharing app for **Android and Windows**. Pair two devi
 
 Both apps use the same Rust engine (FTX v1). That gives Android-to-Windows **and Android-to-Android** sharing the same protocol, security checks and verification. The interface includes remembered devices, one-tap **Receive nearby**, **Receive privately**, Wi-Fi band guidance and persistent color-blind modes.
 
+## 0.5.0 preview
+
+[Download the preview on GitHub](https://github.com/geek-alt/FastShare/releases/tag/v0.5.0-preview) · [Android APK](https://github.com/geek-alt/FastShare/releases/download/v0.5.0-preview/FastShare-Android-0.5.0-preview.apk) · [Windows ZIP](https://github.com/geek-alt/FastShare/releases/download/v0.5.0-preview/FastShare-Windows-0.5.0-preview.zip)
+
+**Share a whole selection with one approval.** Choose multiple files or a folder to send one ZIP. Drop files onto Windows or use Android’s share sheet. Paste text or a link as a UTF-8 note. Archives stay closed on arrival, and a single file keeps its original format.
+
+**Check what arrived.** Both apps prefer hybrid TLS 1.3 key exchange (X25519MLKEM768). A single saved item has a copyable local receipt with its SHA-256, size, peer fingerprint, timestamp and negotiated exchange. On Android, tap the verified status. On Windows, use **Copy receipt**.
+
+The stable downloads below are still **0.4.0**. See [preview security, compatibility and testing](docs/PREVIEW.md) for what changed, including legacy fallback and the optional ML-DSA build.
+
 ## Highlights
 
 | Capability | What you get |
 |:--|:--|
 | **Pair once, remember afterwards** | Show a QR code and confirm a short matching code on both screens. The device is remembered by its public-key fingerprint. |
 | **Truly local** | File data stays on your Wi-Fi network. There is no FastShare server, account or cloud upload. |
-| **Approve every file** | Nearby discovery is only an address hint. Every incoming transfer asks **Accept** or **Decline** before data is accepted. |
+| **Approve every transfer** | Nearby discovery is only an address hint. Every incoming transfer asks **Accept** or **Decline** before data is accepted. |
 | **Pinned TLS 1.3** | Paired devices authenticate each other with stored keys. An unpaired or unexpected device cannot connect silently. |
 | **Verified transfers** | The receiver checks SHA-256 and shows completion only after it matches. FTX v1 checkpoints support interrupted transfers in the engine. |
 | **Wi-Fi band guidance** | See the active band and hardware capabilities. A yellow warning identifies slower 2.4 GHz Wi-Fi and recommends 5 or 6 GHz. |
@@ -73,7 +83,7 @@ Requirements: Android 8.0 or newer; Windows 10/11 x64. The optional Android **No
    - **No camera?** Choose **Enter invitation** on Android and paste or type the invitation text.
    - Confirm the short code on both screens. Only then are the identities saved.
 3. **Start receiving.** On the receiving device tap **Receive**, select the saved sender and tap **Receive nearby** (visible for up to 10 minutes) or **Receive privately** (no advertisement). Keep the screen open while waiting.
-4. **Send one file.** On the sending device choose a file, select the saved recipient, optionally tap **Find nearby** to refresh its address, then **Review & send** -> **Send now**.
+4. **Send.** On the sending device choose your file or prepared selection, select the saved recipient, optionally tap **Find nearby** to refresh its address, then **Review & send** -> **Send now**.
 5. **Approve and verify.** On the receiver tap **Accept** or **Decline**. When both apps report completion, tap **Save a copy** on Android to export the verified file to Downloads.
 
 > [!TIP]
@@ -179,7 +189,7 @@ cargo test --locked --offline --workspace
 <details>
 <summary>Build prerequisites and signing</summary>
 
-- **Rust:** version pinned in `rust-toolchain.toml`.
+- **Rust:** version pinned in `rust-toolchain.toml`. Install a C toolchain and CMake for AWS-LC. Run `cargo fetch --locked` before the first offline build.
 - **Android:** JDK 17, Android SDK platform 37, build-tools 36.0.0 and NDK 28.2.13676358.
 - **Windows:** Windows 10/11 with .NET Framework 4.8 and a .NET SDK-provided Roslyn compiler for WPF; no NuGet restore is needed.
 - **Signing:** align the Android release APK with `zipalign -P 16 4` and sign it with `apksigner` using your own keystore. The release published here uses a local development certificate for test updates. Windows release binaries are unsigned.

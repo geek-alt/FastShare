@@ -561,6 +561,10 @@ namespace FastShare.Windows
 
         private readonly List<EngineFileResult> _files = new List<EngineFileResult>();
 
+        private string exchange;
+        private string digest;
+        public string Receipt { get; private set; }
+
         public bool TransferCompleteSeen { get; private set; }
         public bool AuthenticatedSeen { get; private set; }
         public long LastProgressDone { get; private set; }
@@ -579,6 +583,17 @@ namespace FastShare.Windows
         {
             if (string.IsNullOrEmpty(line)) return null;
 
+            if (line == "key-exchange X25519MLKEM768" || line == "key-exchange X25519" || line == "key-exchange other")
+            {
+                exchange = line.Substring("key-exchange ".Length);
+                return null;
+            }
+            if (TransferCompleteSeen && line.StartsWith("file-sha256 ", StringComparison.Ordinal))
+            {
+                string hash = line.Substring("file-sha256 ".Length);
+                digest = IsHexRange(hash, 64, 64) ? hash : null;
+                return null;
+            }
             if (line.StartsWith("listening on ", StringComparison.Ordinal))
             {
                 return AddressEvent(EngineEventKind.Listening, line.Substring("listening on ".Length));
@@ -683,6 +698,10 @@ namespace FastShare.Windows
                 }
                 bool skipped = match.Groups[4].Value == "skipped";
                 string displayName = SafeDisplayName(match.Groups[2].Value);
+                if (_files.Count == 0 && !skipped && digest != null && exchange != null)
+                    Receipt = "TLS 1.3 · " + exchange + " · " + DateTime.UtcNow.ToString("u") + "\nSHA-256: " + digest;
+                else Receipt = null;
+                digest = null;
                 _files.Add(new EngineFileResult { DisplayName = displayName, Bytes = bytes, Skipped = skipped });
                 return new EngineEvent
                 {
@@ -926,7 +945,7 @@ namespace FastShare.Windows
                 {
                     Kind = StatusKind.Success,
                     Title = send ? "File sent \u2014 Verified" : "File received \u2014 Verified",
-                    Detail = detail
+                    Detail = detail + (parser.Receipt == null ? "" : "\n" + parser.Receipt)
                 };
             }
             if (skipped.Count > 0)

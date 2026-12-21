@@ -215,6 +215,13 @@ fn confirm_offer_accepts_exact_accept_and_transfers() {
     let received = run.out.join(&run.source_name);
     assert!(received.is_file(), "accepted transfer did not commit file");
     assert_eq!(fs::metadata(&received).unwrap().len(), run.size);
+    let receiver = run.receiver_lines.join("\n");
+    let digest = run.sender_stdout.lines().find(|line| line.starts_with("file-sha256 ")).unwrap();
+    assert_eq!(digest.len(), "file-sha256 ".len() + 64);
+    assert!(receiver.contains(digest));
+    for output in [&run.sender_stdout, &receiver] {
+        assert!(output.contains("key-exchange X25519MLKEM768"));
+    }
 }
 
 #[test]

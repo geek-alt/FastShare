@@ -8,6 +8,8 @@ license-file.workspace = true
 crate-type = ["cdylib"]
 
 [features]
+pq-identity = ["ftx-transport/pq-identity"]
+require-hybrid = ["ftx-transport/require-hybrid"]
 sha2-asm = ["ftx-core/sha2-asm"]
 
 [dependencies]

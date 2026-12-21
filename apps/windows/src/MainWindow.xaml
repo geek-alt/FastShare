@@ -1019,9 +1019,13 @@
                 <Image x:Name="EmptyFrontImage" Width="144" Height="113" Stretch="Fill"/>
               </Grid>
               <TextBlock x:Name="EmptyTitleText" Text="Choose a file" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="24" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" HorizontalAlignment="Center" Margin="0,10,0,0" TextWrapping="Wrap" TextAlignment="Center"/>
-              <TextBlock x:Name="EmptySubtitleText" Text="One file at a time" FontSize="13" Foreground="{DynamicResource C_536380}" HorizontalAlignment="Center" Margin="0,4,0,0" TextAlignment="Center" TextWrapping="Wrap"/>
+              <TextBlock x:Name="EmptySubtitleText" Text="Multiple files travel as one ZIP" FontSize="13" Foreground="{DynamicResource C_536380}" HorizontalAlignment="Center" Margin="0,4,0,0" TextAlignment="Center" TextWrapping="Wrap"/>
               <Button x:Name="BrowseEmptyButton" Content="Browse files&#x2026;" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Center" Margin="0,16,0,0" MinWidth="136" IsDefault="False"/>
-              <TextBlock x:Name="ChooserDropHint" Text="or drop one file here" FontSize="12" Foreground="{DynamicResource C_536380}" HorizontalAlignment="Center" Margin="0,10,0,0" TextAlignment="Center"/>
+              <StackPanel x:Name="BundleActions" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,8,0,0">
+                <Button x:Name="BundleFolder" Content="Folder as ZIP" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0"/>
+                <Button x:Name="BundleText" Content="Paste text" Style="{StaticResource SecondaryButton}"/>
+              </StackPanel>
+              <TextBlock x:Name="ChooserDropHint" Text="or drop files here" FontSize="12" Foreground="{DynamicResource C_536380}" HorizontalAlignment="Center" Margin="0,10,0,0" TextAlignment="Center"/>
             </StackPanel>
 
             <StackPanel x:Name="ChooserSelectedPanel" Visibility="Collapsed" VerticalAlignment="Center">
@@ -1049,7 +1053,7 @@
                     <Path Data="M11,3 L11,14 M6.5,9.5 L11,14 L15.5,9.5 M4,17.5 L18,17.5" Stroke="{DynamicResource C_101B38}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
                   </Canvas>
                 </Border>
-                <TextBlock Text="Drop to choose this file" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" HorizontalAlignment="Center" Margin="0,9,0,0"/>
+                <TextBlock Text="Drop to select files" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" HorizontalAlignment="Center" Margin="0,9,0,0"/>
                 <TextBlock Text="One local file. Nothing is sent until you confirm." FontSize="12" Foreground="{DynamicResource C_536380}" HorizontalAlignment="Center" Margin="0,3,0,0" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="220"/>
               </StackPanel>
             </Border>
@@ -1370,6 +1374,7 @@
         <StackPanel Grid.Column="3" Margin="10,0,0,0" VerticalAlignment="Center">
           <TextBlock x:Name="StatusTitle" AutomationProperties.AutomationId="StatusTitle" Text="Ready" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}"/>
           <TextBlock x:Name="StatusDetail" AutomationProperties.AutomationId="StatusDetail" FontSize="12" Foreground="{DynamicResource C_536380}" TextWrapping="Wrap" LineHeight="17" Margin="0,1,0,0" Visibility="Collapsed"/>
+          <Button x:Name="CopyReceipt" Content="Copy receipt" HorizontalAlignment="Left" Style="{StaticResource SecondaryButton}" Margin="0,6,0,0" Visibility="Collapsed"/>
           <ProgressBar x:Name="TransferProgress" Style="{StaticResource ThinProgress}" Visibility="Collapsed" Margin="0,7,0,0" Width="320" Minimum="0" Maximum="100" HorizontalAlignment="Left" AutomationProperties.Name="Transfer progress"/>
         </StackPanel>
       </Grid>

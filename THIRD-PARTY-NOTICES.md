@@ -19,7 +19,7 @@ JUnit 4.13.2 (Eclipse Public License 1.0) and Gson 2.11.0 (Apache-2.0) are used 
 
 ## Native engine
 
-The Rust workspace uses open-source crates pinned in `Cargo.lock`, including `rustls`, `ring`, `quinn`, `tokio`, `rusqlite`, `blake3`, `zstd`, `sha2`, `x509-parser`, `mdns-sd`, `clap`, `serde`, `hex`, `base64`, `percent-encoding`, `socket2`, `anyhow`, `tempfile` and their transitive dependencies. Each crate remains under its own license (predominantly MIT / Apache-2.0); see its `Cargo.toml` and license files in the corresponding crates.io source package.
+The Rust workspace uses open-source crates pinned in `Cargo.lock`, including `rustls`, `aws-lc-rs`, `aws-lc-sys`, `rcgen`, `ring`, `quinn`, `tokio`, `rusqlite`, `blake3`, `zstd`, `sha2`, `x509-parser`, `mdns-sd`, `clap`, `serde`, `hex`, `base64`, `percent-encoding`, `socket2`, `anyhow`, `tempfile` and their transitive dependencies. Each crate remains under its own license (predominantly MIT / Apache-2.0); see its `Cargo.toml` and license files in the corresponding crates.io source package.
 
 The optional Android ARM64 acceleration feature `sha2-asm` (RustCrypto asm-hashes) is MIT licensed:
 
@@ -45,6 +45,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+AWS-LC and its Rust bindings provide TLS cryptography. See [the bundled AWS-LC license texts](docs/AWS-LC-LICENSES.txt).
 
 ## Windows desktop
 

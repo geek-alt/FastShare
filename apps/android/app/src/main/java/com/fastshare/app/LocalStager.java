@@ -1,6 +1,10 @@
 package com.fastshare.app;
 
 import android.content.ContentResolver;
+import android.provider.DocumentsContract;
+import android.provider.DocumentsContract.Document;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
@@ -94,6 +98,101 @@ final class LocalStager {
         }
     }
 
+    static final class BundleSource {
+        final java.util.List<Uri> files;
+        final Uri tree;
+        final String text;
+        final byte[] buffer = new byte[BUFFER_BYTES];
+        int entries;
+        long bytes;
+
+        BundleSource(java.util.List<Uri> files, Uri tree, String text) {
+            this.files = files;
+            this.tree = tree;
+            this.text = text;
+        }
+
+        String name() {
+            if (text != null) return "Note.txt";
+            return tree != null ? "Folder.zip" : "Selection-" + files.size() + ".zip";
+        }
+
+        static String unique(Set<String> names, String raw) {
+            String name = safeFileName(raw);
+            String candidate = name;
+            for (int i = 2; !names.add(candidate.toLowerCase(Locale.ROOT)); i++) {
+                candidate = i + "-" + name;
+            }
+            return candidate;
+        }
+
+        void write(ContentResolver resolver, OutputStream out, CancelCheck cancel)
+                throws IOException, PreparationCancelledException {
+            if (text != null) {
+                out.write(text.getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            try (ZipOutputStream zip = new ZipOutputStream(new java.io.BufferedOutputStream(out, BUFFER_BYTES))) {
+                zip.setLevel(0);
+                if (tree != null) {
+                    folder(resolver, zip, DocumentsContract.getTreeDocumentId(tree), "", 0, cancel);
+                } else {
+                    Set<String> names = new HashSet<>();
+                    for (Uri uri : files) {
+                        String path = unique(names, queryMetadata(resolver, uri).displayName);
+                        add(resolver, zip, uri, path, cancel);
+                    }
+                }
+                if (entries == 0) throw new IOException("Empty selection");
+            }
+        }
+
+        private void folder(ContentResolver resolver, ZipOutputStream zip, String id, String prefix,
+                            int depth, CancelCheck cancel) throws IOException, PreparationCancelledException {
+            if (depth > 32) throw new IOException("Folder nesting limit");
+            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id);
+            try (Cursor rows = resolver.query(children, new String[]{Document.COLUMN_DOCUMENT_ID,
+                    Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE}, null, null, null)) {
+                if (rows == null || rows.getExtras().getBoolean(DocumentsContract.EXTRA_LOADING)
+                        || rows.getExtras().containsKey(DocumentsContract.EXTRA_ERROR)) {
+                    throw new IOException("Incomplete folder listing");
+                }
+                Set<String> siblings = new HashSet<>();
+                while (rows.moveToNext()) {
+                    checkCancelled(cancel);
+                    String child = rows.getString(0);
+                    String path = prefix + unique(siblings, rows.getString(1));
+                    if (Document.MIME_TYPE_DIR.equals(rows.getString(2))) {
+                        if (++entries > 10000) throw new IOException("Too many entries");
+                        zip.putNextEntry(new ZipEntry(path + "/"));
+                        zip.closeEntry();
+                        folder(resolver, zip, child, path + "/", depth + 1, cancel);
+                    } else {
+                        add(resolver, zip, DocumentsContract.buildDocumentUriUsingTree(tree, child), path, cancel);
+                    }
+                }
+            }
+        }
+
+        private void add(ContentResolver resolver, ZipOutputStream zip, Uri uri, String path,
+                         CancelCheck cancel) throws IOException, PreparationCancelledException {
+            checkCancelled(cancel);
+            if (++entries > 10000) throw new IOException("Too many entries");
+            zip.putNextEntry(new ZipEntry(path));
+            try (InputStream in = resolver.openInputStream(uri)) {
+                if (in == null) throw new IOException("Unavailable document");
+                int n;
+                while ((n = in.read(buffer)) != -1) {
+                    checkCancelled(cancel);
+                    bytes += n;
+                    if (bytes > MAX_PREPARE_BYTES) throw new IOException("Selection too large");
+                    zip.write(buffer, 0, n);
+                }
+            }
+            zip.closeEntry();
+        }
+    }
+
     private LocalStager() {
     }
 
@@ -113,8 +212,14 @@ final class LocalStager {
     static PreparedSource prepare(Context context, Uri uri, boolean fromShareSheet,
                                   CancelCheck cancel, ProgressListener progress)
             throws PreparationException, PreparationCancelledException {
-        if (uri == null || !"content".equalsIgnoreCase(uri.getScheme())
-                || uri.getAuthority() == null || uri.getAuthority().isEmpty()) {
+        return stage(context, uri, null, fromShareSheet, cancel, progress);
+    }
+
+    static PreparedSource stage(Context context, Uri uri, BundleSource bundle, boolean fromShareSheet,
+                                CancelCheck cancel, ProgressListener progress)
+            throws PreparationException, PreparationCancelledException {
+        if (bundle == null && (uri == null || !"content".equalsIgnoreCase(uri.getScheme())
+                || uri.getAuthority() == null || uri.getAuthority().isEmpty())) {
             throw new PreparationException("Only content:// file shares can be prepared");
         }
         checkCancelled(cancel);
@@ -136,7 +241,7 @@ final class LocalStager {
 
         try {
             ContentResolver resolver = context.getContentResolver();
-            Metadata metadata = queryMetadata(resolver, uri);
+            Metadata metadata = bundle == null ? queryMetadata(resolver, uri) : new Metadata(bundle.name(), -1);
             String safeName = safeFileName(metadata.displayName);
             checkCancelled(cancel);
 
@@ -165,6 +270,28 @@ final class LocalStager {
                 digest = MessageDigest.getInstance("SHA-256");
             } catch (NoSuchAlgorithmException error) {
                 throw new PreparationException("SHA-256 is unavailable on this device");
+            }
+
+            if (bundle != null) {
+                try (OutputStream output = new OutputStream() {
+                    final FileOutputStream file = new FileOutputStream(target);
+                    long count;
+                    @Override public void write(int value) throws IOException {
+                        write(new byte[]{(byte) value}, 0, 1);
+                    }
+                    @Override public void write(byte[] bytes, int off, int len) throws IOException {
+                        if (len > capacity - count) throw new IOException("Staging space exhausted");
+                        file.write(bytes, off, len);
+                        digest.update(bytes, off, len);
+                        count += len;
+                        notifyProgress(progress, count, -1);
+                    }
+                    @Override public void close() throws IOException { file.close(); }
+                }) {
+                    bundle.write(resolver, output, cancel);
+                }
+                checkCancelled(cancel);
+                return new PreparedSource(jobDir, target, safeName, target.length(), hex(digest.digest()), fromShareSheet);
             }
 
             long written = 0;

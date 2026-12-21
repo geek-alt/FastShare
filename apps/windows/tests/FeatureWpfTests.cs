@@ -507,7 +507,7 @@ namespace FastShare.Windows.Tests
                     try
                     {
                         Check.Equal(Visibility.Visible, Ui<TextBlock>(window, "ChooserDropHint").Visibility, "subtle drop hint shown on the empty Send chooser");
-                        Check.Equal("or drop one file here", Ui<TextBlock>(window, "ChooserDropHint").Text, "drop hint copy");
+                        Check.Equal("or drop files here", Ui<TextBlock>(window, "ChooserDropHint").Text, "drop hint copy");
                         Check.Equal(Visibility.Collapsed, Ui<Border>(window, "DropCue").Visibility, "drop cue hidden at rest");
                         Check.True(Ui<Border>(window, "ChooserCard").AllowDrop, "Send chooser accepts drops");
 
@@ -515,8 +515,8 @@ namespace FastShare.Windows.Tests
                         Check.Equal(DragDropEffects.Copy, window.EvaluateDragPreview(goodData), "valid single local file drag offers Copy");
                         Check.Equal(Visibility.Visible, Ui<Border>(window, "DropCue").Visibility, "subtle drop cue appears for one valid local file");
                         DataObject multiData = new DataObject(DataFormats.FileDrop, new string[] { file, file2 });
-                        Check.Equal(DragDropEffects.None, window.EvaluateDragPreview(multiData), "multi-file drag refused");
-                        Check.Equal(Visibility.Collapsed, Ui<Border>(window, "DropCue").Visibility, "cue hidden for multiple files");
+                        Check.Equal(DragDropEffects.Copy, window.EvaluateDragPreview(multiData), "multi-file drag accepted");
+                        Check.Equal(Visibility.Visible, Ui<Border>(window, "DropCue").Visibility, "cue shown for multiple files");
                         DataObject urlData = new DataObject(DataFormats.UnicodeText, "https://example.com/file.mp4");
                         Check.Equal(DragDropEffects.None, window.EvaluateDragPreview(urlData), "URL text drag refused");
                         DataObject uncData = new DataObject(DataFormats.FileDrop, new string[] { "\\\\server\\share\\file.bin" });
@@ -539,7 +539,7 @@ namespace FastShare.Windows.Tests
                         Check.False(File.Exists(capture.Path), "launch/drop starts no ftx.exe child");
                         Check.False(Directory.Exists(paths.AppDataRoot), "launch selects a file without creating storage/identity");
 
-                        Check.False(window.ApplyDrop(multiData), "multi-file drop ignored");
+                        Check.False(window.ApplyDrop(new DataObject(DataFormats.FileDrop, new[] { file, folder })), "mixed folder drop ignored");
                         Check.Equal(file, GetField(window, "_filePath") as string, "multi-file drop keeps existing selection");
                         Check.False(window.ApplyDrop(urlData), "URL text drop ignored");
                         Check.Equal(file, GetField(window, "_filePath") as string, "URL drop keeps existing selection");

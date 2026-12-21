@@ -290,8 +290,13 @@ fn tune_socket(stream: &TcpStream) {
     let _ = socket.set_send_buffer_size(8 * 1024 * 1024);
 }
 
-fn outcome_lines(outcome: &TransferOutcome) -> String {
+fn outcome_lines(outcome: &TransferOutcome, stream: &ftx_transport::TlsStream, peer: [u8; 32]) -> String {
     let mut text = String::from("OK\n");
+    if let [file] = outcome.files.as_slice() {
+        if !file.skipped {
+            text.push_str(&format!("receipt {} {} {}\n", stream.exchange_label(), hex32(file.sha256), hex32(peer)));
+        }
+    }
     for file in &outcome.files {
         text.push_str(&format!(
             "{} -> {} ({} bytes, {})\n",
@@ -453,7 +458,7 @@ pub extern "system" fn Java_com_fastshare_app_NativeBridge_send(
             )
         })
         .map_err(|error| BridgeError(format!("send error: {error}")))?;
-        Ok(outcome_lines(&outcome))
+        Ok(outcome_lines(&outcome, &stream, peer))
     })));
     respond(&mut env, result)
 }
@@ -683,7 +688,7 @@ fn receive_on(
         }),
     }
     .map_err(|error| BridgeError(format!("receive error: {error}")))?;
-    Ok(outcome_lines(&outcome))
+    Ok(outcome_lines(&outcome, &stream, peer))
 }
 
 #[no_mangle]
@@ -945,7 +950,7 @@ pub extern "system" fn Java_com_fastshare_app_NativeBridge_sendOffline(
             )
         })
         .map_err(|error| BridgeError(format!("send error: {error}")))?;
-        Ok(outcome_lines(&outcome))
+        Ok(outcome_lines(&outcome, &stream, peer))
     })));
     respond(&mut env, result)
 }

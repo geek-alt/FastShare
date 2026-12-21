@@ -699,6 +699,7 @@ fn main() -> Result<()> {
                                 let tls_stream =
                                     ftx_transport::connect(stream, identity, peer_fingerprint)
                                         .context("TLS connect")?;
+                                println!("key-exchange {}", tls_stream.exchange_label());
                                 emit_authenticated();
                                 Some(tls_stream)
                             } else {
@@ -746,6 +747,9 @@ fn main() -> Result<()> {
                     };
                     println!("transfer {} complete", hex_id(&outcome.transfer_id));
                     for file in outcome.files {
+                        if !file.skipped {
+                            println!("file-sha256 {}", hex_id(&file.sha256));
+                        }
                         let label = if file.skipped { "skipped" } else { "saved" };
                         println!(
                             "{} -> {} ({} bytes, {})",
@@ -1008,6 +1012,7 @@ fn main() -> Result<()> {
                         let tls_stream =
                             ftx_transport::accept(stream, identity, peer_fingerprint)
                                 .context("TLS accept")?;
+                        println!("key-exchange {}", tls_stream.exchange_label());
                         emit_authenticated();
                         Some(tls_stream)
                     } else {
@@ -1073,6 +1078,9 @@ fn main() -> Result<()> {
             };
             println!("transfer {} complete", hex_id(&outcome.transfer_id));
             for file in outcome.files {
+                if !file.skipped {
+                    println!("file-sha256 {}", hex_id(&file.sha256));
+                }
                 let label = if file.skipped { "skipped" } else { "saved" };
                 println!(
                     "{} -> {} ({} bytes, {})",

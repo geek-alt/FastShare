@@ -78,6 +78,7 @@ public final class EmulatorPeer {
                 expect("SEND".equals(read()),"send gate");
                 String response=NativeBridge.send(peer,port,pin,"id",tag+".sqlite",new String[]{f.getAbsolutePath()});
                 expect(response.startsWith(accept?"OK":"ERR"),"sender");
+                if(accept) expect(response.contains("receipt X25519MLKEM768 "+digest(f)+" "+pin+"\n"),"send receipt");
                 send("SENT");
             }else{
                 File out=new File(tag);
@@ -90,6 +91,7 @@ public final class EmulatorPeer {
                 });
                 File output=new File(out,name);
                 expect(offered[0] && response.startsWith(accept?"OK":"ERR") && output.exists()==accept,"receive");
+                if(accept) expect(response.contains("receipt X25519MLKEM768 "+digest(output)+" "+pin+"\n"),"receive receipt");
                 send("RECEIVED "+(accept?digest(output):"DECLINED"));
             }
         }

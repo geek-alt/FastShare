@@ -7,12 +7,12 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 use std::time::Duration;
 
-use rcgen::generate_simple_self_signed;
+use rcgen::{CertificateParams, KeyPair};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{ring, verify_tls12_signature, verify_tls13_signature, CryptoProvider};
+use rustls::crypto::{aws_lc_rs, verify_tls12_signature, verify_tls13_signature, CryptoProvider};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{
@@ -55,10 +55,19 @@ impl Clone for Identity {
 
 impl Identity {
     pub fn generate() -> Result<Self, TransportError> {
-        let certified = generate_simple_self_signed(vec!["fastshare".to_string()])?;
-        let cert = CertificateDer::from(certified.cert.der().to_vec());
-        let key =
-            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(certified.key_pair.serialize_der()));
+        Self::generate_for(if cfg!(feature = "pq-identity") {
+            &rcgen::PKCS_ML_DSA_65
+        } else {
+            &rcgen::PKCS_ECDSA_P256_SHA256
+        })
+    }
+
+    fn generate_for(algorithm: &'static rcgen::SignatureAlgorithm) -> Result<Self, TransportError> {
+        let signing_key = KeyPair::generate_for(algorithm)?;
+        let params = CertificateParams::new(vec!["fastshare".to_string()])?;
+        let certificate = params.self_signed(&signing_key)?;
+        let cert = CertificateDer::from(certificate.der().to_vec());
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(signing_key.serialize_der()));
         let fingerprint = spki_fingerprint(cert.as_ref())?;
         Ok(Self {
             cert,
@@ -70,7 +79,12 @@ impl Identity {
     pub fn load_or_generate(directory: &Path) -> Result<Self, TransportError> {
         let cert_path = directory.join("identity.cert.der");
         let key_path = directory.join("identity.key.der");
-        if cert_path.exists() && key_path.exists() {
+        if cert_path.try_exists()? != key_path.try_exists()? {
+            return Err(TransportError::Certificate(
+                "incomplete device identity; restore the missing file before pairing".into(),
+            ));
+        }
+        if cert_path.try_exists()? {
             let cert = CertificateDer::from(fs::read(cert_path)?);
             let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(fs::read(key_path)?));
             let fingerprint = spki_fingerprint(cert.as_ref())?;
@@ -155,6 +169,18 @@ impl Write for TlsStream {
 }
 
 impl TlsStream {
+    pub fn exchange_label(&self) -> &'static str {
+        let group = match self {
+            Self::Client(s) => s.conn.negotiated_key_exchange_group(),
+            Self::Server(s) => s.conn.negotiated_key_exchange_group(),
+        };
+        match group.map(|g| g.name()) {
+            Some(rustls::NamedGroup::X25519MLKEM768) => "X25519MLKEM768",
+            Some(rustls::NamedGroup::X25519) => "X25519",
+            _ => "other",
+        }
+    }
+
     /// Set the socket read timeout on the underlying TCP stream.
     ///
     /// rustls keeps partially received TLS records in its internal deframer
@@ -176,12 +202,22 @@ impl TlsStream {
     }
 }
 
+// Explicit providers keep pairing, pinned transfers and QUIC independent of
+// the process-wide rustls default installed by other libraries.
+fn provider() -> Arc<CryptoProvider> {
+    let mut provider = aws_lc_rs::default_provider();
+    if cfg!(feature = "require-hybrid") {
+        provider.kx_groups = vec![aws_lc_rs::kx_group::X25519MLKEM768];
+    }
+    Arc::new(provider)
+}
+
 pub fn client_rustls_config(
     identity: &Identity,
     peer_fingerprint: [u8; 32],
 ) -> Result<rustls::ClientConfig, TransportError> {
-    install_provider();
-    let mut config = ClientConfig::builder()
+    let mut config = ClientConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(PinnedServerCertVerifier::new(peer_fingerprint)))
         .with_client_auth_cert(vec![identity.cert.clone()], identity.key.clone_key())?;
@@ -193,8 +229,8 @@ pub fn server_rustls_config(
     identity: &Identity,
     peer_fingerprint: [u8; 32],
 ) -> Result<rustls::ServerConfig, TransportError> {
-    install_provider();
-    let mut config = ServerConfig::builder()
+    let mut config = ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_client_cert_verifier(Arc::new(PinnedClientCertVerifier::new(peer_fingerprint)))
         .with_single_cert(vec![identity.cert.clone()], identity.key.clone_key())?;
     config.alpn_protocols = vec![b"ftx/1".to_vec()];
@@ -206,7 +242,6 @@ pub fn connect(
     identity: Identity,
     peer_fingerprint: [u8; 32],
 ) -> Result<TlsStream, TransportError> {
-    install_provider();
     let config = client_rustls_config(&identity, peer_fingerprint)?;
     let server_name = ServerName::try_from("fastshare")
         .map_err(|_| TransportError::Certificate("invalid server name".into()))?;
@@ -222,7 +257,6 @@ pub fn accept(
     identity: Identity,
     peer_fingerprint: [u8; 32],
 ) -> Result<TlsStream, TransportError> {
-    install_provider();
     let config = server_rustls_config(&identity, peer_fingerprint)?;
     let connection = ServerConnection::new(Arc::new(config))?;
     let mut stream = StreamOwned::new(connection, stream);
@@ -235,8 +269,8 @@ pub fn accept_pairing(
     stream: TcpStream,
     identity: Identity,
 ) -> Result<(TlsStream, [u8; 32]), TransportError> {
-    install_provider();
-    let mut config = ServerConfig::builder()
+    let mut config = ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_client_cert_verifier(Arc::new(PairingClientCertVerifier::new()))
         .with_single_cert(vec![identity.cert.clone()], identity.key.clone_key())?;
     config.alpn_protocols = vec![b"ftx/1".to_vec()];
@@ -269,13 +303,6 @@ fn check_peer(
     Ok(())
 }
 
-fn install_provider() {
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        let _ = ring::default_provider().install_default();
-    });
-}
-
 #[derive(Debug)]
 pub struct PinnedServerCertVerifier {
     expected: [u8; 32],
@@ -286,7 +313,7 @@ impl PinnedServerCertVerifier {
     pub fn new(expected: [u8; 32]) -> Self {
         Self {
             expected,
-            provider: Arc::new(ring::default_provider()),
+            provider: provider(),
         }
     }
 }
@@ -353,7 +380,7 @@ impl PinnedClientCertVerifier {
     pub fn new(expected: [u8; 32]) -> Self {
         Self {
             expected,
-            provider: Arc::new(ring::default_provider()),
+            provider: provider(),
         }
     }
 }
@@ -428,7 +455,7 @@ pub struct PairingClientCertVerifier {
 impl PairingClientCertVerifier {
     pub fn new() -> Self {
         Self {
-            provider: Arc::new(ring::default_provider()),
+            provider: provider(),
         }
     }
 }
@@ -510,6 +537,85 @@ mod tests {
             parse_fingerprint(&identity.fingerprint_hex()).unwrap(),
             identity.fingerprint()
         );
+    }
+
+    #[test]
+    fn hybrid_and_legacy_negotiation() {
+        for (legacy, algorithm) in [
+            (false, &rcgen::PKCS_ML_DSA_65),
+            (false, &rcgen::PKCS_ECDSA_P256_SHA256),
+            (true, &rcgen::PKCS_ECDSA_P256_SHA256),
+        ] {
+            let a = Identity::generate_for(algorithm).unwrap();
+            let b = Identity::generate_for(algorithm).unwrap();
+            let mut client = client_rustls_config(&a, b.fingerprint()).unwrap();
+            if legacy {
+                client = ClientConfig::builder_with_provider(Arc::new(
+                    rustls::crypto::ring::default_provider(),
+                ))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(PinnedServerCertVerifier::new(
+                    b.fingerprint(),
+                )))
+                .with_client_auth_cert(vec![a.cert.clone()], a.key.clone_key())
+                .unwrap();
+                client.alpn_protocols = vec![b"ftx/1".to_vec()];
+            }
+            let server = server_rustls_config(&b, a.fingerprint()).unwrap();
+            let mut c =
+                ClientConnection::new(Arc::new(client), ServerName::try_from("fastshare").unwrap())
+                    .unwrap();
+            let mut s = ServerConnection::new(Arc::new(server)).unwrap();
+            for _ in 0..8 {
+                let mut wire = Vec::new();
+                while c.wants_write() {
+                    c.write_tls(&mut wire).unwrap();
+                }
+                let mut remaining = wire.as_slice();
+                while !remaining.is_empty() {
+                    assert!(s.read_tls(&mut remaining).unwrap() > 0);
+                }
+                let result = s.process_new_packets();
+                if legacy && cfg!(feature = "require-hybrid") {
+                    assert!(result.is_err());
+                    return;
+                }
+                result.unwrap();
+                wire.clear();
+                while s.wants_write() {
+                    s.write_tls(&mut wire).unwrap();
+                }
+                let mut remaining = wire.as_slice();
+                while !remaining.is_empty() {
+                    assert!(c.read_tls(&mut remaining).unwrap() > 0);
+                }
+                c.process_new_packets().unwrap();
+                if !c.is_handshaking() && !s.is_handshaking() {
+                    break;
+                }
+            }
+            assert!(!c.is_handshaking() && !s.is_handshaking());
+            assert_eq!(c.alpn_protocol(), Some(&b"ftx/1"[..]));
+            assert_eq!(
+                c.negotiated_key_exchange_group().unwrap().name(),
+                if legacy {
+                    rustls::NamedGroup::X25519
+                } else {
+                    rustls::NamedGroup::X25519MLKEM768
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn incomplete_identity_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("identity.key.der");
+        fs::write(&path, b"preserve").unwrap();
+        assert!(Identity::load_or_generate(dir.path()).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"preserve");
     }
 
     #[test]

@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license-file.workspace = true
 
+[features]
+require-hybrid = []
+pq-identity = ["require-hybrid"]
+
 [dependencies]
 rcgen.workspace = true
 rustls.workspace = true
