@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="340" viewBox="0 0 1200 340" role="img" aria-labelledby="banner-title banner-desc">
+  <title id="banner-title">FastShare — send files directly over your Wi-Fi</title>
+  <desc id="banner-desc">FastShare for Android and Windows. Private local file sharing with pinned TLS 1.3, QR pairing, SHA-256 verification and support for Android to Windows and Android to Android.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0A142B"/>
+      <stop offset="0.55" stop-color="#10224B"/>
+      <stop offset="1" stop-color="#173B78"/>
+    </linearGradient>
+    <linearGradient id="brand" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2656E8"/>
+      <stop offset="1" stop-color="#65CFFF"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#142A58"/>
+      <stop offset="1" stop-color="#0C1935"/>
+    </linearGradient>
+    <clipPath id="clip"><rect width="1200" height="340" rx="28"/></clipPath>
+  </defs>
+  <g clip-path="url(#clip)">
+    <rect width="1200" height="340" fill="url(#bg)"/>
+    <circle cx="1024" cy="30" r="245" fill="#2656E8" opacity="0.20"/>
+    <circle cx="1150" cy="312" r="185" fill="#65CFFF" opacity="0.11"/>
+    <circle cx="560" cy="350" r="160" fill="#2656E8" opacity="0.08"/>
+
+    <!-- Brand mark -->
+    <rect x="64" y="56" width="76" height="76" rx="20" fill="url(#brand)"/>
+    <path d="M82 104 L127 72 L111 120 L100 105 Z" fill="#FFFFFF"/>
+    <path d="M100 105 L112 95 L111 120 Z" fill="#BDE4FF"/>
+
+    <!-- Title and copy -->
+    <text x="158" y="111" fill="#FFFFFF" font-family="Segoe UI, Segoe UI Variable, Arial, sans-serif" font-size="58" font-weight="800" letter-spacing="-1.2">FastShare</text>
+    <text x="66" y="169" fill="#D7E2FA" font-family="Segoe UI, Segoe UI Variable, Arial, sans-serif" font-size="22" font-weight="500">Send files directly over your Wi-Fi.</text>
+    <text x="66" y="199" fill="#97ACD7" font-family="Segoe UI, Segoe UI Variable, Arial, sans-serif" font-size="15.5">Android to Windows  /  Android to Android  /  Private by design</text>
+
+    <!-- Feature pills with vector icons -->
+    <g font-family="Segoe UI, Segoe UI Variable, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#CFDDFF">
+      <rect x="64" y="230" width="174" height="34" rx="17" fill="#172C58" stroke="#36528F"/>
+      <rect x="80" y="240" width="13" height="10" rx="2.5" fill="none" stroke="#65CFFF" stroke-width="1.6"/>
+      <path d="M83.5 240 v-2.8 a3 3 0 0 1 6 0 v2.8" fill="none" stroke="#65CFFF" stroke-width="1.6"/>
+      <text x="103" y="252.5">Pinned TLS 1.3</text>
+
+      <rect x="250" y="230" width="190" height="34" rx="17" fill="#172C58" stroke="#36528F"/>
+      <circle cx="267" cy="247" r="7.5" fill="#0F9D76"/>
+      <path d="M263.5 247.2 l2.4 2.4 l4.2 -4.7" fill="none" stroke="#FFFFFF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="283" y="252.5">SHA-256 verified</text>
+
+      <rect x="452" y="230" width="142" height="34" rx="17" fill="#172C58" stroke="#36528F"/>
+      <path d="M467 246 a5 5 0 0 1 9 -2.5 M474 243.5 v3.2 h-3.2 M468 252 a5 5 0 0 1 9 2.5 M473 254.5 v-3.2 h3.2" fill="none" stroke="#65CFFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="486" y="252.5">No cloud</text>
+    </g>
+    <text x="64" y="300" fill="#7E95C4" font-family="Segoe UI, Segoe UI Variable, Arial, sans-serif" font-size="12.5" letter-spacing="0.3">FTX v1  /  QR pairing  /  Open source  /  Version 0.4.0</text>
+
+    <!-- Connection -->
+    <path d="M848 162 H894" stroke="#65CFFF" stroke-width="3" stroke-linecap="round" stroke-dasharray="1 9"/>
+    <circle cx="870" cy="162" r="14" fill="#2656E8"/>
+    <path d="M862 165 L878 158 L872 171 L869 165 Z" fill="#FFFFFF"/>
+
+    <!-- Phone -->
+    <rect x="690" y="58" width="148" height="228" rx="28" fill="#EAF0FF" stroke="#7E9ACA" stroke-width="1.5"/>
+    <rect x="750" y="70" width="28" height="4" rx="2" fill="#8DA4CB"/>
+    <rect x="703" y="84" width="122" height="174" rx="14" fill="url(#screen)"/>
+    <rect x="716" y="96" width="16" height="16" rx="4.5" fill="#2656E8"/>
+    <path d="M720 107 L728 101 L725 108 L722.5 105.5 Z" fill="#FFFFFF"/>
+    <text x="739" y="108" fill="#D7E4FF" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="600">Receiving</text>
+    <rect x="716" y="121" width="96" height="72" rx="10" fill="#1B3368" stroke="#34518D"/>
+    <rect x="727" y="133" width="24" height="29" rx="4" fill="#F5F7FC"/>
+    <rect x="731" y="140" width="16" height="2.5" rx="1.25" fill="#7F97C4"/>
+    <rect x="731" y="146" width="12" height="2.5" rx="1.25" fill="#A5B8DA"/>
+    <rect x="759" y="137" width="39" height="5" rx="2.5" fill="#D7E4FF"/>
+    <rect x="759" y="148" width="29" height="4" rx="2" fill="#7FA1DE"/>
+    <rect x="759" y="157" width="35" height="4" rx="2" fill="#7FA1DE"/>
+    <rect x="727" y="175" width="74" height="6" rx="3" fill="#0F2148"/>
+    <rect x="727" y="175" width="49" height="6" rx="3" fill="#65CFFF"/>
+    <rect x="726" y="210" width="76" height="23" rx="11.5" fill="#17305F"/>
+    <text x="764" y="225.2" text-anchor="middle" fill="#A9C1EC" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">Local Wi-Fi</text>
+
+    <!-- Laptop -->
+    <ellipse cx="1006" cy="256" rx="126" ry="7" fill="#071329" opacity="0.55"/>
+    <rect x="894" y="96" width="224" height="142" rx="15" fill="#EAF0FF" stroke="#7E9ACA" stroke-width="1.5"/>
+    <rect x="906" y="108" width="200" height="118" rx="8" fill="url(#screen)"/>
+    <rect x="920" y="120" width="16" height="16" rx="4.5" fill="#65CFFF"/>
+    <path d="M924 131 L932 125 L929 132 L926.5 129.5 Z" fill="#0B1B38"/>
+    <text x="943" y="133" fill="#D7E4FF" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="600">FastShare</text>
+    <rect x="920" y="144" width="172" height="48" rx="9" fill="#1B3368" stroke="#34518D"/>
+    <rect x="930" y="154" width="18" height="27" rx="3.5" fill="#F5F7FC"/>
+    <rect x="934" y="161" width="10" height="2" rx="1" fill="#7F97C4"/>
+    <rect x="934" y="166" width="7" height="2" rx="1" fill="#A5B8DA"/>
+    <rect x="957" y="158" width="76" height="5" rx="2.5" fill="#D7E4FF"/>
+    <rect x="957" y="169" width="52" height="4" rx="2" fill="#7FA1DE"/>
+    <circle cx="1062" cy="168" r="11" fill="#0F9D76"/>
+    <path d="M1057 168.3 l3.3 3.3 l6.1 -6.8" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="878" y="236" width="256" height="14" rx="7" fill="#B8CBEA"/>
+    <rect x="980" y="236" width="54" height="5" rx="2.5" fill="#89A4CE"/>
+
+    <!-- Version chip -->
+    <rect x="1044" y="24" width="84" height="28" rx="14" fill="#172C58" stroke="#3B5B9F"/>
+    <text x="1086" y="42.5" text-anchor="middle" fill="#CFDDFF" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="600">v0.4.0</text>
+  </g>
+</svg>
