@@ -1,0 +1,19 @@
+[package]
+name = "ftx-jni"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+sha2-asm = ["ftx-core/sha2-asm"]
+
+[dependencies]
+ftx-core = { path = "../ftx-core" }
+ftx-bench = { path = "../ftx-bench" }
+ftx-transport = { path = "../ftx-transport" }
+ftx-pairing = { path = "../ftx-pairing" }
+jni = "0.21"
+socket2.workspace = true

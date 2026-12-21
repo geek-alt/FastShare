@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Debug-only permissions for WirelessConcurrencyDiagActivity. Not present in release builds. -->
+    <uses-permission
+        android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+
+    <application>
+        <!-- Debug-only, read-only feasibility probe. Not present in release builds. -->
+        <activity
+            android:name=".TdlsSmuffProbeActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="FastShare debug probe"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+
+        <!-- Debug-only wireless concurrency diagnostics. Not present in release builds. -->
+        <activity
+            android:name=".WirelessConcurrencyDiagActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
+            android:exported="true"
+            android:label="FastShare wireless diag"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+
+        <!-- Debug-only v0.4 Wi-Fi lock experiment window (lock-only). Activated
+             by a one-time app-private config written via adb run-as. -->
+        <activity
+            android:name=".WifiLockExperimentActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="FastShare lock experiment"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <service
+            android:name=".WifiLockExperimentService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <!-- Debug-only v0.6B Wi-Fi Direct foreground bridge. Explicit launch only;
+             never accepts intent extras to authorize; reads app-private inbox. -->
+        <activity
+            android:name=".WifiDirectBridgeActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="FastShare Wi-Fi Direct bridge"
+            android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+    </application>
+</manifest>

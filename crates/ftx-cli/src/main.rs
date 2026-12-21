@@ -1,0 +1,2068 @@
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use ftx_core::{
+    receive_files_with_journal_policy, receive_files_with_policy, send_files,
+    send_files_with_journal, FaultPlan, Journal, Measure, MeasureConfig, MeasureMeta, ReceiveConfig,
+    SendConfig, TransferOutcome, CHUNK_SIZE, TIMER_TICK_MAX_MS,
+};
+use ftx_discovery::{
+    browse, browse_on, connect_first, first_service, Advertiser, DiscoveredService, Transport,
+};
+use ftx_pairing::{fingerprint_hex, Invitation, TrustStore};
+use ftx_quic::{connect as quic_connect, QuicListener};
+use ftx_transport::Identity;
+
+mod local_ip;
+mod vpn;
+mod watch;
+
+use watch::NetworkWatch;
+
+#[derive(Debug, Parser)]
+#[command(name = "ftx", version, about = "FastShare FTX v1 Phase 1 CLI")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Discover FastShare receivers on the local network.
+    Discover {
+        /// Browse duration in seconds.
+        #[arg(long, default_value = "3")]
+        timeout: u64,
+        /// Emit only untrusted nearby TCP hints: FTX_NEARBY <64hex_fp> <ipv4> <port>.
+        #[arg(long)]
+        nearby: bool,
+        /// Scope --nearby browsing to this local RFC1918 IPv4 interface (strict numeric; requires --nearby).
+        #[arg(long, value_name = "IP")]
+        bind: Option<IpAddr>,
+    },
+    /// List local interface addresses for --bind selection.
+    Interfaces,
+    /// Generate or print the local TLS identity fingerprint.
+    Identity {
+        /// Identity directory.
+        #[arg(long, default_value = ".ftx-identity")]
+        identity: PathBuf,
+    },
+    /// Pair two devices with a short-lived invitation and SAS.
+    Pair {
+        #[command(subcommand)]
+        action: PairAction,
+    },
+    /// Inspect or edit the paired-peer trust store.
+    Trust {
+        #[command(subcommand)]
+        action: TrustAction,
+    },
+    /// Print or apply scoped Windows firewall rules for a listener port.
+    Firewall {
+        /// Listener port.
+        #[arg(long)]
+        port: u16,
+        /// Include the UDP/QUIC rule.
+        #[arg(long)]
+        quic: bool,
+        /// Program path the rule is scoped to (defaults to this executable).
+        #[arg(long)]
+        program: Option<PathBuf>,
+        /// Add the rules (requires an elevated terminal).
+        #[arg(long)]
+        apply: bool,
+        /// Delete the rules instead of adding them.
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Send one or more files to a listening receiver.
+    ///
+    /// TLS 1.3 with a trusted peer pin is implicit for non-loopback targets,
+    /// discovery (--to), VPN (--vpn-only or non-loopback --bind), and explicit
+    /// --peer. Legacy plain TCP is allowed only for explicit loopback sends
+    /// with no pin, discovery, or VPN.
+    Send {
+        /// Receiver address, for example 127.0.0.1:9000. Non-loopback targets require TLS and a trusted pin.
+        #[arg(long)]
+        connect: Option<String>,
+        /// Discover a receiver by instance name or label (always TLS; pin comes from --peer or the trust store).
+        #[arg(long)]
+        to: Option<String>,
+        /// Bind the outbound connection to this local address (non-loopback enables TLS and requires a pin).
+        #[arg(long)]
+        bind: Option<IpAddr>,
+        /// Require the OS-selected local source IP for the numeric peer to equal this IP (implies TLS and --peer; rejects --vpn-only, --quic, and --bind mismatch).
+        #[arg(long, value_name = "IP")]
+        require_local_ip: Option<IpAddr>,
+        /// Restrict this pinned TLS TCP send to a different RFC1918 host in the same private IPv4 subnet (8..30); requires --require-local-ip, matching --bind, and explicit --tls/--peer.
+        #[arg(long, value_name = "PREFIX")]
+        offline_prefix: Option<u8>,
+        /// Bind to the first detected VPN interface address (enables TLS and requires a pin).
+        #[arg(long)]
+        vpn_only: bool,
+        /// Discovery timeout and per-candidate connect timeout in seconds.
+        #[arg(long, default_value = "5")]
+        timeout: u64,
+        /// Resume the latest send transfer from the journal.
+        #[arg(long)]
+        resume: bool,
+        /// Retry the transfer after a connection/network failure.
+        #[arg(long, default_value = "0")]
+        retry: u32,
+        /// Abort the attempt when a local interface changes, so --retry can resume.
+        #[arg(long)]
+        watch_network: bool,
+        /// Force TLS 1.3 with mutual authentication (implicit for secure-default sends; requires --peer).
+        #[arg(long)]
+        tls: bool,
+        /// Use QUIC v1 with mutual authentication (requires --peer).
+        #[arg(long)]
+        quic: bool,
+        /// Identity directory.
+        #[arg(long, default_value = ".ftx-identity")]
+        identity: PathBuf,
+        /// Expected peer SPKI SHA-256 fingerprint (64 hex chars); enables TLS and is required for non-loopback, discovery, VPN, and QUIC sends.
+        #[arg(long)]
+        peer: Option<String>,
+        /// Optional SQLite journal path.
+        #[arg(long)]
+        journal: Option<PathBuf>,
+        /// Trust store used when --peer is omitted.
+        #[arg(long, default_value = ".ftx-trust.sqlite")]
+        trust: PathBuf,
+        /// Write opt-in stage measurement JSON Lines to this path.
+        #[arg(long)]
+        measure: Option<PathBuf>,
+        /// Variant label recorded in measurement events.
+        #[arg(long, default_value = "baseline")]
+        measure_variant: String,
+        /// Run ID recorded in measurement events (default: generated).
+        #[arg(long)]
+        measure_run_id: Option<String>,
+        /// Workload ID recorded in measurement events.
+        #[arg(long, default_value = "cli")]
+        measure_workload: String,
+        /// Route label recorded in measurement events (default: derived).
+        #[arg(long)]
+        measure_route: Option<String>,
+        /// Route evidence recorded in measurement events (default: derived).
+        #[arg(long)]
+        measure_route_evidence: Option<String>,
+        /// Files to send. Phase 1 supports regular files only.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+    /// Listen for one sender and write files into an output directory.
+    ///
+    /// TLS 1.3 with a trusted peer pin is implicit for non-loopback --listen,
+    /// --advertise (discovery), VPN, and explicit --peer. Legacy plain TCP is
+    /// allowed only for explicit loopback listeners with no pin, advertising,
+    /// or VPN. Missing or invalid required pins fail before binding or
+    /// advertising.
+    Receive {
+        /// Listen address. Use port 0 to let the OS choose. Non-loopback addresses require TLS and --peer.
+        #[arg(long, default_value = "127.0.0.1:0")]
+        listen: String,
+        /// Destination directory.
+        #[arg(long)]
+        out: PathBuf,
+        /// Collision policy: rename or skip.
+        #[arg(long, default_value = "rename")]
+        collision: String,
+        /// Require explicit stdin consent to the offered manifest on pinned TLS receives.
+        #[arg(long)]
+        confirm_offer: bool,
+        /// Advertise this receiver over mDNS (always TLS; requires --peer before binding).
+        #[arg(long)]
+        advertise: bool,
+        /// Require the selected local IP to equal this concrete listen IP (implies TLS and --peer; rejects wildcard listen, --vpn-only, and --quic).
+        #[arg(long, value_name = "IP")]
+        require_local_ip: Option<IpAddr>,
+        /// Restrict this pinned TLS TCP receiver to different RFC1918 hosts in the same private IPv4 subnet (8..30); requires --require-local-ip, matching --listen, and explicit --tls/--peer; rejects --advertise.
+        #[arg(long, value_name = "PREFIX")]
+        offline_prefix: Option<u8>,
+        /// Bind the listener to the first detected VPN interface address (enables TLS and requires --peer).
+        #[arg(long)]
+        vpn_only: bool,
+        /// mDNS instance name/label.
+        #[arg(long)]
+        name: Option<String>,
+        /// Force TLS 1.3 with mutual authentication (implicit for secure-default receives; requires --peer).
+        #[arg(long)]
+        tls: bool,
+        /// Use QUIC v1 with mutual authentication (requires --peer).
+        #[arg(long)]
+        quic: bool,
+        /// Identity directory.
+        #[arg(long, default_value = ".ftx-identity")]
+        identity: PathBuf,
+        /// Expected peer SPKI SHA-256 fingerprint (64 hex chars); enables TLS and is required for non-loopback, advertising, VPN, and QUIC receives.
+        #[arg(long)]
+        peer: Option<String>,
+        /// Optional SQLite journal path.
+        #[arg(long)]
+        journal: Option<PathBuf>,
+        /// Delete staging files that the journal does not reference before accepting.
+        #[arg(long)]
+        clean_staging: bool,
+        /// Durable checkpoint interval in MiB (larger means fewer fsyncs).
+        #[arg(long, default_value = "64")]
+        checkpoint_mb: u64,
+        /// Experimental independent flush timer in milliseconds (0 = off, default).
+        /// Supported on TCP and TLS receivers only.
+        #[arg(long, default_value = "0")]
+        checkpoint_timer_ms: u64,
+        /// Write opt-in stage measurement JSON Lines to this path.
+        #[arg(long)]
+        measure: Option<PathBuf>,
+        /// Variant label recorded in measurement events.
+        #[arg(long, default_value = "baseline")]
+        measure_variant: String,
+        /// Run ID recorded in measurement events (default: generated).
+        #[arg(long)]
+        measure_run_id: Option<String>,
+        /// Workload ID recorded in measurement events.
+        #[arg(long, default_value = "cli")]
+        measure_workload: String,
+        /// Route label recorded in measurement events (default: derived).
+        #[arg(long)]
+        measure_route: Option<String>,
+        /// Route evidence recorded in measurement events (default: derived).
+        #[arg(long)]
+        measure_route_evidence: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PairAction {
+    /// Create a short-lived invitation and wait for one device.
+    Invite {
+        /// Address to listen on; port 0 chooses a port.
+        #[arg(long, default_value = "0.0.0.0:0")]
+        bind: String,
+        /// Host advertised in the invitation (defaults to a LAN address).
+        #[arg(long)]
+        host: Option<String>,
+        /// Display name advertised to the other device.
+        #[arg(long)]
+        name: Option<String>,
+        /// Identity directory.
+        #[arg(long, default_value = ".ftx-identity")]
+        identity: PathBuf,
+        /// Trust store to write the paired peer into.
+        #[arg(long, default_value = ".ftx-trust.sqlite")]
+        trust: PathBuf,
+        /// Invitation lifetime in seconds.
+        #[arg(long, default_value = "120")]
+        timeout: u64,
+        /// Accept the SAS without prompting (automation only).
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Redeem an invitation URI and pair with the inviter.
+    Join {
+        /// The ftx://pair?... URI (the QR payload).
+        uri: String,
+        /// Identity directory.
+        #[arg(long, default_value = ".ftx-identity")]
+        identity: PathBuf,
+        /// Trust store to write the paired peer into.
+        #[arg(long, default_value = ".ftx-trust.sqlite")]
+        trust: PathBuf,
+        /// Accept the SAS without prompting (automation only).
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum TrustAction {
+    /// List paired peers.
+    List {
+        #[arg(long, default_value = ".ftx-trust.sqlite")]
+        trust: PathBuf,
+    },
+    /// Remove a paired peer.
+    Remove {
+        /// SPKI SHA-256 fingerprint (hex).
+        fingerprint: String,
+        #[arg(long, default_value = ".ftx-trust.sqlite")]
+        trust: PathBuf,
+    },
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.command {
+        Command::Interfaces => {
+            for interface in if_addrs::get_if_addrs().context("listing interfaces")? {
+                let ip = match interface.addr {
+                    if_addrs::IfAddr::V4(address) => IpAddr::V4(address.ip),
+                    if_addrs::IfAddr::V6(address) => IpAddr::V6(address.ip),
+                };
+                let marker = if vpn::is_vpn_name(&interface.name) {
+                    " [vpn]"
+                } else {
+                    ""
+                };
+                println!("{} {}{}", interface.name, ip, marker);
+            }
+            Ok(())
+        }
+        Command::Identity { identity } => {
+            let identity = Identity::load_or_generate(&identity)
+                .with_context(|| format!("loading identity {}", identity.display()))?;
+            println!("{}", identity.fingerprint_hex());
+            Ok(())
+        }
+        Command::Pair { action } => run_pair(action),
+        Command::Trust { action } => run_trust(action),
+        Command::Firewall {
+            port,
+            quic,
+            program,
+            apply,
+            remove,
+        } => {
+            let program = match program {
+                Some(path) => path,
+                None => std::env::current_exe().context("resolving the current executable")?,
+            };
+            let program = program.display().to_string();
+            let mut protocols = vec![("TCP", "tcp")];
+            if quic {
+                protocols.push(("UDP", "udp"));
+            }
+            let mut failed = false;
+            for (label, protocol) in protocols {
+                let name = format!("FastShare {label} {port}");
+                if remove {
+                    let args = vec![
+                        "advfirewall".to_string(),
+                        "firewall".to_string(),
+                        "delete".to_string(),
+                        "rule".to_string(),
+                        format!("name={name}"),
+                    ];
+                    println!("netsh advfirewall firewall delete rule name=\"{name}\"");
+                    failed |= !run_netsh(&args)?;
+                    continue;
+                }
+                let args = vec![
+                    "advfirewall".to_string(),
+                    "firewall".to_string(),
+                    "add".to_string(),
+                    "rule".to_string(),
+                    format!("name={name}"),
+                    "dir=in".to_string(),
+                    "action=allow".to_string(),
+                    format!("protocol={protocol}"),
+                    format!("localport={port}"),
+                    "profile=private".to_string(),
+                    format!("program={program}"),
+                ];
+                println!(
+                    "netsh advfirewall firewall add rule name=\"{name}\" dir=in action=allow protocol={protocol} localport={port} profile=private program=\"{program}\""
+                );
+                if apply {
+                    failed |= !run_netsh(&args)?;
+                }
+            }
+            if !apply && !remove {
+                println!(
+                    "# Re-run with --apply in an elevated terminal to add these rules, or --remove to delete them."
+                );
+            }
+            if failed {
+                anyhow::bail!("one or more firewall rules failed; run from an elevated terminal");
+            }
+            Ok(())
+        }
+        Command::Discover {
+            timeout,
+            nearby,
+            bind,
+        } => {
+            let timeout = Duration::from_secs(timeout);
+            if nearby {
+                let scoped = match bind {
+                    Some(IpAddr::V4(address)) if local_ip::is_rfc1918_ipv4(address) => {
+                        Some(address)
+                    }
+                    Some(other) => anyhow::bail!(
+                        "discover --nearby --bind requires a concrete RFC1918 private IPv4 address, got {other}"
+                    ),
+                    None => None,
+                };
+                let services = browse_on(Transport::Tcp, timeout, scoped)
+                    .context("browsing mDNS")?;
+                for line in nearby_tcp_lines(&services) {
+                    println!("{line}");
+                    let _ = std::io::stdout().flush();
+                }
+                return Ok(());
+            }
+            if bind.is_some() {
+                anyhow::bail!("discover --bind is only supported with --nearby");
+            }
+            for transport in [Transport::Tcp, Transport::Udp] {
+                let services = browse(transport, timeout).context("browsing mDNS")?;
+                for service in services {
+                    let addresses = service
+                        .addresses
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    println!(
+                        "{} {:?} port={} label={:?} addresses=[{}]",
+                        service.instance, service.transport, service.port, service.label, addresses
+                    );
+                }
+            }
+            Ok(())
+        }
+        Command::Send {
+            connect,
+            to,
+            bind,
+            require_local_ip,
+            offline_prefix,
+            vpn_only,
+            timeout,
+            resume,
+            retry,
+            watch_network,
+            tls,
+            quic,
+            identity,
+            peer,
+            journal,
+            trust,
+            measure,
+            measure_variant,
+            measure_run_id,
+            measure_workload,
+            measure_route,
+            measure_route_evidence,
+            files,
+        } => {
+            if let Some(prefix) = offline_prefix {
+                let required = require_local_ip.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "--offline-prefix requires --require-local-ip <IPv4>"
+                    )
+                })?;
+                local_ip::preflight_offline_send(
+                    required,
+                    prefix,
+                    bind,
+                    to.is_some(),
+                    connect.is_some(),
+                    vpn_only,
+                    quic,
+                    tls,
+                    peer.is_some(),
+                )?;
+                let address = connect
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("--offline-prefix requires --connect"))?;
+                let target: SocketAddr = address
+                    .parse()
+                    .with_context(|| format!("invalid address {address}"))?;
+                local_ip::validate_offline_target(required, prefix, target)?;
+            }
+            if let Some(required) = require_local_ip {
+                local_ip::preflight_send(required, bind, vpn_only, quic)?;
+            }
+            let measure_args = MeasureArgs {
+                path: measure,
+                variant: measure_variant,
+                run_id: measure_run_id,
+                workload: measure_workload,
+                route: measure_route,
+                route_evidence: measure_route_evidence,
+            };
+            let mut last_error = None;
+            for attempt in 0..=retry {
+                let auto_resume = attempt > 0
+                    && journal
+                        .as_deref()
+                        .map(|path| has_resumable_send(path, &files))
+                        .unwrap_or(false);
+                let resume = resume || auto_resume;
+                if attempt > 0 {
+                    eprintln!(
+                        "attempt {}/{}: {}",
+                        attempt + 1,
+                        retry + 1,
+                        if resume {
+                            "resuming from the journal"
+                        } else {
+                            "starting from the beginning"
+                        }
+                    );
+                }
+                let result: Result<()> = (|| {
+                    let mut discovered_fingerprint: Option<[u8; 32]> = None;
+                    let candidates: Vec<SocketAddr> = match (connect.as_deref(), to.as_deref()) {
+                        (Some(address), None) => vec![address
+                            .parse()
+                            .with_context(|| format!("invalid address {address}"))?],
+                        (None, Some(name)) => {
+                            let transport = if quic { Transport::Udp } else { Transport::Tcp };
+                            let service =
+                                first_service(transport, Duration::from_secs(timeout), Some(name))
+                                    .context("discovering receiver")?
+                                    .ok_or_else(|| anyhow::anyhow!("no receiver named {name}"))?;
+                            discovered_fingerprint = service.fingerprint;
+                            let sockets = service.socket_addrs();
+                            if sockets.is_empty() {
+                                anyhow::bail!("receiver has no address");
+                            }
+                            println!(
+                                "discovered {} at {} candidate(s)",
+                                service.label.as_deref().unwrap_or(&service.instance),
+                                sockets.len()
+                            );
+                            sockets
+                        }
+                        _ => anyhow::bail!("use exactly one of --connect or --to"),
+                    };
+                    if let Some(prefix) = offline_prefix {
+                        let required = require_local_ip.expect("offline preflight");
+                        for candidate in &candidates {
+                            local_ip::validate_offline_target(required, prefix, *candidate)?;
+                        }
+                    }
+                    let (candidates, bind_ip) = if vpn_only {
+                        if bind.is_some() {
+                            anyhow::bail!("use either --bind or --vpn-only, not both");
+                        }
+                        select_vpn_route(candidates)?
+                    } else {
+                        (candidates, bind)
+                    };
+                    if tls && quic {
+                        anyhow::bail!("use either --tls or --quic, not both");
+                    }
+                    let candidates = if let Some(required) = require_local_ip {
+                        local_ip::filter_route_matching(required, &candidates)?
+                    } else {
+                        candidates
+                    };
+                    // TLS is implicit unless this is an explicit loopback transfer
+                    // with no pin, discovery, or VPN involved.
+                    let secure = tls
+                        || quic
+                        || peer.is_some()
+                        || to.is_some()
+                        || vpn_only
+                        || require_local_ip.is_some()
+                        || bind_ip.is_some_and(|ip| !ip.is_loopback())
+                        || candidates
+                            .iter()
+                            .any(|address| !address.ip().is_loopback());
+                    let use_tls = secure && !quic;
+                    if require_local_ip.is_some() && peer.is_none() && to.is_none() {
+                        anyhow::bail!(
+                            "--peer is required with --require-local-ip (authenticated pinning is mandatory)"
+                        );
+                    }
+                    let peer_pin = resolve_peer_pin(
+                        peer.as_deref(),
+                        discovered_fingerprint,
+                        secure,
+                        &trust,
+                        to.as_deref(),
+                    )?;
+                    let required_peer = if secure {
+                        let pin = peer_pin.as_deref().ok_or_else(|| {
+                            if require_local_ip.is_some() {
+                                anyhow::anyhow!(
+                                    "--peer is required with --require-local-ip (authenticated pinning is mandatory)"
+                                )
+                            } else {
+                                anyhow::anyhow!(
+                                    "--peer is required: TLS is enforced for non-loopback, discovery, VPN, and explicit-pin sends (legacy plain TCP is loopback-only)"
+                                )
+                            }
+                        })?;
+                        Some(parse_peer_pin(pin)?)
+                    } else {
+                        None
+                    };
+                    let outcome = if quic {
+                        let identity = Identity::load_or_generate(&identity)
+                            .with_context(|| format!("loading identity {}", identity.display()))?;
+                        println!("identity fingerprint {}", identity.fingerprint_hex());
+                        let peer_fingerprint = required_peer.ok_or_else(|| {
+                            anyhow::anyhow!("--peer is required with --quic")
+                        })?;
+                        let local = match bind_ip {
+                            Some(ip) => SocketAddr::new(ip, 0),
+                            None if candidates[0].is_ipv4() => "0.0.0.0:0".parse().unwrap(),
+                            None => "[::]:0".parse().unwrap(),
+                        };
+                        println!("QUIC local {local}, peer {}", candidates[0]);
+                        let mut stream =
+                            quic_connect(candidates[0], local, &identity, peer_fingerprint)
+                                .context("QUIC connect")?;
+                        emit_authenticated();
+                        let watcher = watch_network.then(|| {
+                            let connection = stream.connection_handle();
+                            NetworkWatch::spawn(None, move || {
+                                connection.close(0u32.into(), b"network-change");
+                            })
+                        });
+                        let loopback = candidates[0].ip().is_loopback() && local.ip().is_loopback();
+                        let default_route = if loopback {
+                            "quic-loopback"
+                        } else {
+                            "quic-lan"
+                        };
+                        let handle = build_measure(
+                            &measure_args,
+                            "send",
+                            default_route,
+                            format!(
+                                "local={local};peer={};transport=quic;loopback={loopback}",
+                                candidates[0]
+                            ),
+                            0,
+                            0,
+                            journal.is_some(),
+                        );
+                        let outcome = send_outcome(
+                            &mut stream,
+                            &files,
+                            resume,
+                            journal.as_deref(),
+                            handle.as_ref(),
+                        )?;
+                        stream.finish().context("finishing QUIC stream")?;
+                        report_watch(watcher);
+                        outcome
+                    } else {
+                        let stream = if let Some(bind_ip) = bind_ip {
+                            println!("binding outgoing connection to {bind_ip}");
+                            connect_bound_any(&candidates, bind_ip)?
+                        } else {
+                            connect_first(&candidates, Duration::from_secs(timeout))?
+                        };
+                        let local_addr = stream.local_addr()?;
+                        let peer_addr = stream.peer_addr()?;
+                        println!("connected to {peer_addr}");
+                        if let Some(required) = require_local_ip {
+                            local_ip::verify_tcp_endpoint(required, local_addr, peer_addr)?;
+                            local_ip::verify_route_to_peer(required, peer_addr)?;
+                            if let Some(prefix) = offline_prefix {
+                                local_ip::verify_offline_endpoint(
+                                    required, prefix, local_addr, peer_addr,
+                                )?;
+                            }
+                        }
+                        stream.set_nodelay(true)?;
+                        tune_socket(&stream);
+                        let watcher = if let Some(required) = require_local_ip {
+                            let handle = stream.try_clone().context("cloning the socket")?;
+                            Some(local_ip::spawn_route_watch(required, peer_addr, move || {
+                                let _ = handle.shutdown(Shutdown::Both);
+                            }))
+                        } else if watch_network {
+                            let handle = stream.try_clone().context("cloning the socket")?;
+                            Some(NetworkWatch::spawn(Some(local_addr.ip()), move || {
+                                let _ = handle.shutdown(Shutdown::Both);
+                            }))
+                        } else {
+                            None
+                        };
+                        let transfer: Result<TransferOutcome> = (|| {
+                            let mut plain = Some(stream);
+                            let mut tls_stream = if use_tls {
+                                let identity =
+                                    Identity::load_or_generate(&identity).with_context(|| {
+                                        format!("loading identity {}", identity.display())
+                                    })?;
+                                println!("identity fingerprint {}", identity.fingerprint_hex());
+                                let peer_fingerprint = required_peer.expect("TLS peer pin");
+                                let stream = plain.take().expect("plain stream");
+                                let tls_stream =
+                                    ftx_transport::connect(stream, identity, peer_fingerprint)
+                                        .context("TLS connect")?;
+                                emit_authenticated();
+                                Some(tls_stream)
+                            } else {
+                                None
+                            };
+                            let protocol = if use_tls { "tls" } else { "tcp" };
+                            let loopback =
+                                local_addr.ip().is_loopback() && peer_addr.ip().is_loopback();
+                            let default_route = if loopback {
+                                format!("{protocol}-loopback")
+                            } else {
+                                format!("{protocol}-lan")
+                            };
+                            let handle = build_measure(
+                                &measure_args,
+                                "send",
+                                &default_route,
+                                format!(
+                                    "local={local_addr};peer={peer_addr};transport={protocol};loopback={loopback}"
+                                ),
+                                0,
+                                0,
+                                journal.is_some(),
+                            );
+                            if let Some(tls_stream) = tls_stream.as_mut() {
+                                send_outcome(
+                                    tls_stream,
+                                    &files,
+                                    resume,
+                                    journal.as_deref(),
+                                    handle.as_ref(),
+                                )
+                            } else {
+                                send_outcome(
+                                    plain.as_mut().expect("plain stream"),
+                                    &files,
+                                    resume,
+                                    journal.as_deref(),
+                                    handle.as_ref(),
+                                )
+                            }
+                        })();
+                        report_watch(watcher);
+                        transfer?
+                    };
+                    println!("transfer {} complete", hex_id(&outcome.transfer_id));
+                    for file in outcome.files {
+                        let label = if file.skipped { "skipped" } else { "saved" };
+                        println!(
+                            "{} -> {} ({} bytes, {})",
+                            file.path, file.committed_path, file.size, label
+                        );
+                    }
+                    Ok(())
+                })();
+                match result {
+                    Ok(()) => return Ok(()),
+                    Err(error) => {
+                        if attempt < retry {
+                            eprintln!("attempt {} failed: {error:#}", attempt + 1);
+                            std::thread::sleep(Duration::from_secs(1));
+                        }
+                        last_error = Some(error);
+                    }
+                }
+            }
+            Err(last_error.unwrap_or_else(|| anyhow::anyhow!("send failed")))
+        }
+        Command::Receive {
+            listen,
+            out,
+            collision,
+            confirm_offer,
+            advertise,
+            require_local_ip,
+            offline_prefix,
+            vpn_only,
+            name,
+            tls,
+            quic,
+            identity,
+            peer: peer_pin,
+            journal,
+            clean_staging,
+            checkpoint_mb,
+            checkpoint_timer_ms,
+            measure,
+            measure_variant,
+            measure_run_id,
+            measure_workload,
+            measure_route,
+            measure_route_evidence,
+        } => {
+            let requested: SocketAddr = listen
+                .parse()
+                .with_context(|| format!("invalid listen address {listen}"))?;
+            if let Some(prefix) = offline_prefix {
+                let required = require_local_ip.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "--offline-prefix requires --require-local-ip <IPv4>"
+                    )
+                })?;
+                local_ip::preflight_offline_receive(
+                    required,
+                    prefix,
+                    requested,
+                    vpn_only,
+                    quic,
+                    tls,
+                    peer_pin.is_some(),
+                    advertise,
+                )?;
+            }
+            if let Some(required) = require_local_ip {
+                local_ip::preflight_receive(required, requested, vpn_only, quic)?;
+            }
+            if tls && quic {
+                anyhow::bail!("use either --tls or --quic, not both");
+            }
+            if quic && checkpoint_timer_ms > 0 {
+                anyhow::bail!(
+                    "--checkpoint-timer-ms is supported on TCP and TLS receivers only; QUIC reads are blocking"
+                );
+            }
+            // TLS is implicit unless this is an explicit loopback receiver
+            // with no pin, advertising, or VPN involved.
+            let implicit_tls = tls
+                || quic
+                || peer_pin.is_some()
+                || advertise
+                || require_local_ip.is_some()
+                || vpn_only
+                || !requested.ip().is_loopback();
+            let use_tls = implicit_tls && !quic;
+            if confirm_offer && (!use_tls || peer_pin.is_none()) {
+                anyhow::bail!(
+                    "--confirm-offer requires pinned TLS (not plain TCP or QUIC) with --peer"
+                );
+            }
+            let peer_fingerprint = if implicit_tls {
+                let peer = peer_pin.as_deref().ok_or_else(|| {
+                    if quic {
+                        anyhow::anyhow!("--peer is required with --quic")
+                    } else if tls {
+                        anyhow::anyhow!("--peer is required with --tls")
+                    } else if require_local_ip.is_some() {
+                        anyhow::anyhow!(
+                            "--peer is required with --require-local-ip (authenticated pinning is mandatory)"
+                        )
+                    } else {
+                        anyhow::anyhow!(
+                            "--peer is required: TLS is enforced for non-loopback listens, advertising, VPN, and pinned receivers (legacy plain TCP is loopback-only)"
+                        )
+                    }
+                })?;
+                Some(parse_peer_pin(peer)?)
+            } else {
+                None
+            };
+            let bind_address = if vpn_only {
+                SocketAddr::new(first_vpn_address()?, requested.port())
+            } else {
+                requested
+            };
+            let measure_args = MeasureArgs {
+                path: measure,
+                variant: measure_variant,
+                run_id: measure_run_id,
+                workload: measure_workload,
+                route: measure_route,
+                route_evidence: measure_route_evidence,
+            };
+            if clean_staging {
+                clean_staging_files(&out, journal.as_deref())?;
+            }
+            let policy = match collision.as_str() {
+                "rename" => 3,
+                "skip" => 1,
+                other => anyhow::bail!("unknown collision policy: {other}"),
+            };
+            let checkpoint_bytes = checkpoint_mb.max(1) * 1024 * 1024;
+            let fault_plan = FaultPlan::from_env();
+            let tick_timeout = if checkpoint_timer_ms > 0 {
+                Some(Duration::from_millis(
+                    checkpoint_timer_ms.min(TIMER_TICK_MAX_MS).max(1),
+                ))
+            } else {
+                None
+            };
+            let local_identity = if implicit_tls {
+                Some(
+                    Identity::load_or_generate(&identity)
+                        .with_context(|| format!("loading identity {}", identity.display()))?,
+                )
+            } else {
+                None
+            };
+            let advertise_fingerprint = local_identity.as_ref().map(Identity::fingerprint_hex);
+            let outcome = if quic {
+                let identity = local_identity.clone().expect("QUIC identity");
+                println!("identity fingerprint {}", identity.fingerprint_hex());
+                let peer_fingerprint = peer_fingerprint.expect("QUIC receiver pin");
+                let listener = QuicListener::bind(bind_address, &identity, peer_fingerprint)
+                    .context("binding QUIC listener")?;
+                let address = listener.local_addr()?;
+                println!("listening on {address} (QUIC)");
+                let _advertiser = if advertise {
+                    if address.ip().is_loopback() {
+                        eprintln!("warning: advertising a loopback receiver; use --listen 0.0.0.0:PORT for LAN discovery");
+                    }
+                    let name = name.unwrap_or_else(|| format!("FastShare-{}", std::process::id()));
+                    let advertiser = Advertiser::start_with_fingerprint(
+                        Transport::Udp,
+                        address.port(),
+                        &name,
+                        Some(name.clone()),
+                        advertise_fingerprint.as_deref(),
+                    )
+                    .context("advertising mDNS UDP service")?;
+                    println!("advertising {}", advertiser.fullname());
+                    Some(advertiser)
+                } else {
+                    None
+                };
+                let mut stream = listener.accept().context("accepting a QUIC sender")?;
+                emit_authenticated();
+                let loopback = address.ip().is_loopback();
+                let default_route = if loopback {
+                    "quic-loopback"
+                } else {
+                    "quic-lan"
+                };
+                let handle = build_measure(
+                    &measure_args,
+                    "receive",
+                    default_route,
+                    format!("local={address};transport=quic;loopback={loopback}"),
+                    checkpoint_bytes,
+                    0,
+                    journal.is_some(),
+                );
+                let outcome = receive_outcome(
+                    &mut stream,
+                    &out,
+                    policy,
+                    checkpoint_bytes,
+                    0,
+                    fault_plan,
+                    false,
+                    journal.as_deref(),
+                    handle.as_ref(),
+                )?;
+                stream.finish().context("finishing QUIC stream")?;
+                outcome
+            } else {
+                let listener = TcpListener::bind(bind_address)
+                    .with_context(|| format!("binding {bind_address}"))?;
+                let address = listener.local_addr()?;
+                println!("listening on {address}");
+                let _advertiser = if advertise {
+                    if address.ip().is_loopback() {
+                        eprintln!("warning: advertising a loopback receiver; use --listen 0.0.0.0:PORT for LAN discovery");
+                    }
+                    let name = name.unwrap_or_else(|| format!("FastShare-{}", std::process::id()));
+                    let advertiser = Advertiser::start_tcp_with_fingerprint_on(
+                        address.port(),
+                        &name,
+                        Some(name.clone()),
+                        advertise_fingerprint.as_deref(),
+                        advertiser_bind_for(address.ip()),
+                    )
+                    .context("advertising mDNS service")?;
+                    println!("advertising {}", advertiser.fullname());
+                    Some(advertiser)
+                } else {
+                    None
+                };
+                let (stream, peer_addr) = listener.accept().context("accepting a sender")?;
+                stream.set_nodelay(true)?;
+                tune_socket(&stream);
+                println!("accepted {peer_addr}");
+                if let Some(required) = require_local_ip {
+                    let local_addr = stream.local_addr()?;
+                    local_ip::verify_tcp_endpoint(required, local_addr, peer_addr)?;
+                    local_ip::verify_route_to_peer(required, peer_addr)?;
+                    if let Some(prefix) = offline_prefix {
+                        local_ip::verify_offline_endpoint(
+                            required, prefix, local_addr, peer_addr,
+                        )?;
+                    }
+                }
+                let watcher = if let Some(required) = require_local_ip {
+                    let handle = stream.try_clone().context("cloning the socket")?;
+                    Some(local_ip::spawn_route_watch(required, peer_addr, move || {
+                        let _ = handle.shutdown(Shutdown::Both);
+                    }))
+                } else {
+                    None
+                };
+                let transfer: Result<TransferOutcome> = (|| {
+                    let mut plain = Some(stream);
+                    let mut tls_stream = if use_tls {
+                        let identity = local_identity.clone().expect("TLS identity");
+                        println!("identity fingerprint {}", identity.fingerprint_hex());
+                        let peer_fingerprint = peer_fingerprint.expect("TLS receiver pin");
+                        let stream = plain.take().expect("plain stream");
+                        let tls_stream =
+                            ftx_transport::accept(stream, identity, peer_fingerprint)
+                                .context("TLS accept")?;
+                        emit_authenticated();
+                        Some(tls_stream)
+                    } else {
+                        None
+                    };
+                    if let Some(timeout) = tick_timeout {
+                        if let Some(tls_stream) = tls_stream.as_ref() {
+                            tls_stream
+                                .set_read_timeout(Some(timeout))
+                                .context("setting TLS read timeout for checkpoint timer")?;
+                        } else if let Some(plain_stream) = plain.as_ref() {
+                            plain_stream
+                                .set_read_timeout(Some(timeout))
+                                .context("setting TCP read timeout for checkpoint timer")?;
+                        }
+                    }
+                    let protocol = if use_tls { "tls" } else { "tcp" };
+                    let loopback = address.ip().is_loopback() && peer_addr.ip().is_loopback();
+                    let default_route = if loopback {
+                        format!("{protocol}-loopback")
+                    } else {
+                        format!("{protocol}-lan")
+                    };
+                    let handle = build_measure(
+                        &measure_args,
+                        "receive",
+                        &default_route,
+                        format!(
+                            "local={address};peer={peer_addr};transport={protocol};loopback={loopback}"
+                        ),
+                        checkpoint_bytes,
+                        checkpoint_timer_ms,
+                        journal.is_some(),
+                    );
+                    if let Some(tls_stream) = tls_stream.as_mut() {
+                        receive_outcome(
+                            tls_stream,
+                            &out,
+                            policy,
+                            checkpoint_bytes,
+                            checkpoint_timer_ms,
+                            fault_plan,
+                            confirm_offer,
+                            journal.as_deref(),
+                            handle.as_ref(),
+                        )
+                    } else {
+                        receive_outcome(
+                            plain.as_mut().expect("plain stream"),
+                            &out,
+                            policy,
+                            checkpoint_bytes,
+                            checkpoint_timer_ms,
+                            fault_plan,
+                            false,
+                            journal.as_deref(),
+                            handle.as_ref(),
+                        )
+                    }
+                })();
+                report_watch(watcher);
+                transfer?
+            };
+            println!("transfer {} complete", hex_id(&outcome.transfer_id));
+            for file in outcome.files {
+                let label = if file.skipped { "skipped" } else { "saved" };
+                println!(
+                    "{} -> {} ({} bytes, {})",
+                    file.path, file.committed_path, file.size, label
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+fn hex_id(id: &[u8]) -> String {
+    id.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// CLI measurement options shared by send and receive.
+struct MeasureArgs {
+    path: Option<PathBuf>,
+    variant: String,
+    run_id: Option<String>,
+    workload: String,
+    route: Option<String>,
+    route_evidence: Option<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_measure(
+    args: &MeasureArgs,
+    direction: &str,
+    default_route: &str,
+    evidence: String,
+    checkpoint_bytes: u64,
+    checkpoint_timer_ms: u64,
+    journal: bool,
+) -> Option<(PathBuf, Arc<Measure>)> {
+    let path = args.path.clone()?;
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let meta = MeasureMeta {
+        run_id: args
+            .run_id
+            .clone()
+            .unwrap_or_else(|| format!("cli-{}-{millis}", std::process::id())),
+        variant: args.variant.clone(),
+        direction: direction.to_string(),
+        route: args
+            .route
+            .clone()
+            .unwrap_or_else(|| default_route.to_string()),
+        route_evidence: args.route_evidence.clone().unwrap_or(evidence),
+        workload_id: args.workload.clone(),
+        seed: None,
+    };
+    let config = MeasureConfig {
+        chunk_size: CHUNK_SIZE,
+        checkpoint_bytes,
+        checkpoint_timer_ms,
+        ack_window_chunks: 16,
+        writer_queue_chunks: 4,
+        compression: true,
+        journal,
+    };
+    Some((path, Arc::new(Measure::new(meta, config))))
+}
+
+fn finish_measure(
+    handle: Option<&(PathBuf, Arc<Measure>)>,
+    result: &Result<TransferOutcome>,
+) -> Result<()> {
+    let Some((path, measure)) = handle else {
+        return Ok(());
+    };
+    let (outcome, reason) = match result {
+        Ok(_) => ("ok", None),
+        Err(error) => ("error", Some(format!("{error:#}"))),
+    };
+    let summary = measure.finish(outcome, reason.as_deref());
+    measure
+        .write_jsonl(path)
+        .with_context(|| format!("writing measurement {}", path.display()))?;
+    println!(
+        "measurement {} -> {} (variant={}, elapsed={:.3} ms, dominant exposed wait: {})",
+        summary.meta.direction,
+        path.display(),
+        summary.meta.variant,
+        summary.counters.total_ns as f64 / 1_000_000.0,
+        summary
+            .analysis
+            .dominant_exposed_wait
+            .as_deref()
+            .unwrap_or("inseparable")
+    );
+    println!("  {}", summary.analysis.statement);
+    Ok(())
+}
+
+/// Opt-in stdout progress controlled only by `FASTSHARE_PROGRESS=1`.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
+
+fn progress_enabled() -> bool {
+    matches!(std::env::var("FASTSHARE_PROGRESS").as_deref(), Ok("1"))
+}
+
+fn print_flushed(line: &str) {
+    println!("{line}");
+    let _ = std::io::stdout().flush();
+}
+
+/// Throttles progress updates and always prints the first, complete, and latest
+/// values. Lines are flushed immediately.
+struct ProgressPrinter {
+    tag: &'static str,
+    emit_waiting: bool,
+    waiting_emitted: bool,
+    last_emit: Option<Instant>,
+    last: Option<(u64, u64)>,
+    shown: Option<(u64, u64)>,
+}
+
+impl ProgressPrinter {
+    fn new(tag: &'static str, emit_waiting: bool) -> Self {
+        Self {
+            tag,
+            emit_waiting,
+            waiting_emitted: false,
+            last_emit: None,
+            last: None,
+            shown: None,
+        }
+    }
+
+    fn on_update(&mut self, done: u64, total: u64) {
+        self.last = Some((done, total));
+        if self.shown != Some((done, total)) {
+            let now = Instant::now();
+            let due = self
+                .last_emit
+                .map(|last| now.saturating_duration_since(last) >= PROGRESS_INTERVAL)
+                .unwrap_or(true);
+            // Always surface completion immediately, even inside the throttle window.
+            if due || done == total {
+                self.print(done, total, now);
+            }
+        }
+        if self.emit_waiting && done == total && !self.waiting_emitted {
+            self.waiting_emitted = true;
+            print_flushed("FTX_WAITING");
+        }
+    }
+
+    fn print(&mut self, done: u64, total: u64, now: Instant) {
+        println!("{} {done} {total}", self.tag);
+        let _ = std::io::stdout().flush();
+        self.last_emit = Some(now);
+        self.shown = Some((done, total));
+    }
+
+    fn finish(&mut self) {
+        if let Some((done, total)) = self.last {
+            if self.shown != Some((done, total)) {
+                let now = Instant::now();
+                self.print(done, total, now);
+            }
+        }
+    }
+}
+
+/// Emit the one-time authentication marker only for opt-in progress runs.
+fn emit_authenticated() {
+    if progress_enabled() {
+        print_flushed("FTX_AUTHENTICATED");
+    }
+}
+
+/// Run a transfer with the core progress observer only when the CLI env flag is
+/// enabled. With the flag unset the transfer path is completely unchanged.
+fn with_cli_progress<T>(f: impl FnOnce() -> T) -> T {
+    if !progress_enabled() {
+        return f();
+    }
+    let printer = Rc::new(RefCell::new(ProgressPrinter::new("FTX_PROGRESS", false)));
+    let update = Rc::clone(&printer);
+    let result = ftx_core::with_progress(
+        move |done, total| {
+            update.borrow_mut().on_update(done, total);
+        },
+        f,
+    );
+    printer.borrow_mut().finish();
+    result
+}
+
+/// Run sender preparation with the core hashing observer only when the CLI env
+/// flag is enabled.
+fn with_cli_preparation<T>(f: impl FnOnce() -> T) -> T {
+    if !progress_enabled() {
+        return f();
+    }
+    let printer = Rc::new(RefCell::new(ProgressPrinter::new("FTX_PREPARING", true)));
+    let update = Rc::clone(&printer);
+    let result = ftx_core::with_preparation(
+        move |done, total| {
+            update.borrow_mut().on_update(done, total);
+        },
+        f,
+    );
+    printer.borrow_mut().finish();
+    result
+}
+
+/// Exact stdin decision: only "accept" terminated by a newline consents.
+fn offer_decision_accepts(line: &str) -> bool {
+    line == "accept\n" || line == "accept\r\n"
+}
+
+fn confirm_offer_on_stdin(first_name: &str, count: u64, total: u64) -> bool {
+    print_flushed(&format!(
+        "FTX_OFFER {count} {total} {}",
+        hex::encode(first_name.as_bytes())
+    ));
+    let mut line = String::new();
+    match std::io::stdin().read_line(&mut line) {
+        Ok(_) => offer_decision_accepts(&line),
+        Err(_) => false,
+    }
+}
+
+fn with_cli_offer_consent<T>(enabled: bool, f: impl FnOnce() -> T) -> T {
+    if !enabled {
+        return f();
+    }
+    ftx_core::with_offer_consent(confirm_offer_on_stdin, f)
+}
+
+/// TCP advertisers bound to a concrete RFC1918 IPv4 scope mDNS to that
+/// interface and publish only that address. Wildcard, loopback, IPv6, and
+/// non-private binds keep the legacy all-interface/addr_auto behaviour.
+fn advertiser_bind_for(bound: IpAddr) -> Option<Ipv4Addr> {
+    match bound {
+        IpAddr::V4(address) if local_ip::is_rfc1918_ipv4(address) => Some(address),
+        _ => None,
+    }
+}
+
+/// Untrusted nearby hints from validated TCP mDNS advertisements: require both
+/// a valid fingerprint TXT record and a private IPv4 address. Never used for
+/// authentication; callers must still pin/confirm the device.
+fn nearby_tcp_lines(services: &[DiscoveredService]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for service in services {
+        if service.transport != Transport::Tcp || service.port == 0 {
+            continue;
+        }
+        let Some(fingerprint) = service.fingerprint else {
+            continue;
+        };
+        let mut addresses: Vec<Ipv4Addr> = service
+            .addresses
+            .iter()
+            .filter_map(|address| match address {
+                IpAddr::V4(address) if address.is_private() => Some(*address),
+                _ => None,
+            })
+            .collect();
+        addresses.sort_unstable();
+        let Some(address) = addresses.first() else {
+            continue;
+        };
+        lines.push(format!(
+            "FTX_NEARBY {} {} {}",
+            hex::encode(fingerprint),
+            address,
+            service.port
+        ));
+    }
+    lines.sort();
+    lines
+}
+
+fn send_outcome<S: Read + Write>(
+    stream: &mut S,
+    files: &[PathBuf],
+    resume: bool,
+    journal_path: Option<&Path>,
+    measure: Option<&(PathBuf, Arc<Measure>)>,
+) -> Result<TransferOutcome> {
+    let config = SendConfig {
+        resume,
+        measure: measure.map(|(_, handle)| Arc::clone(handle)),
+        ..Default::default()
+    };
+    let result = with_cli_preparation(|| {
+        with_cli_progress(|| {
+            if let Some(path) = journal_path {
+                let journal = Journal::open(path)
+                    .with_context(|| format!("opening journal {}", path.display()))?;
+                send_files_with_journal(stream, files, &config, &journal)
+                    .context("sending files with journal")
+            } else {
+                send_files(stream, files, &config).context("sending files")
+            }
+        })
+    });
+    finish_measure(measure, &result)?;
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn receive_outcome<S: Read + Write>(
+    stream: &mut S,
+    destination: &Path,
+    collision_policy: u8,
+    checkpoint_bytes: u64,
+    checkpoint_timer_ms: u64,
+    fault_plan: Option<FaultPlan>,
+    confirm_offer: bool,
+    journal_path: Option<&Path>,
+    measure: Option<&(PathBuf, Arc<Measure>)>,
+) -> Result<TransferOutcome> {
+    let config = ReceiveConfig {
+        collision_policy,
+        checkpoint_bytes,
+        checkpoint_timer_ms,
+        fault_plan,
+        measure: measure.map(|(_, handle)| Arc::clone(handle)),
+    };
+    let result = with_cli_offer_consent(confirm_offer, || {
+        with_cli_progress(|| {
+            if let Some(path) = journal_path {
+                let journal = Journal::open(path)
+                    .with_context(|| format!("opening journal {}", path.display()))?;
+                receive_files_with_journal_policy(stream, destination, &journal, &config)
+                    .context("receiving files with journal")
+            } else {
+                receive_files_with_policy(stream, destination, &config)
+                    .context("receiving files")
+            }
+        })
+    });
+    finish_measure(measure, &result)?;
+    result
+}
+
+/// True when the journal holds an incomplete send transfer for exactly these files.
+///
+/// Retrying without such a record must not enable resume, because the core would
+/// reject it with "no previous send transfer to resume".
+fn has_resumable_send(journal_path: &Path, files: &[PathBuf]) -> bool {
+    let Ok(journal) = Journal::open(journal_path) else {
+        return false;
+    };
+    let Ok(Some(transfer)) = journal.latest_transfer("send") else {
+        return false;
+    };
+    let Ok(stored) = journal.list_files(&transfer.transfer_id) else {
+        return false;
+    };
+    if stored.len() != files.len() || stored.iter().all(|file| file.committed) {
+        return false;
+    }
+    let stored: HashSet<&str> = stored
+        .iter()
+        .map(|file| file.relative_path.as_str())
+        .collect();
+    files.iter().all(|path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| stored.contains(name))
+            .unwrap_or(false)
+    })
+}
+
+/// Pick the first candidate whose OS route leaves through a VPN adapter, and
+/// bind to the source address of that route.
+fn select_vpn_route(candidates: Vec<SocketAddr>) -> Result<(Vec<SocketAddr>, Option<IpAddr>)> {
+    let mut rejected = Vec::new();
+    for candidate in candidates {
+        match vpn::route_to(candidate.ip()) {
+            Ok(route) if vpn::is_vpn_name(&route.interface) => {
+                println!(
+                    "route to {candidate} uses VPN interface {} ({})",
+                    route.interface, route.source
+                );
+                return Ok((vec![candidate], Some(route.source)));
+            }
+            Ok(route) => rejected.push(format!("{} via {}", candidate, route.interface)),
+            Err(error) => rejected.push(format!("{candidate} ({error})")),
+        }
+    }
+    anyhow::bail!(
+        "no candidate route uses a VPN interface ({}); use --bind to override",
+        rejected.join(", ")
+    )
+}
+
+/// Parse a required peer pin strictly: exactly 64 hexadecimal characters.
+fn parse_peer_pin(value: &str) -> Result<[u8; 32]> {
+    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        anyhow::bail!("invalid --peer pin: expected 64 hexadecimal characters");
+    }
+    ftx_transport::parse_fingerprint(value)
+        .map_err(|error| anyhow::anyhow!("invalid --peer pin: {error}"))
+}
+
+fn resolve_peer_pin(
+    explicit: Option<&str>,
+    discovered: Option<[u8; 32]>,
+    authenticated: bool,
+    trust: &Path,
+    label: Option<&str>,
+) -> Result<Option<String>> {
+    if let Some(value) = explicit {
+        return Ok(Some(value.to_string()));
+    }
+    if !authenticated {
+        return Ok(None);
+    }
+    let fingerprint = discovered.ok_or_else(|| {
+        anyhow::anyhow!("the receiver did not publish a fingerprint; pass --peer")
+    })?;
+    let store = TrustStore::open(trust)
+        .with_context(|| format!("opening trust store {}", trust.display()))?;
+    if !store.contains(fingerprint)? {
+        anyhow::bail!(
+            "PAIRING_REQUIRED: {} is not paired; run `ftx pair join <uri>` or pass --peer",
+            label.unwrap_or("the receiver")
+        );
+    }
+    Ok(Some(fingerprint_hex(fingerprint)))
+}
+
+fn run_pair(action: PairAction) -> Result<()> {
+    match action {
+        PairAction::Invite {
+            bind,
+            host,
+            name,
+            identity,
+            trust,
+            timeout,
+            yes,
+        } => pair_invite(bind, host, name, identity, trust, timeout, yes),
+        PairAction::Join {
+            uri,
+            identity,
+            trust,
+            yes,
+        } => pair_join(uri, identity, trust, yes),
+    }
+}
+
+fn pair_invite(
+    bind: String,
+    host: Option<String>,
+    name: Option<String>,
+    identity_dir: PathBuf,
+    trust: PathBuf,
+    timeout: u64,
+    yes: bool,
+) -> Result<()> {
+    let identity = Identity::load_or_generate(&identity_dir)
+        .with_context(|| format!("loading identity {}", identity_dir.display()))?;
+    let local_fingerprint = identity.fingerprint();
+    let requested: SocketAddr = bind
+        .parse()
+        .with_context(|| format!("invalid bind address {bind}"))?;
+    let listener = TcpListener::bind(requested).with_context(|| format!("binding {requested}"))?;
+    let address = listener.local_addr()?;
+    let advertised_host = host.unwrap_or_else(|| default_advertised_host(address.ip()));
+    let name = name.unwrap_or_else(default_device_name);
+    let invitation = Invitation::with_lifetime(
+        advertised_host,
+        address.port(),
+        local_fingerprint,
+        &name,
+        timeout,
+    );
+    let uri = invitation.to_uri();
+    println!("invitation: {uri}");
+    if let Ok(code) = qrcode::QrCode::new(uri.as_bytes()) {
+        let image = code.render::<qrcode::render::unicode::Dense1x2>().build();
+        println!("{image}");
+    }
+    println!(
+        "local fingerprint {}",
+        ftx_pairing::fingerprint_hex(local_fingerprint)
+    );
+    println!("waiting up to {timeout}s for the other device...");
+
+    listener.set_nonblocking(true)?;
+    let deadline = Instant::now() + Duration::from_secs(timeout);
+    let (stream, peer) = loop {
+        match listener.accept() {
+            Ok(accepted) => break accepted,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if Instant::now() >= deadline {
+                    anyhow::bail!("pairing timed out");
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => return Err(error).context("accepting a pairing connection"),
+        }
+    };
+    listener.set_nonblocking(false)?;
+    println!("incoming pairing from {peer}");
+    stream.set_nonblocking(false)?;
+    stream.set_nodelay(true)?;
+    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(30)))?;
+    let (mut tls, peer_fingerprint) =
+        ftx_transport::accept_pairing(stream, identity).context("pairing TLS accept")?;
+    let outcome = ftx_pairing::inviter(
+        &mut tls,
+        &invitation,
+        local_fingerprint,
+        &name,
+        peer_fingerprint,
+        |sas| confirm_sas(sas, yes),
+    )?;
+    let store = TrustStore::open(&trust)
+        .with_context(|| format!("opening trust store {}", trust.display()))?;
+    store.insert(outcome.peer_fingerprint, &outcome.peer_name)?;
+    println!(
+        "paired with {} ({})",
+        outcome.peer_name,
+        ftx_pairing::fingerprint_hex(outcome.peer_fingerprint)
+    );
+    Ok(())
+}
+
+fn pair_join(uri: String, identity_dir: PathBuf, trust: PathBuf, yes: bool) -> Result<()> {
+    let invitation = Invitation::parse(&uri)?;
+    let identity = Identity::load_or_generate(&identity_dir)
+        .with_context(|| format!("loading identity {}", identity_dir.display()))?;
+    let local_fingerprint = identity.fingerprint();
+    let addresses: Vec<SocketAddr> = (invitation.host.as_str(), invitation.port)
+        .to_socket_addrs()
+        .with_context(|| format!("resolving {}:{}", invitation.host, invitation.port))?
+        .collect();
+    let address = addresses
+        .first()
+        .copied()
+        .ok_or_else(|| anyhow::anyhow!("invitation host did not resolve"))?;
+    println!(
+        "joining {} at {address} (fingerprint {})",
+        invitation.name,
+        ftx_pairing::fingerprint_hex(invitation.fingerprint)
+    );
+    let stream = TcpStream::connect_timeout(&address, Duration::from_secs(10))
+        .with_context(|| format!("connecting to {address}"))?;
+    stream.set_nodelay(true)?;
+    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(30)))?;
+    let mut tls = ftx_transport::connect(stream, identity, invitation.fingerprint)
+        .context("pairing TLS connect")?;
+    let name = default_device_name();
+    let outcome = ftx_pairing::joiner(&mut tls, &invitation, local_fingerprint, &name, |sas| {
+        confirm_sas(sas, yes)
+    })?;
+    let store = TrustStore::open(&trust)
+        .with_context(|| format!("opening trust store {}", trust.display()))?;
+    store.insert(outcome.peer_fingerprint, &outcome.peer_name)?;
+    println!(
+        "paired with {} ({})",
+        outcome.peer_name,
+        ftx_pairing::fingerprint_hex(outcome.peer_fingerprint)
+    );
+    Ok(())
+}
+
+fn confirm_sas(sas: &str, yes: bool) -> bool {
+    println!("SAS: {sas}");
+    if yes {
+        println!("SAS auto-confirmed (--yes)");
+        return true;
+    }
+    print!("Does the other device show the same SAS? [y/N] ");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    if std::io::stdin().read_line(&mut line).is_err() {
+        return false;
+    }
+    matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+fn default_advertised_host(bind: IpAddr) -> String {
+    if !bind.is_unspecified() {
+        return bind.to_string();
+    }
+    let Ok(interfaces) = if_addrs::get_if_addrs() else {
+        return "127.0.0.1".into();
+    };
+    let mut fallback = None;
+    for interface in interfaces {
+        let if_addrs::IfAddr::V4(address) = interface.addr else {
+            continue;
+        };
+        if address.ip.is_loopback() || address.ip.is_link_local() {
+            continue;
+        }
+        if address.ip.is_private() {
+            return address.ip.to_string();
+        }
+        fallback.get_or_insert(address.ip);
+    }
+    fallback
+        .map(|address| address.to_string())
+        .unwrap_or_else(|| "127.0.0.1".into())
+}
+
+fn default_device_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "FastShare".into())
+}
+
+fn run_trust(action: TrustAction) -> Result<()> {
+    match action {
+        TrustAction::List { trust } => {
+            let store = TrustStore::open(&trust)
+                .with_context(|| format!("opening trust store {}", trust.display()))?;
+            let peers = store.list()?;
+            if peers.is_empty() {
+                println!("no paired peers");
+            }
+            for peer in peers {
+                println!(
+                    "{}  {}  paired_at_ms={}",
+                    ftx_pairing::fingerprint_hex(peer.fingerprint),
+                    peer.name,
+                    peer.paired_at
+                );
+            }
+            Ok(())
+        }
+        TrustAction::Remove { fingerprint, trust } => {
+            let fingerprint = ftx_transport::parse_fingerprint(&fingerprint)?;
+            let store = TrustStore::open(&trust)
+                .with_context(|| format!("opening trust store {}", trust.display()))?;
+            if store.remove(fingerprint)? {
+                println!("removed {}", ftx_pairing::fingerprint_hex(fingerprint));
+            } else {
+                println!("not found");
+            }
+            Ok(())
+        }
+    }
+}
+
+fn tune_socket(stream: &TcpStream) {
+    let socket = socket2::SockRef::from(stream);
+    let _ = socket.set_recv_buffer_size(8 * 1024 * 1024);
+    let _ = socket.set_send_buffer_size(8 * 1024 * 1024);
+}
+
+fn report_watch(watcher: Option<NetworkWatch>) {
+    if watcher.map(NetworkWatch::finish).unwrap_or(false) {
+        eprintln!("local interface changed during the transfer; the attempt was aborted");
+    }
+}
+
+fn run_netsh(args: &[String]) -> Result<bool> {
+    let output = std::process::Command::new("netsh")
+        .args(args)
+        .output()
+        .context("running netsh")?;
+    if output.status.success() {
+        return Ok(true);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let detail = if stderr.trim().is_empty() {
+        stdout.trim()
+    } else {
+        stderr.trim()
+    };
+    eprintln!("netsh failed ({}): {detail}", output.status);
+    Ok(false)
+}
+
+/// Remove `.ftx-part-*` files that no journal record still needs.
+///
+/// With a journal, staging paths recorded for uncommitted files are kept so
+/// those transfers can resume. Without a journal, every staging file is orphaned.
+fn clean_staging_files(destination: &Path, journal_path: Option<&Path>) -> Result<()> {
+    if !destination.exists() {
+        return Ok(());
+    }
+    let referenced: HashSet<PathBuf> = match journal_path {
+        Some(path) => {
+            let journal = Journal::open(path)
+                .with_context(|| format!("opening journal {}", path.display()))?;
+            journal
+                .staging_paths()
+                .context("listing journaled staging paths")?
+                .into_iter()
+                .map(PathBuf::from)
+                .collect()
+        }
+        None => HashSet::new(),
+    };
+    let mut removed = 0usize;
+    for entry in std::fs::read_dir(destination)
+        .with_context(|| format!("reading {}", destination.display()))?
+    {
+        let entry = entry?;
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with(".ftx-part-") {
+            continue;
+        }
+        let path = entry.path();
+        if referenced.contains(&path) {
+            continue;
+        }
+        std::fs::remove_file(&path)
+            .with_context(|| format!("removing stale staging file {}", path.display()))?;
+        removed += 1;
+    }
+    if removed > 0 {
+        println!(
+            "removed {removed} stale staging file(s) from {}",
+            destination.display()
+        );
+    }
+    Ok(())
+}
+
+fn first_vpn_address() -> Result<IpAddr> {
+    let mut fallback = None;
+    for interface in if_addrs::get_if_addrs().context("listing interfaces")? {
+        if !vpn::is_vpn_name(&interface.name) {
+            continue;
+        }
+        let ip = match interface.addr {
+            if_addrs::IfAddr::V4(address) => IpAddr::V4(address.ip),
+            if_addrs::IfAddr::V6(address) => IpAddr::V6(address.ip),
+        };
+        if ip.is_loopback() {
+            continue;
+        }
+        if ip.is_ipv4() {
+            return Ok(ip);
+        }
+        fallback = Some(ip);
+    }
+    fallback.ok_or_else(|| anyhow::anyhow!("no VPN interface address detected"))
+}
+
+fn connect_bound_any(candidates: &[SocketAddr], bind_ip: IpAddr) -> Result<TcpStream> {
+    let mut last_error = None;
+    for address in candidates {
+        match connect_bound(*address, bind_ip) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("no candidate addresses")))
+}
+
+fn connect_bound(address: SocketAddr, bind_ip: IpAddr) -> Result<TcpStream> {
+    if bind_ip.is_ipv4() != address.is_ipv4() {
+        anyhow::bail!("--bind address family does not match the receiver address");
+    }
+    let domain = if address.is_ipv4() {
+        socket2::Domain::IPV4
+    } else {
+        socket2::Domain::IPV6
+    };
+    let socket = socket2::Socket::new(domain, socket2::Type::STREAM, Some(socket2::Protocol::TCP))?;
+    socket.bind(&SocketAddr::new(bind_ip, 0).into())?;
+    socket.connect(&address.into())?;
+    socket.set_nodelay(true)?;
+    Ok(socket.into())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ftx_core::{FileRecord, TransferRecord};
+
+    fn seed_send_journal(path: &Path, file_name: &str, committed: bool) {
+        let journal = Journal::open(path).unwrap();
+        journal
+            .upsert_transfer(&TransferRecord {
+                transfer_id: vec![7; 16],
+                direction: "send".into(),
+                state: "active".into(),
+                offer_digest: vec![1; 32],
+                manifest_digest: vec![2; 32],
+                root_mode: 1,
+                root_name: None,
+                collision_policy: 3,
+                total_bytes: 10,
+                committed_bytes: 0,
+                destination_id: None,
+                destination_kind: None,
+                max_file_attempts: 3,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        let mut record = FileRecord::new_manifest(
+            &[7; 16],
+            &[8; 16],
+            file_name,
+            0,
+            10,
+            &[0; 32],
+            1 << 20,
+            1,
+            None,
+            None,
+        );
+        record.committed = committed;
+        journal.upsert_file(&record).unwrap();
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("ftx-cli-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    #[test]
+    fn detects_resumable_send_transfers() {
+        let dir = scratch("resume-detect");
+        let journal = dir.join("journal.sqlite");
+        let source = dir.join("sample.bin");
+        std::fs::write(&source, b"0123456789").unwrap();
+        seed_send_journal(&journal, "sample.bin", false);
+        assert!(has_resumable_send(&journal, std::slice::from_ref(&source)));
+        assert!(!has_resumable_send(&journal, &[dir.join("other.bin")]));
+        seed_send_journal(&journal, "sample.bin", true);
+        assert!(!has_resumable_send(&journal, &[source]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn nearby_service(
+        transport: Transport,
+        fingerprint: Option<[u8; 32]>,
+        addresses: Vec<IpAddr>,
+        port: u16,
+    ) -> DiscoveredService {
+        DiscoveredService {
+            fullname: "service._fastshare._tcp.local.".into(),
+            instance: "service".into(),
+            host: "service.local.".into(),
+            addresses,
+            port,
+            label: None,
+            fingerprint,
+            transport,
+        }
+    }
+
+    #[test]
+    fn advertiser_scope_only_applies_to_concrete_rfc1918_ipv4() {
+        for valid in ["10.0.0.5", "172.16.4.2", "192.168.1.10"] {
+            let ip: IpAddr = valid.parse().unwrap();
+            assert_eq!(
+                advertiser_bind_for(ip),
+                match ip {
+                    IpAddr::V4(v4) => Some(v4),
+                    IpAddr::V6(_) => None,
+                },
+                "{valid} should scope advertising"
+            );
+        }
+        for legacy in [
+            "0.0.0.0",
+            "127.0.0.1",
+            "169.254.1.1",
+            "8.8.8.8",
+            "100.64.0.1",
+            "::",
+            "::1",
+            "fe80::1",
+        ] {
+            let ip: IpAddr = legacy.parse().unwrap();
+            assert_eq!(advertiser_bind_for(ip), None, "{legacy} must stay legacy");
+        }
+    }
+
+    #[test]
+    fn nearby_filter_requires_tcp_fp_and_private_ipv4() {
+        let fp = [0xAB; 32];
+        let fp_hex = "ab".repeat(32);
+        let valid = nearby_service(
+            Transport::Tcp,
+            Some(fp),
+            vec![
+                "8.8.8.8".parse().unwrap(),
+                "127.0.0.1".parse().unwrap(),
+                "fe80::1".parse().unwrap(),
+                "192.168.1.7".parse().unwrap(),
+            ],
+            9000,
+        );
+        assert_eq!(
+            nearby_tcp_lines(&[valid]),
+            vec![format!("FTX_NEARBY {fp_hex} 192.168.1.7 9000")]
+        );
+
+        let skipped = vec![
+            nearby_service(Transport::Udp, Some(fp), vec!["192.168.1.7".parse().unwrap()], 9000),
+            nearby_service(Transport::Tcp, None, vec!["192.168.1.7".parse().unwrap()], 9000),
+            nearby_service(Transport::Tcp, Some(fp), vec!["8.8.8.8".parse().unwrap()], 9000),
+            nearby_service(Transport::Tcp, Some(fp), vec!["127.0.0.1".parse().unwrap()], 9000),
+            nearby_service(Transport::Tcp, Some(fp), vec!["192.168.1.7".parse().unwrap()], 0),
+        ];
+        assert!(nearby_tcp_lines(&skipped).is_empty());
+    }
+
+    #[test]
+    fn offer_consent_requires_exact_accept_line() {
+        assert!(offer_decision_accepts("accept\n"));
+        assert!(offer_decision_accepts("accept\r\n"));
+        for rejected in [
+            "",
+            "accept",
+            "accept \n",
+            " accept\n",
+            "ACCEPT\n",
+            "yes\n",
+            "\n",
+            "accept\naccept\n",
+        ] {
+            assert!(!offer_decision_accepts(rejected), "accepted {rejected:?}");
+        }
+    }
+
+    #[test]
+    fn missing_journal_is_not_resumable() {
+        let dir = scratch("resume-missing");
+        assert!(!has_resumable_send(&dir.join("absent.sqlite"), &[]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleans_only_unreferenced_staging_files() {
+        let dir = scratch("clean-staging");
+        let journal_path = dir.join("journal.sqlite");
+        let staged = dir.join(".ftx-part-aa");
+        let orphan = dir.join(".ftx-part-bb");
+        std::fs::write(&staged, b"keep").unwrap();
+        std::fs::write(&orphan, b"drop").unwrap();
+        std::fs::write(dir.join("user.txt"), b"user").unwrap();
+
+        let journal = Journal::open(&journal_path).unwrap();
+        journal
+            .upsert_transfer(&TransferRecord {
+                transfer_id: vec![9; 16],
+                direction: "receive".into(),
+                state: "active".into(),
+                offer_digest: vec![1; 32],
+                manifest_digest: vec![2; 32],
+                root_mode: 1,
+                root_name: None,
+                collision_policy: 3,
+                total_bytes: 4,
+                committed_bytes: 0,
+                destination_id: None,
+                destination_kind: None,
+                max_file_attempts: 3,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        journal
+            .upsert_file(&FileRecord::new_manifest(
+                &[9; 16],
+                &[4; 16],
+                "sample.bin",
+                0,
+                4,
+                &[0; 32],
+                1 << 20,
+                1,
+                None,
+                Some(staged.to_string_lossy().to_string()),
+            ))
+            .unwrap();
+        drop(journal);
+
+        clean_staging_files(&dir, Some(&journal_path)).unwrap();
+        assert!(staged.exists(), "journaled staging file was removed");
+        assert!(!orphan.exists(), "orphan staging file survived");
+        assert!(dir.join("user.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

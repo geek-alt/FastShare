@@ -1,0 +1,9 @@
+# Which speeds are comparable?
+
+The user-supplied Quick Share and migration figures include both peak speeds and whole-transfer averages. At decimal units, 100 GB in 19 minutes averages 87.72 MB/s. A short 130–140 MB/s peak alone doesn't establish that sustained rate. The supplied product comparisons are reference targets; they weren't independently reproduced here.
+
+[Ghoshal et al., IFIP Networking 2024](https://opendl.ifip-tc6.org/db/conf/networking/networking2024/1571003562.pdf), sections II–III: a Galaxy S21 Ultra and Netgear RAXE500 used saturated TCP with iperf3. Short, clear 160 MHz links delivered approximately 1.6 Gbit/s in the tested setup. Performance depended on direction, range and interference. A file between two wireless clients via a shared access point uses airtime on both hops. If both had 1.6 Gbit/s of useful capacity on the same channel, two equal, sequential hops would leave at most about 800 Mbit/s (100 MB/s) before additional application costs. That is an illustration, not a measured capacity for this pair.
+
+The desired topology keeps the existing Wi-Fi and any VPN intact for each device, and uses an independently authenticated device-to-device radio link for the file. The current build connects peer applications over the existing local network. It does not negotiate a separate radio link. A future direct path needs verified concurrent operation, authentic peer membership, source and destination binding, and proof the ordinary connection remains available. A 5 GHz or 6 GHz label cannot prove any of these or give channel width.
+
+80 MB/s means 640 Mbit/s of verified payload. A 1,000,000,000-byte file must complete within 12.5 seconds, a 10,000,000,000-byte file within 125 seconds. See [VALIDATION.md](VALIDATION.md) for whole-file results on the development hardware.

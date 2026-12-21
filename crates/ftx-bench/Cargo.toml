@@ -1,0 +1,26 @@
+[package]
+name = "ftx-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ftx-bench"
+path = "src/main.rs"
+
+[features]
+# Forwards to ftx-core's opt-in RustCrypto SHA-256 assembly backend, which only
+# takes effect on Android arm64. Default builds are unchanged.
+sha2-asm = ["ftx-core/sha2-asm"]
+
+[dependencies]
+anyhow.workspace = true
+blake3.workspace = true
+clap.workspace = true
+ftx-core = { path = "../ftx-core" }
+ftx-storage = { path = "../ftx-storage" }
+ftx-transport = { path = "../ftx-transport" }
+hex.workspace = true
+socket2.workspace = true
+sha2.workspace = true
+zstd.workspace = true

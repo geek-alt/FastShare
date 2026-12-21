@@ -1,0 +1,112 @@
+package com.fastshare.app;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+
+/**
+ * App-private bridge file helpers. Request.json is claimed by atomic rename
+ * to request.claimed and deleted after reading (at-most-once). status.json is
+ * written to a temporary sibling and atomically moved into place.
+ */
+final class WifiDirectBridgeFiles {
+    static final String DIR = "direct-bridge";
+    static final String REQUEST = "request.json";
+    static final String CLAIMED = "request.claimed";
+    static final String STATUS = "status.json";
+    static final String STATUS_TMP = "status.tmp";
+    static final String MONITOR = "monitor.json";
+    static final String MONITOR_TMP = "monitor.tmp";
+
+    private WifiDirectBridgeFiles() {
+    }
+
+    static File dir(File filesDir) {
+        return new File(filesDir, DIR);
+    }
+
+    static void ensureDir(File filesDir) throws IOException {
+        Files.createDirectories(dir(filesDir).toPath());
+    }
+
+    /**
+     * Atomically claims request.json by rename and returns its text, or null
+     * when no request is present. The claimed copy is always deleted.
+     */
+    static String consumeRequest(File filesDir, int maxBytes) throws IOException {
+        File directory = dir(filesDir);
+        if (!directory.isDirectory()) {
+            return null;
+        }
+        File claimed = new File(directory, CLAIMED);
+        if (claimed.exists()) {
+            // Leftover from a crash after claim: consumed, do not replay.
+            claimed.delete();
+        }
+        File request = new File(directory, REQUEST);
+        if (!request.isFile()) {
+            return null;
+        }
+        if (!request.renameTo(claimed)) {
+            return null;
+        }
+        try {
+            return readSmall(claimed, maxBytes);
+        } finally {
+            claimed.delete();
+        }
+    }
+
+    static void writeStatus(File filesDir, String json) throws IOException {
+        writeAtomic(filesDir, STATUS, STATUS_TMP, json);
+    }
+
+    static void writeMonitor(File filesDir, String json) throws IOException {
+        writeAtomic(filesDir, MONITOR, MONITOR_TMP, json);
+    }
+
+    private static void writeAtomic(File filesDir, String name, String tempName, String json)
+            throws IOException {
+        ensureDir(filesDir);
+        Path directory = dir(filesDir).toPath();
+        Path temp = directory.resolve(tempName);
+        Path target = directory.resolve(name);
+        Files.write(temp, json.getBytes(StandardCharsets.UTF_8));
+        try {
+            Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException error) {
+            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    static String readSmall(File file, int maxBytes) throws IOException {
+        if (file == null || !file.isFile()) {
+            throw new IOException("not_a_file");
+        }
+        if (file.length() > maxBytes) {
+            throw new IOException("too_large");
+        }
+        try (InputStream in = new FileInputStream(file)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[1024];
+            int total = 0;
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                total += read;
+                if (total > maxBytes) {
+                    throw new IOException("too_large");
+                }
+                out.write(buffer, 0, read);
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+}

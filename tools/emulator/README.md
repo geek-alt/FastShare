@@ -1,0 +1,14 @@
+# Android emulator peer harness
+
+`EmulatorPeer.java` is a disposable test harness used for Android-to-Android validation on two isolated Android emulators. It calls the same production JNI bridge, identity/trust helpers, QR encoder/decoder and receive/send flow as the app, using the emulator's virtual Wi-Fi network.
+
+It is not installed as part of the app and is not included in release APKs. See [docs/VALIDATION.md](../../docs/VALIDATION.md) for the verified test scope.
+
+To run a similar check:
+
+1. Start two AVDs (API 36 x86_64 works) on the same emulator virtual Wi-Fi network and give each a distinct port/ADB serial. Do not use the day-to-day phone for test keys.
+2. Build the x86_64 `ftx-jni` library with `cargo ndk -t x86_64 ...`, compile `EmulatorPeer` with the app's Java helper classes and ZXing, and dex it with `d8`.
+3. Place the dex and JNI library under `/data/local/tmp/` on both emulators and run `dalvikvm -Djava.library.path=<dir> -cp <dir>/classes.dex com.fastshare.app.EmulatorPeer host|guest <self-ip> <peer-ip> <prefix>`.
+4. Drive the host and guest standard-input lines as a controller: `URI ...`, `CODE ...` / `MATCH`, then `READY ...` / `LISTEN` / `SEND`.
+
+The actual shipped app was additionally installed on both emulators to verify the UI pairing flow; see the validation document.

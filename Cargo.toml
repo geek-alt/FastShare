@@ -1,0 +1,54 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ftx-protocol",
+    "crates/ftx-path",
+    "crates/ftx-storage",
+    "crates/ftx-discovery",
+    "crates/ftx-transport",
+    "crates/ftx-quic",
+    "crates/ftx-jni",
+    "crates/ftx-pairing",
+    "crates/ftx-bench",
+    "crates/ftx-core",
+    "crates/ftx-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+anyhow = "1"
+base64 = "0.22"
+blake3 = "1"
+ciborium = "0.2"
+clap = { version = "4", features = ["derive"] }
+hex = "0.4"
+hkdf = "0.12"
+hmac = "0.12"
+if-addrs = "0.13"
+mdns-sd = "0.11"
+percent-encoding = "2"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rand = "0.8"
+rcgen = "0.13"
+rusqlite = { version = "0.32", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+socket2 = "0.5"
+serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
+sha2 = { version = "0.10", features = ["compress"] }
+tempfile = "3"
+thiserror = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+unicode-normalization = "0.1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+] }
+x509-parser = "0.16"
+zstd = "0.13"

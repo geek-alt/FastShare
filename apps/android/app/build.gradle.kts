@@ -1,0 +1,35 @@
+plugins {
+    id("com.android.application")
+}
+
+android {
+    namespace = "com.fastshare.app"
+    compileSdk = 37
+
+    defaultConfig {
+        applicationId = "com.fastshare.app"
+        minSdk = 26
+        targetSdk = 37
+        versionCode = 9
+        versionName = "0.4.0"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    // Local in-app QR decoding for Windows ftx://pair invitations (pure Java, no play services).
+    implementation("com.google.zxing:core:3.5.3")
+    // Offline JVM regression tests.
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("com.google.code.gson:gson:2.11.0")
+}

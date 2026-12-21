@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:translateX="13.2"
+        android:translateY="13.2"
+        android:scaleX="2.4"
+        android:scaleY="2.4">
+        <!-- Bold white folded paper plane -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M28.0,6.8 L6.2,15.4 L14.8,18.7 Z" />
+        <!-- Bright azure wing -->
+        <path
+            android:fillColor="#65CFFF"
+            android:pathData="M28.0,6.8 L18.8,26.2 L14.8,18.7 Z" />
+        <path
+            android:fillColor="@android:color/transparent"
+            android:pathData="M14.8,18.7 L22.8,13.2"
+            android:strokeColor="#CCFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeWidth="1.15" />
+    </group>
+</vector>

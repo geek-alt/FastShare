@@ -1,0 +1,328 @@
+package com.fastshare.app;
+
+import android.app.ActivityManager;
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.RouteInfo;
+import android.net.TrafficStats;
+import android.net.wifi.SupplicantState;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
+import android.os.Build;
+import android.os.PowerManager;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.Collection;
+import java.util.Locale;
+import java.util.regex.Pattern;
+
+/**
+ * Read-only Android preservation facts for the v0.6B.1 monitor collector.
+ * Invoked only from the dedicated collector HandlerThread and from framework
+ * callbacks registered with that thread's Handler. No permission prompt,
+ * settings change, VPN probe/bypass, binding, socket or identifier logging.
+ *
+ * <p>Baseline values are captured lazily from explicit evidence while the
+ * monitor is in foreground baseline mode; once frozen none can change.
+ * Missing/redacted evidence is returned as null (unknown), never inferred
+ * from mere connectivity:
+ * <ul>
+ *   <li>Wi-Fi identity/association requires explicit, non-redacted SSID +
+ *       BSSID + networkId; a salted in-memory hash is compared for
+ *       continuity (raw identifiers are never stored or emitted).</li>
+ *   <li>Wi-Fi validation uses a unique TRANSPORT_WIFI+INTERNET capability
+ *       with NET_CAPABILITY_VALIDATED; multiple candidates are ambiguous/null.</li>
+ *   <li>VPN requires the app-UID default network to explicitly report
+ *       TRANSPORT_VPN + INTERNET + VALIDATED and the same Network handle as
+ *       baseline; routes require that same default VPN plus a default route.
+ *       A VPN is never inferred from Wi-Fi/mobile connectivity.</li>
+ *   <li>Thermal status (API 29+) must not exceed baseline; API 26-28 returns
+ *       null (unknown, fail-closed). Mobile counters (TrafficStats) must stay
+ *       exactly at baseline; unsupported (-1) returns null.</li>
+ *   <li>Foreground requires the resumed activity callback plus a positive
+ *       process importance no lower than IMPORTANCE_FOREGROUND_SERVICE.</li>
+ * </ul>
+ */
+final class WifiDirectMonitorCollector {
+    private static final Pattern MAC = Pattern.compile("^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$");
+    private final Context appContext;
+    private final byte[] salt = new byte[16];
+    private boolean frozen;
+    /** Set only on the collector HandlerThread from the foreground callback. */
+    private boolean activityForeground;
+
+    private String baselineWifiIdentityHash;
+    private boolean hasVpnBaseline;
+    private long baselineVpnHandle;
+    private int baselineThermal = -1;
+    private long baselineMobileTx = -1L;
+    private long baselineMobileRx = -1L;
+
+    WifiDirectMonitorCollector(Context context) {
+        Context application = context.getApplicationContext();
+        this.appContext = application != null ? application : context;
+        new SecureRandom().nextBytes(salt);
+    }
+
+    synchronized void resetBaseline() {
+        frozen = false;
+        baselineWifiIdentityHash = null;
+        hasVpnBaseline = false;
+        baselineVpnHandle = 0L;
+        baselineThermal = -1;
+        baselineMobileTx = -1L;
+        baselineMobileRx = -1L;
+    }
+
+    synchronized void freezeBaseline() {
+        frozen = true;
+    }
+
+    /**
+     * Foreground lifecycle callback delivered on the collector HandlerThread.
+     * Only the explicit resumed state combined with process importance yields
+     * true; a background/unresumed activity yields false/null, never inferred.
+     */
+    void setActivityForeground(boolean foreground) {
+        activityForeground = foreground;
+    }
+
+    synchronized WifiDirectMonitorEngine.Checks sample() {
+        Boolean wifi = null;
+        Boolean association = null;
+        Boolean vpn = null;
+        Boolean routes = null;
+        Boolean foreground = null;
+        Boolean thermal = null;
+        Boolean mobile = null;
+        try {
+            Boolean[] wifiAndAssociation = sampleWifiAndAssociation();
+            wifi = wifiAndAssociation[0];
+            association = wifiAndAssociation[1];
+        } catch (RuntimeException ignored) {
+            wifi = null;
+            association = null;
+        }
+        try {
+            Boolean[] vpnAndRoutes = sampleVpnAndRoutes();
+            vpn = vpnAndRoutes[0];
+            routes = vpnAndRoutes[1];
+        } catch (RuntimeException ignored) {
+            vpn = null;
+            routes = null;
+        }
+        try {
+            if (!activityForeground) {
+                foreground = Boolean.FALSE;
+            } else {
+                ActivityManager am = (ActivityManager) appContext
+                        .getSystemService(Context.ACTIVITY_SERVICE);
+                if (am != null) {
+                    ActivityManager.RunningAppProcessInfo info =
+                            new ActivityManager.RunningAppProcessInfo();
+                    ActivityManager.getMyMemoryState(info);
+                    if (info.importance > 0) {
+                        foreground = info.importance
+                                <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE;
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {
+            foreground = null;
+        }
+        try {
+            PowerManager pm = (PowerManager) appContext
+                    .getSystemService(Context.POWER_SERVICE);
+            if (Build.VERSION.SDK_INT >= 29 && pm != null) {
+                int status = pm.getCurrentThermalStatus();
+                if (status >= 0) {
+                    if (!frozen && baselineThermal < 0) {
+                        baselineThermal = status;
+                    }
+                    if (baselineThermal >= 0) {
+                        thermal = status <= baselineThermal;
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {
+            thermal = null;
+        }
+        try {
+            long tx = TrafficStats.getMobileTxBytes();
+            long rx = TrafficStats.getMobileRxBytes();
+            if (tx >= 0L && rx >= 0L) {
+                if (!frozen && (baselineMobileTx < 0L || baselineMobileRx < 0L)) {
+                    baselineMobileTx = tx;
+                    baselineMobileRx = rx;
+                }
+                if (baselineMobileTx >= 0L && baselineMobileRx >= 0L) {
+                    mobile = tx == baselineMobileTx && rx == baselineMobileRx;
+                }
+            }
+        } catch (RuntimeException ignored) {
+            mobile = null;
+        }
+        return new WifiDirectMonitorEngine.Checks(wifi, vpn, routes, foreground, thermal, mobile,
+                association);
+    }
+
+    private Boolean[] sampleWifiAndAssociation() {
+        WifiManager wifiManager = (WifiManager) appContext.getSystemService(Context.WIFI_SERVICE);
+        ConnectivityManager cm = (ConnectivityManager) appContext
+                .getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (wifiManager == null || cm == null) {
+            return new Boolean[]{null, null};
+        }
+        boolean enabled = wifiManager.isWifiEnabled();
+        WifiInfo info = wifiManager.getConnectionInfo();
+        boolean connected = info != null && info.getSupplicantState() == SupplicantState.COMPLETED
+                && info.getNetworkId() >= 0;
+        int candidateCount = 0;
+        boolean validatedCandidate = false;
+        try {
+            Network[] networks = cm.getAllNetworks();
+            if (networks != null) {
+                for (Network network : networks) {
+                    if (network == null) {
+                        continue;
+                    }
+                    NetworkCapabilities cap = cm.getNetworkCapabilities(network);
+                    if (cap != null && cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                            && cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                        candidateCount++;
+                        validatedCandidate = cap.hasCapability(
+                                NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+                    }
+                }
+            }
+        } catch (RuntimeException error) {
+            return new Boolean[]{null, null};
+        }
+        Boolean wifi;
+        if (candidateCount == 1) {
+            wifi = enabled && connected && validatedCandidate;
+        } else if (candidateCount == 0) {
+            wifi = Boolean.FALSE;
+        } else {
+            wifi = null; // ambiguous Wi-Fi transport candidates
+        }
+
+        String identityHash = null;
+        if (connected && validExplicitSsid(info.getSSID()) && validExplicitBssid(info.getBSSID())) {
+            identityHash = identityHash(info.getSSID(), info.getBSSID(), info.getNetworkId());
+        }
+        if (!frozen && baselineWifiIdentityHash == null && identityHash != null) {
+            baselineWifiIdentityHash = identityHash;
+        }
+        Boolean association;
+        if (identityHash == null || baselineWifiIdentityHash == null) {
+            association = null;
+        } else if (!identityHash.equals(baselineWifiIdentityHash)) {
+            association = Boolean.FALSE;
+        } else if (wifi == null) {
+            association = null;
+        } else {
+            association = wifi.booleanValue();
+        }
+        return new Boolean[]{wifi, association};
+    }
+
+    private Boolean[] sampleVpnAndRoutes() {
+        ConnectivityManager cm = (ConnectivityManager) appContext
+                .getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (cm == null) {
+            return new Boolean[]{null, null};
+        }
+        Network defaultNetwork = cm.getActiveNetwork();
+        if (defaultNetwork == null) {
+            return new Boolean[]{null, null};
+        }
+        NetworkCapabilities cap = cm.getNetworkCapabilities(defaultNetwork);
+        if (cap == null) {
+            return new Boolean[]{null, null};
+        }
+        boolean hasVpn = cap.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+        boolean validated = cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+        boolean internet = cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        if (!hasVpn) {
+            // Mere connectivity is not VPN policy/evidence.
+            return new Boolean[]{Boolean.FALSE, Boolean.FALSE};
+        }
+        long handle = defaultNetwork.getNetworkHandle();
+        if (handle <= 0L) {
+            return new Boolean[]{null, null};
+        }
+        if (!frozen && !hasVpnBaseline) {
+            hasVpnBaseline = true;
+            baselineVpnHandle = handle;
+        }
+        if (!hasVpnBaseline) {
+            return new Boolean[]{null, null};
+        }
+        Boolean vpn = validated && handle == baselineVpnHandle;
+        Boolean routes;
+        LinkProperties lp = cm.getLinkProperties(defaultNetwork);
+        if (lp == null) {
+            routes = null;
+        } else if (!validated || !internet || handle != baselineVpnHandle) {
+            routes = Boolean.FALSE;
+        } else {
+            boolean defaultRoute = false;
+            Collection<RouteInfo> routeInfos = lp.getRoutes();
+            if (routeInfos != null) {
+                for (RouteInfo route : routeInfos) {
+                    if (route != null && route.isDefaultRoute()) {
+                        defaultRoute = true;
+                        break;
+                    }
+                }
+            }
+            routes = defaultRoute;
+        }
+        return new Boolean[]{vpn, routes};
+    }
+
+    private static boolean validExplicitSsid(String ssid) {
+        if (ssid == null) {
+            return false;
+        }
+        String value = ssid.trim();
+        return !value.isEmpty() && !value.equalsIgnoreCase("<unknown ssid>")
+                && !value.startsWith("0x") && value.length() <= 32;
+    }
+
+    private static boolean validExplicitBssid(String bssid) {
+        if (bssid == null || !MAC.matcher(bssid).matches()) {
+            return false;
+        }
+        String lower = bssid.toLowerCase(Locale.US);
+        return !lower.equals("02:00:00:00:00:00") && !lower.equals("00:00:00:00:00:00")
+                && !lower.equals("ff:ff:ff:ff:ff:ff");
+    }
+
+    private String identityHash(String ssid, String bssid, int networkId) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            digest.update(salt);
+            digest.update((byte) 0);
+            digest.update(ssid.getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+            digest.update(bssid.toLowerCase(Locale.US).getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+            digest.update(Integer.toString(networkId).getBytes(StandardCharsets.US_ASCII));
+            byte[] hash = digest.digest();
+            StringBuilder hex = new StringBuilder(hash.length * 2);
+            for (byte b : hash) {
+                hex.append(String.format(Locale.US, "%02x", b & 0xff));
+            }
+            return hex.toString();
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+}

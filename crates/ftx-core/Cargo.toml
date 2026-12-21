@@ -1,0 +1,34 @@
+[package]
+name = "ftx-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Opt-in RustCrypto SHA-256 assembly backend. Enables the optional Android-arm64
+# edge below, which turns on sha2's established `asm` feature only there (its
+# runtime-detected AArch64 implementation). Other targets, including Windows
+# with --all-features, keep sha2's default backend.
+sha2-asm = ["dep:sha2"]
+
+[dependencies]
+blake3.workspace = true
+ftx-path = { path = "../ftx-path" }
+ftx-protocol = { path = "../ftx-protocol" }
+ftx-storage = { path = "../ftx-storage" }
+hex.workspace = true
+rand = "0.8"
+serde.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+tempfile.workspace = true
+
+# Optional Android-arm64 edge for the same sha2 dependency. When `sha2-asm`
+# activates it, sha2's features unify with the required dependency above for
+# that target only, so the whole Android-arm64 build gets the asm backend.
+[target.'cfg(all(target_os = "android", target_arch = "aarch64"))'.dependencies]
+sha2 = { workspace = true, features = ["asm"], optional = true }

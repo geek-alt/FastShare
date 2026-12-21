@@ -1,0 +1,1756 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      x:Name="Root"
+      Background="{DynamicResource C_F5F7FC}"
+      TextOptions.TextFormattingMode="Display"
+      SnapsToDevicePixels="True"
+      UseLayoutRounding="True">
+  <Grid.Resources>
+    <SolidColorBrush x:Key="C_101B38" Color="#101B38"/>
+    <SolidColorBrush x:Key="C_FFF4D9" Color="#FFF4D9"/>
+    <SolidColorBrush x:Key="C_8A5A00" Color="#8A5A00"/>
+    <SolidColorBrush x:Key="C_E8C97A" Color="#E8C97A"/>
+    <SolidColorBrush x:Key="C_1537A8" Color="#1537A8"/>
+    <SolidColorBrush x:Key="C_1943CC" Color="#1943CC"/>
+    <SolidColorBrush x:Key="C_24365C" Color="#24365C"/>
+    <SolidColorBrush x:Key="C_2656E8" Color="#2656E8"/>
+    <SolidColorBrush x:Key="C_536380" Color="#536380"/>
+    <SolidColorBrush x:Key="C_65CFFF" Color="#65CFFF"/>
+    <SolidColorBrush x:Key="C_93A0B7" Color="#93A0B7"/>
+    <SolidColorBrush x:Key="C_99101B38" Color="#99101B38"/>
+    <SolidColorBrush x:Key="C_B9C9F5" Color="#B9C9F5"/>
+    <SolidColorBrush x:Key="C_C9353B" Color="#C9353B"/>
+    <SolidColorBrush x:Key="C_C9D8FA" Color="#C9D8FA"/>
+    <SolidColorBrush x:Key="C_C9D8FF" Color="#C9D8FF"/>
+    <SolidColorBrush x:Key="C_CAD8FA" Color="#CAD8FA"/>
+    <SolidColorBrush x:Key="C_D7DEEB" Color="#D7DEEB"/>
+    <SolidColorBrush x:Key="C_DCE4F5" Color="#DCE4F5"/>
+    <SolidColorBrush x:Key="C_DCE6FA" Color="#DCE6FA"/>
+    <SolidColorBrush x:Key="C_DCE7FF" Color="#DCE7FF"/>
+    <SolidColorBrush x:Key="C_DFE5F0" Color="#DFE5F0"/>
+    <SolidColorBrush x:Key="C_E1E9F8" Color="#E1E9F8"/>
+    <SolidColorBrush x:Key="C_E6ECF5" Color="#E6ECF5"/>
+    <SolidColorBrush x:Key="C_E9EEF9" Color="#E9EEF9"/>
+    <SolidColorBrush x:Key="C_EAF0FF" Color="#EAF0FF"/>
+    <SolidColorBrush x:Key="C_F2FFFFFF" Color="#F2FFFFFF"/>
+    <SolidColorBrush x:Key="C_F3C4C6" Color="#F3C4C6"/>
+    <SolidColorBrush x:Key="C_F3F6FB" Color="#F3F6FB"/>
+    <SolidColorBrush x:Key="C_F3F7FF" Color="#F3F7FF"/>
+    <SolidColorBrush x:Key="C_F5F7FC" Color="#F5F7FC"/>
+    <SolidColorBrush x:Key="C_FBE0E1" Color="#FBE0E1"/>
+    <SolidColorBrush x:Key="C_FEF4F4" Color="#FEF4F4"/>
+    <SolidColorBrush x:Key="C_FFFFFF" Color="#FFFFFF"/>
+    <Style x:Key="FocusRing">
+      <Setter Property="Control.Template">
+        <Setter.Value>
+          <ControlTemplate>
+            <Border Margin="-3" BorderBrush="{DynamicResource C_2656E8}" BorderThickness="2" CornerRadius="12" SnapsToDevicePixels="True"/>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="FieldLabel" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="{DynamicResource C_101B38}"/>
+      <Setter Property="Margin" Value="0,0,0,6"/>
+    </Style>
+
+    <Style x:Key="HintText" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Foreground" Value="{DynamicResource C_536380}"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+      <Setter Property="LineHeight" Value="17"/>
+    </Style>
+
+    <Style x:Key="PrimaryButton" TargetType="Button">
+      <Setter Property="Foreground" Value="{DynamicResource C_FFFFFF}"/>
+      <Setter Property="Background" Value="{DynamicResource C_2656E8}"/>
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Padding" Value="22,12"/>
+      <Setter Property="MinHeight" Value="46"/>
+      <Setter Property="MinWidth" Value="132"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Chrome" Background="{TemplateBinding Background}" CornerRadius="12" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_1943CC}"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_1537A8}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_DCE4F5}"/>
+                <Setter Property="Foreground" Value="{DynamicResource C_536380}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="HeaderIconButton" TargetType="Button">
+      <Setter Property="Foreground" Value="{DynamicResource C_2656E8}"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="Width" Value="44"/>
+      <Setter Property="Height" Value="44"/>
+      <Setter Property="MinWidth" Value="44"/>
+      <Setter Property="MinHeight" Value="44"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Chrome" Background="{TemplateBinding Background}" CornerRadius="12" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_EAF0FF}"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_DCE7FF}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Chrome" Property="Background" Value="Transparent"/>
+                <Setter Property="Foreground" Value="{DynamicResource C_93A0B7}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="AppearanceOption" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="{DynamicResource C_101B38}"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="1.2"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="MinHeight" Value="48"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="OptionChrome" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="10" Padding="10,6" SnapsToDevicePixels="True">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <ContentPresenter Grid.Column="0" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                <Border x:Name="CheckDot" Grid.Column="1" Width="22" Height="22" CornerRadius="11" Background="{DynamicResource C_2656E8}" VerticalAlignment="Center" Margin="8,0,0,0" Visibility="Collapsed">
+                  <Canvas Width="22" Height="22">
+                    <Path x:Name="CheckMark" Data="M5.5,11.4 L9.2,15 L16.5,7.2" Stroke="{DynamicResource C_FFFFFF}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                  </Canvas>
+                </Border>
+              </Grid>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="OptionChrome" Property="Background" Value="{DynamicResource C_F5F7FC}"/>
+                <Setter TargetName="OptionChrome" Property="BorderBrush" Value="{DynamicResource C_DFE5F0}"/>
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="OptionChrome" Property="Background" Value="{DynamicResource C_EAF0FF}"/>
+                <Setter TargetName="OptionChrome" Property="BorderBrush" Value="{DynamicResource C_2656E8}"/>
+                <Setter TargetName="CheckDot" Property="Visibility" Value="Visible"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Foreground" Value="{DynamicResource C_93A0B7}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="SecondaryButton" TargetType="Button">
+      <Setter Property="Foreground" Value="{DynamicResource C_101B38}"/>
+      <Setter Property="Background" Value="{DynamicResource C_FFFFFF}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource C_D7DEEB}"/>
+      <Setter Property="BorderThickness" Value="1.2"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Padding" Value="16,10"/>
+      <Setter Property="MinHeight" Value="42"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Chrome" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="12" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_EAF0FF}"/>
+                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource C_2656E8}"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_E1E9F8}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_F3F6FB}"/>
+                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource C_DFE5F0}"/>
+                <Setter Property="Foreground" Value="{DynamicResource C_93A0B7}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="DangerOutlineButton" TargetType="Button">
+      <Setter Property="Foreground" Value="{DynamicResource C_C9353B}"/>
+      <Setter Property="Background" Value="{DynamicResource C_FFFFFF}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource C_F3C4C6}"/>
+      <Setter Property="BorderThickness" Value="1.4"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Padding" Value="16,10"/>
+      <Setter Property="MinHeight" Value="42"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Chrome" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="12" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_FEF4F4}"/>
+                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource C_C9353B}"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_FBE0E1}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_F3F6FB}"/>
+                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource C_DFE5F0}"/>
+                <Setter Property="Foreground" Value="{DynamicResource C_93A0B7}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="HeaderButton" TargetType="Button">
+      <Setter Property="Foreground" Value="{DynamicResource C_2656E8}"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="FontSize" Value="13.5"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Padding" Value="12,12"/>
+      <Setter Property="MinHeight" Value="48"/>
+      <Setter Property="MinWidth" Value="88"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Chrome" Background="{TemplateBinding Background}" CornerRadius="12" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_EAF0FF}"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_DCE7FF}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Chrome" Property="Background" Value="Transparent"/>
+                <Setter Property="Foreground" Value="{DynamicResource C_93A0B7}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="InlineActionButton" TargetType="Button">
+      <Setter Property="Foreground" Value="{DynamicResource C_2656E8}"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="FontSize" Value="12.5"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Padding" Value="10,6"/>
+      <Setter Property="MinHeight" Value="36"/>
+      <Setter Property="MinWidth" Value="64"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Chrome" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_EAF0FF}"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_DCE7FF}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Foreground" Value="{DynamicResource C_93A0B7}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="DeviceChip" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="{DynamicResource C_101B38}"/>
+      <Setter Property="Background" Value="{DynamicResource C_FFFFFF}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource C_D7DEEB}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Margin" Value="0,0,8,0"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="Chrome" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="11" Padding="11,5" MinHeight="36" MaxWidth="220" SnapsToDevicePixels="True">
+              <ContentPresenter VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource C_2656E8}"/>
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_EAF0FF}"/>
+                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource C_2656E8}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_F3F6FB}"/>
+                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource C_DFE5F0}"/>
+                <Setter Property="Foreground" Value="{DynamicResource C_93A0B7}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="TransportSegment" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="{DynamicResource C_536380}"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="MinHeight" Value="34"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="Chrome" Background="{TemplateBinding Background}" CornerRadius="8" Padding="10,6" SnapsToDevicePixels="True">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Foreground" Value="{DynamicResource C_101B38}"/>
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_FFFFFF}"/>
+                <Setter Property="Foreground" Value="{DynamicResource C_101B38}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Foreground" Value="{DynamicResource C_93A0B7}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="DetailsToggle" TargetType="ToggleButton">
+      <Setter Property="Foreground" Value="{DynamicResource C_101B38}"/>
+      <Setter Property="Background" Value="{DynamicResource C_FFFFFF}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource C_101B38}"/>
+      <Setter Property="BorderThickness" Value="1.3"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Padding" Value="14,9"/>
+      <Setter Property="MinHeight" Value="40"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToggleButton">
+            <Border x:Name="Chrome" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="12" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_F3F7FF}"/>
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_EAF0FF}"/>
+                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource C_2656E8}"/>
+                <Setter Property="Foreground" Value="{DynamicResource C_1943CC}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_F3F6FB}"/>
+                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource C_DFE5F0}"/>
+                <Setter Property="Foreground" Value="{DynamicResource C_93A0B7}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="CheckChoice" TargetType="CheckBox">
+      <Setter Property="Foreground" Value="{DynamicResource C_101B38}"/>
+      <Setter Property="FontSize" Value="13.5"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <StackPanel Orientation="Horizontal" Background="Transparent" MinHeight="34">
+              <Border x:Name="Box" Width="20" Height="20" CornerRadius="6" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_93A0B7}" BorderThickness="1.5" VerticalAlignment="Center" SnapsToDevicePixels="True">
+                <Canvas Width="12" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center">
+                  <Path x:Name="Tick" Data="M2,6.2 L4.8,9 L10,3" Stroke="{DynamicResource C_FFFFFF}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Visibility="Collapsed"/>
+                </Canvas>
+              </Border>
+              <ContentPresenter Margin="8,0,0,0" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+            </StackPanel>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Box" Property="Background" Value="{DynamicResource C_2656E8}"/>
+                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource C_2656E8}"/>
+                <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
+              </Trigger>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource C_2656E8}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Foreground" Value="{DynamicResource C_93A0B7}"/>
+                <Setter TargetName="Box" Property="Background" Value="{DynamicResource C_F3F6FB}"/>
+                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource C_DFE5F0}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="PhoneCard" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="{DynamicResource C_101B38}"/>
+      <Setter Property="Background" Value="{DynamicResource C_FFFFFF}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource C_D7DEEB}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Margin" Value="0,0,0,8"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="Chrome" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="14" Padding="12,10" MinHeight="58" SnapsToDevicePixels="True">
+              <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource C_2656E8}"/>
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_EAF0FF}"/>
+                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource C_2656E8}"/>
+                <Setter TargetName="Chrome" Property="BorderThickness" Value="1.6"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_F3F6FB}"/>
+                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource C_DFE5F0}"/>
+                <Setter Property="Foreground" Value="{DynamicResource C_93A0B7}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="InputBox" TargetType="TextBox">
+      <Setter Property="FontFamily" Value="Segoe UI"/>
+      <Setter Property="FontSize" Value="15"/>
+      <Setter Property="Foreground" Value="{DynamicResource C_101B38}"/>
+      <Setter Property="Background" Value="{DynamicResource C_FFFFFF}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource C_D7DEEB}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="12,10"/>
+      <Setter Property="MinHeight" Value="44"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="CaretBrush" Value="{DynamicResource C_2656E8}"/>
+      <Setter Property="SelectionBrush" Value="{DynamicResource C_C9D8FF}"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TextBox">
+            <Border x:Name="Border" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="14" SnapsToDevicePixels="True">
+              <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center" Focusable="False" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Border" Property="BorderBrush" Value="{DynamicResource C_2656E8}"/>
+                <Setter TargetName="Border" Property="BorderThickness" Value="2"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Border" Property="Background" Value="{DynamicResource C_F3F6FB}"/>
+                <Setter TargetName="Border" Property="BorderBrush" Value="{DynamicResource C_DFE5F0}"/>
+                <Setter Property="Foreground" Value="{DynamicResource C_93A0B7}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="PinInput" TargetType="TextBox">
+      <Setter Property="FontFamily" Value="Consolas"/>
+      <Setter Property="FontSize" Value="15"/>
+      <Setter Property="Foreground" Value="{DynamicResource C_101B38}"/>
+      <Setter Property="Background" Value="{DynamicResource C_FFFFFF}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource C_D7DEEB}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="12,9"/>
+      <Setter Property="Height" Value="80"/>
+      <Setter Property="AcceptsReturn" Value="True"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+      <Setter Property="VerticalContentAlignment" Value="Top"/>
+      <Setter Property="CaretBrush" Value="{DynamicResource C_2656E8}"/>
+      <Setter Property="SelectionBrush" Value="{DynamicResource C_C9D8FF}"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TextBox">
+            <Border x:Name="Border" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="14" SnapsToDevicePixels="True">
+              <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Stretch" Focusable="False" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Border" Property="BorderBrush" Value="{DynamicResource C_2656E8}"/>
+                <Setter TargetName="Border" Property="BorderThickness" Value="2"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Border" Property="Background" Value="{DynamicResource C_F3F6FB}"/>
+                <Setter TargetName="Border" Property="BorderBrush" Value="{DynamicResource C_DFE5F0}"/>
+                <Setter Property="Foreground" Value="{DynamicResource C_93A0B7}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="KeyRevealBox" TargetType="TextBox">
+      <Setter Property="FontFamily" Value="Consolas"/>
+      <Setter Property="FontSize" Value="16"/>
+      <Setter Property="Foreground" Value="{DynamicResource C_101B38}"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="2"/>
+      <Setter Property="AcceptsReturn" Value="True"/>
+      <Setter Property="TextWrapping" Value="NoWrap"/>
+      <Setter Property="CaretBrush" Value="{DynamicResource C_2656E8}"/>
+      <Setter Property="SelectionBrush" Value="{DynamicResource C_C9D8FF}"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TextBox">
+            <Border x:Name="Border" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8" SnapsToDevicePixels="True">
+              <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center" Focusable="False" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Border" Property="BorderBrush" Value="{DynamicResource C_2656E8}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="ModeSegment" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="{DynamicResource C_536380}"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="MinHeight" Value="40"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="Chrome" Background="Transparent" CornerRadius="12" Padding="12,9" SnapsToDevicePixels="True">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Foreground" Value="{DynamicResource C_101B38}"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter Property="Foreground" Value="{DynamicResource C_101B38}"/>
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter Property="Foreground" Value="{DynamicResource C_2656E8}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Foreground" Value="{DynamicResource C_93A0B7}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="ThinProgress" TargetType="ProgressBar">
+      <Setter Property="Height" Value="7"/>
+      <Setter Property="Foreground" Value="{DynamicResource C_2656E8}"/>
+      <Setter Property="Background" Value="{DynamicResource C_DCE6FA}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource C_D7DEEB}"/>
+      <Setter Property="IsIndeterminate" Value="True"/>
+      <Setter Property="SnapsToDevicePixels" Value="True"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ProgressBar">
+            <Grid>
+              <Border x:Name="PART_Track" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="3.5"/>
+              <Border x:Name="PART_Indicator" Background="{TemplateBinding Foreground}" CornerRadius="3.5" HorizontalAlignment="Left"/>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <!-- Signature hero art: 112 x 88 local coordinate box, drawn as aligned vector layers so the paper can lift. -->
+    <DrawingImage x:Key="FolderBackArt">
+      <DrawingImage.Drawing>
+        <DrawingGroup>
+          <GeometryDrawing Brush="#00000000" Geometry="M0,0 L112,0 L112,88 L0,88 Z"/>
+          <GeometryDrawing Brush="#1F2656E8" Geometry="M18,34 C16,54 28,74 50,80 C74,86 96,76 104,58 C94,70 72,76 52,72 C34,68 24,54 22,34 Z"/>
+          <GeometryDrawing Brush="#65CFFF" Geometry="M14,25 L42,19 L54,27 L97,22 L104,73 L21,84 Z">
+            <GeometryDrawing.Pen><Pen Brush="#2656E8" Thickness="1.8" LineJoin="Round"/></GeometryDrawing.Pen>
+          </GeometryDrawing>
+          <GeometryDrawing Brush="#9BE0FF" Geometry="M20,27 L41,23 L51,29 L34,35 Z"/>
+        </DrawingGroup>
+      </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="FolderPaperArt">
+      <DrawingImage.Drawing>
+        <DrawingGroup>
+          <GeometryDrawing Brush="#00000000" Geometry="M0,0 L112,0 L112,88 L0,88 Z"/>
+          <GeometryDrawing Brush="#FFFFFF" Geometry="M50,4 L82,9 L84,22 L52,18 Z">
+            <GeometryDrawing.Pen><Pen Brush="#C9D8FA" Thickness="1.6" LineJoin="Round"/></GeometryDrawing.Pen>
+          </GeometryDrawing>
+          <GeometryDrawing Brush="#FFFFFF" Geometry="M36,10 L74,6 L88,17 L91,61 L46,68 Z">
+            <GeometryDrawing.Pen><Pen Brush="#C9D8FA" Thickness="1.7" LineJoin="Round"/></GeometryDrawing.Pen>
+          </GeometryDrawing>
+          <GeometryDrawing Brush="#EAF0FF" Geometry="M74,6 L74.6,21 L88,17 Z">
+            <GeometryDrawing.Pen><Pen Brush="#B9C9F5" Thickness="1.4" LineJoin="Round"/></GeometryDrawing.Pen>
+          </GeometryDrawing>
+          <GeometryDrawing Geometry="M52,33 L77,29.5"><GeometryDrawing.Pen><Pen Brush="#2656E8" Thickness="2.8" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen></GeometryDrawing>
+          <GeometryDrawing Geometry="M54,42 L81,38"><GeometryDrawing.Pen><Pen Brush="#9FB4E8" Thickness="2.8" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen></GeometryDrawing>
+          <GeometryDrawing Geometry="M56,51 L71,48.7"><GeometryDrawing.Pen><Pen Brush="#C9D8FA" Thickness="2.8" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen></GeometryDrawing>
+        </DrawingGroup>
+      </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="FolderSendFrontArt">
+      <DrawingImage.Drawing>
+        <DrawingGroup>
+          <GeometryDrawing Brush="#00000000" Geometry="M0,0 L112,0 L112,88 L0,88 Z"/>
+          <DrawingGroup>
+            <DrawingGroup.Transform><RotateTransform Angle="1" CenterX="56" CenterY="55"/></DrawingGroup.Transform>
+            <GeometryDrawing Brush="#2656E8" Geometry="M12,43 L17,34 L43,30 L49,36 L98,31 L102,39 L92,78 L19,85 Z">
+              <GeometryDrawing.Pen><Pen Brush="#1537A8" Thickness="1.8" LineJoin="Round"/></GeometryDrawing.Pen>
+            </GeometryDrawing>
+            <GeometryDrawing Brush="#3E6BFF" Geometry="M17,34 L43,30 L49,36 L98,31 L97,38 L48,43 L42,38 L18,41 Z"/>
+            <GeometryDrawing Geometry="M56,69 L56,49 M46,59 L56,49 L66,59">
+              <GeometryDrawing.Pen><Pen Brush="#FFFFFF" Thickness="3.4" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen>
+            </GeometryDrawing>
+          </DrawingGroup>
+        </DrawingGroup>
+      </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="FolderReceiveFrontArt">
+      <DrawingImage.Drawing>
+        <DrawingGroup>
+          <GeometryDrawing Brush="#00000000" Geometry="M0,0 L112,0 L112,88 L0,88 Z"/>
+          <DrawingGroup>
+            <DrawingGroup.Transform><RotateTransform Angle="1" CenterX="56" CenterY="55"/></DrawingGroup.Transform>
+            <GeometryDrawing Brush="#2656E8" Geometry="M12,43 L17,34 L43,30 L49,36 L98,31 L102,39 L92,78 L19,85 Z">
+              <GeometryDrawing.Pen><Pen Brush="#1537A8" Thickness="1.8" LineJoin="Round"/></GeometryDrawing.Pen>
+            </GeometryDrawing>
+            <GeometryDrawing Brush="#3E6BFF" Geometry="M17,34 L43,30 L49,36 L98,31 L97,38 L48,43 L42,38 L18,41 Z"/>
+            <GeometryDrawing Geometry="M56,48 L56,69 M46,59 L56,69 L66,59">
+              <GeometryDrawing.Pen><Pen Brush="#FFFFFF" Thickness="3.4" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen>
+            </GeometryDrawing>
+          </DrawingGroup>
+        </DrawingGroup>
+      </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="FolderBackArtCb">
+      <DrawingImage.Drawing>
+        <DrawingGroup>
+          <GeometryDrawing Brush="#00000000" Geometry="M0,0 L112,0 L112,88 L0,88 Z"/>
+          <GeometryDrawing Brush="#1F2656E8" Geometry="M18,34 C16,54 28,74 50,80 C74,86 96,76 104,58 C94,70 72,76 52,72 C34,68 24,54 22,34 Z"/>
+          <GeometryDrawing Brush="#874600" Geometry="M14,25 L42,19 L54,27 L97,22 L104,73 L21,84 Z">
+            <GeometryDrawing.Pen><Pen Brush="#1646A9" Thickness="1.8" LineJoin="Round"/></GeometryDrawing.Pen>
+          </GeometryDrawing>
+          <GeometryDrawing Brush="#E8C97A" Geometry="M20,27 L41,23 L51,29 L34,35 Z"/>
+        </DrawingGroup>
+      </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="FolderPaperArtCb">
+      <DrawingImage.Drawing>
+        <DrawingGroup>
+          <GeometryDrawing Brush="#00000000" Geometry="M0,0 L112,0 L112,88 L0,88 Z"/>
+          <GeometryDrawing Brush="#FFFFFF" Geometry="M50,4 L82,9 L84,22 L52,18 Z">
+            <GeometryDrawing.Pen><Pen Brush="#874600" Thickness="1.6" LineJoin="Round"/></GeometryDrawing.Pen>
+          </GeometryDrawing>
+          <GeometryDrawing Brush="#FFFFFF" Geometry="M36,10 L74,6 L88,17 L91,61 L46,68 Z">
+            <GeometryDrawing.Pen><Pen Brush="#874600" Thickness="1.7" LineJoin="Round"/></GeometryDrawing.Pen>
+          </GeometryDrawing>
+          <GeometryDrawing Brush="#FFF2CD" Geometry="M74,6 L74.6,21 L88,17 Z">
+            <GeometryDrawing.Pen><Pen Brush="#B9C9F5" Thickness="1.4" LineJoin="Round"/></GeometryDrawing.Pen>
+          </GeometryDrawing>
+          <GeometryDrawing Geometry="M52,33 L77,29.5"><GeometryDrawing.Pen><Pen Brush="#1646A9" Thickness="2.8" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen></GeometryDrawing>
+          <GeometryDrawing Geometry="M54,42 L81,38"><GeometryDrawing.Pen><Pen Brush="#6B5A2A" Thickness="2.8" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen></GeometryDrawing>
+          <GeometryDrawing Geometry="M56,51 L71,48.7"><GeometryDrawing.Pen><Pen Brush="#874600" Thickness="2.8" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen></GeometryDrawing>
+        </DrawingGroup>
+      </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="FolderSendFrontArtCb">
+      <DrawingImage.Drawing>
+        <DrawingGroup>
+          <GeometryDrawing Brush="#00000000" Geometry="M0,0 L112,0 L112,88 L0,88 Z"/>
+          <DrawingGroup>
+            <DrawingGroup.Transform><RotateTransform Angle="1" CenterX="56" CenterY="55"/></DrawingGroup.Transform>
+            <GeometryDrawing Brush="#1646A9" Geometry="M12,43 L17,34 L43,30 L49,36 L98,31 L102,39 L92,78 L19,85 Z">
+              <GeometryDrawing.Pen><Pen Brush="#0D1930" Thickness="1.8" LineJoin="Round"/></GeometryDrawing.Pen>
+            </GeometryDrawing>
+            <GeometryDrawing Brush="#1C55C4" Geometry="M17,34 L43,30 L49,36 L98,31 L97,38 L48,43 L42,38 L18,41 Z"/>
+            <GeometryDrawing Geometry="M56,69 L56,49 M46,59 L56,49 L66,59">
+              <GeometryDrawing.Pen><Pen Brush="#FFFFFF" Thickness="3.4" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen>
+            </GeometryDrawing>
+          </DrawingGroup>
+        </DrawingGroup>
+      </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="FolderReceiveFrontArtCb">
+      <DrawingImage.Drawing>
+        <DrawingGroup>
+          <GeometryDrawing Brush="#00000000" Geometry="M0,0 L112,0 L112,88 L0,88 Z"/>
+          <DrawingGroup>
+            <DrawingGroup.Transform><RotateTransform Angle="1" CenterX="56" CenterY="55"/></DrawingGroup.Transform>
+            <GeometryDrawing Brush="#1646A9" Geometry="M12,43 L17,34 L43,30 L49,36 L98,31 L102,39 L92,78 L19,85 Z">
+              <GeometryDrawing.Pen><Pen Brush="#0D1930" Thickness="1.8" LineJoin="Round"/></GeometryDrawing.Pen>
+            </GeometryDrawing>
+            <GeometryDrawing Brush="#1C55C4" Geometry="M17,34 L43,30 L49,36 L98,31 L97,38 L48,43 L42,38 L18,41 Z"/>
+            <GeometryDrawing Geometry="M56,48 L56,69 M46,59 L56,69 L66,59">
+              <GeometryDrawing.Pen><Pen Brush="#FFFFFF" Thickness="3.4" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen>
+            </GeometryDrawing>
+          </DrawingGroup>
+        </DrawingGroup>
+      </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="FolderBackArtBy">
+      <DrawingImage.Drawing>
+        <DrawingGroup>
+          <GeometryDrawing Brush="#00000000" Geometry="M0,0 L112,0 L112,88 L0,88 Z"/>
+          <GeometryDrawing Brush="#1F075E54" Geometry="M18,34 C16,54 28,74 50,80 C74,86 96,76 104,58 C94,70 72,76 52,72 C34,68 24,54 22,34 Z"/>
+          <GeometryDrawing Brush="#B0124A" Geometry="M14,25 L42,19 L54,27 L97,22 L104,73 L21,84 Z">
+            <GeometryDrawing.Pen><Pen Brush="#075E54" Thickness="1.8" LineJoin="Round"/></GeometryDrawing.Pen>
+          </GeometryDrawing>
+          <GeometryDrawing Brush="#E7A3BC" Geometry="M20,27 L41,23 L51,29 L34,35 Z"/>
+        </DrawingGroup>
+      </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="FolderPaperArtBy">
+      <DrawingImage.Drawing>
+        <DrawingGroup>
+          <GeometryDrawing Brush="#00000000" Geometry="M0,0 L112,0 L112,88 L0,88 Z"/>
+          <GeometryDrawing Brush="#FFFFFF" Geometry="M50,4 L82,9 L84,22 L52,18 Z">
+            <GeometryDrawing.Pen><Pen Brush="#0B4A43" Thickness="1.6" LineJoin="Round"/></GeometryDrawing.Pen>
+          </GeometryDrawing>
+          <GeometryDrawing Brush="#FFFFFF" Geometry="M36,10 L74,6 L88,17 L91,61 L46,68 Z">
+            <GeometryDrawing.Pen><Pen Brush="#0B4A43" Thickness="1.7" LineJoin="Round"/></GeometryDrawing.Pen>
+          </GeometryDrawing>
+          <GeometryDrawing Brush="#D6F0E9" Geometry="M74,6 L74.6,21 L88,17 Z">
+            <GeometryDrawing.Pen><Pen Brush="#075E54" Thickness="1.4" LineJoin="Round"/></GeometryDrawing.Pen>
+          </GeometryDrawing>
+          <GeometryDrawing Geometry="M52,33 L77,29.5"><GeometryDrawing.Pen><Pen Brush="#075E54" Thickness="2.8" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen></GeometryDrawing>
+          <GeometryDrawing Geometry="M54,42 L81,38"><GeometryDrawing.Pen><Pen Brush="#0C7265" Thickness="2.8" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen></GeometryDrawing>
+          <GeometryDrawing Geometry="M56,51 L71,48.7"><GeometryDrawing.Pen><Pen Brush="#0B4A43" Thickness="2.8" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen></GeometryDrawing>
+        </DrawingGroup>
+      </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="FolderSendFrontArtBy">
+      <DrawingImage.Drawing>
+        <DrawingGroup>
+          <GeometryDrawing Brush="#00000000" Geometry="M0,0 L112,0 L112,88 L0,88 Z"/>
+          <DrawingGroup>
+            <DrawingGroup.Transform><RotateTransform Angle="1" CenterX="56" CenterY="55"/></DrawingGroup.Transform>
+            <GeometryDrawing Brush="#075E54" Geometry="M12,43 L17,34 L43,30 L49,36 L98,31 L102,39 L92,78 L19,85 Z">
+              <GeometryDrawing.Pen><Pen Brush="#043C36" Thickness="1.8" LineJoin="Round"/></GeometryDrawing.Pen>
+            </GeometryDrawing>
+            <GeometryDrawing Brush="#0C7265" Geometry="M17,34 L43,30 L49,36 L98,31 L97,38 L48,43 L42,38 L18,41 Z"/>
+            <GeometryDrawing Geometry="M56,69 L56,49 M46,59 L56,49 L66,59">
+              <GeometryDrawing.Pen><Pen Brush="#FFFFFF" Thickness="3.4" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen>
+            </GeometryDrawing>
+          </DrawingGroup>
+        </DrawingGroup>
+      </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="FolderReceiveFrontArtBy">
+      <DrawingImage.Drawing>
+        <DrawingGroup>
+          <GeometryDrawing Brush="#00000000" Geometry="M0,0 L112,0 L112,88 L0,88 Z"/>
+          <DrawingGroup>
+            <DrawingGroup.Transform><RotateTransform Angle="1" CenterX="56" CenterY="55"/></DrawingGroup.Transform>
+            <GeometryDrawing Brush="#075E54" Geometry="M12,43 L17,34 L43,30 L49,36 L98,31 L102,39 L92,78 L19,85 Z">
+              <GeometryDrawing.Pen><Pen Brush="#043C36" Thickness="1.8" LineJoin="Round"/></GeometryDrawing.Pen>
+            </GeometryDrawing>
+            <GeometryDrawing Brush="#0C7265" Geometry="M17,34 L43,30 L49,36 L98,31 L97,38 L48,43 L42,38 L18,41 Z"/>
+            <GeometryDrawing Geometry="M56,48 L56,69 M46,59 L56,69 L66,59">
+              <GeometryDrawing.Pen><Pen Brush="#FFFFFF" Thickness="3.4" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen>
+            </GeometryDrawing>
+          </DrawingGroup>
+        </DrawingGroup>
+      </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="FolderBackArtHc">
+      <DrawingImage.Drawing>
+        <DrawingGroup>
+          <GeometryDrawing Brush="#00000000" Geometry="M0,0 L112,0 L112,88 L0,88 Z"/>
+          <GeometryDrawing Brush="#33000000" Geometry="M18,34 C16,54 28,74 50,80 C74,86 96,76 104,58 C94,70 72,76 52,72 C34,68 24,54 22,34 Z"/>
+          <GeometryDrawing Brush="#D9D9D9" Geometry="M14,25 L42,19 L54,27 L97,22 L104,73 L21,84 Z">
+            <GeometryDrawing.Pen><Pen Brush="#000000" Thickness="1.8" LineJoin="Round"/></GeometryDrawing.Pen>
+          </GeometryDrawing>
+          <GeometryDrawing Brush="#FFFFFF" Geometry="M20,27 L41,23 L51,29 L34,35 Z"/>
+        </DrawingGroup>
+      </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="FolderPaperArtHc">
+      <DrawingImage.Drawing>
+        <DrawingGroup>
+          <GeometryDrawing Brush="#00000000" Geometry="M0,0 L112,0 L112,88 L0,88 Z"/>
+          <GeometryDrawing Brush="#FFFFFF" Geometry="M50,4 L82,9 L84,22 L52,18 Z">
+            <GeometryDrawing.Pen><Pen Brush="#000000" Thickness="1.6" LineJoin="Round"/></GeometryDrawing.Pen>
+          </GeometryDrawing>
+          <GeometryDrawing Brush="#FFFFFF" Geometry="M36,10 L74,6 L88,17 L91,61 L46,68 Z">
+            <GeometryDrawing.Pen><Pen Brush="#000000" Thickness="1.7" LineJoin="Round"/></GeometryDrawing.Pen>
+          </GeometryDrawing>
+          <GeometryDrawing Brush="#E6E6E6" Geometry="M74,6 L74.6,21 L88,17 Z">
+            <GeometryDrawing.Pen><Pen Brush="#000000" Thickness="1.4" LineJoin="Round"/></GeometryDrawing.Pen>
+          </GeometryDrawing>
+          <GeometryDrawing Geometry="M52,33 L77,29.5"><GeometryDrawing.Pen><Pen Brush="#000000" Thickness="2.8" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen></GeometryDrawing>
+          <GeometryDrawing Geometry="M54,42 L81,38"><GeometryDrawing.Pen><Pen Brush="#000000" Thickness="2.8" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen></GeometryDrawing>
+          <GeometryDrawing Geometry="M56,51 L71,48.7"><GeometryDrawing.Pen><Pen Brush="#000000" Thickness="2.8" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen></GeometryDrawing>
+        </DrawingGroup>
+      </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="FolderSendFrontArtHc">
+      <DrawingImage.Drawing>
+        <DrawingGroup>
+          <GeometryDrawing Brush="#00000000" Geometry="M0,0 L112,0 L112,88 L0,88 Z"/>
+          <DrawingGroup>
+            <DrawingGroup.Transform><RotateTransform Angle="1" CenterX="56" CenterY="55"/></DrawingGroup.Transform>
+            <GeometryDrawing Brush="#000000" Geometry="M12,43 L17,34 L43,30 L49,36 L98,31 L102,39 L92,78 L19,85 Z">
+              <GeometryDrawing.Pen><Pen Brush="#000000" Thickness="1.8" LineJoin="Round"/></GeometryDrawing.Pen>
+            </GeometryDrawing>
+            <GeometryDrawing Brush="#404040" Geometry="M17,34 L43,30 L49,36 L98,31 L97,38 L48,43 L42,38 L18,41 Z"/>
+            <GeometryDrawing Geometry="M56,69 L56,49 M46,59 L56,49 L66,59">
+              <GeometryDrawing.Pen><Pen Brush="#FFFFFF" Thickness="3.4" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen>
+            </GeometryDrawing>
+          </DrawingGroup>
+        </DrawingGroup>
+      </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="FolderReceiveFrontArtHc">
+      <DrawingImage.Drawing>
+        <DrawingGroup>
+          <GeometryDrawing Brush="#00000000" Geometry="M0,0 L112,0 L112,88 L0,88 Z"/>
+          <DrawingGroup>
+            <DrawingGroup.Transform><RotateTransform Angle="1" CenterX="56" CenterY="55"/></DrawingGroup.Transform>
+            <GeometryDrawing Brush="#000000" Geometry="M12,43 L17,34 L43,30 L49,36 L98,31 L102,39 L92,78 L19,85 Z">
+              <GeometryDrawing.Pen><Pen Brush="#000000" Thickness="1.8" LineJoin="Round"/></GeometryDrawing.Pen>
+            </GeometryDrawing>
+            <GeometryDrawing Brush="#404040" Geometry="M17,34 L43,30 L49,36 L98,31 L97,38 L48,43 L42,38 L18,41 Z"/>
+            <GeometryDrawing Geometry="M56,48 L56,69 M46,59 L56,69 L66,59">
+              <GeometryDrawing.Pen><Pen Brush="#FFFFFF" Thickness="3.4" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen>
+            </GeometryDrawing>
+          </DrawingGroup>
+        </DrawingGroup>
+      </DrawingImage.Drawing>
+    </DrawingImage>
+  </Grid.Resources>
+
+  <Grid.RowDefinitions>
+    <RowDefinition Height="Auto"/>
+    <RowDefinition Height="*"/>
+    <RowDefinition Height="Auto"/>
+  </Grid.RowDefinitions>
+
+  <!-- Single header: brand and My key -->
+  <Border x:Name="HeaderBar" Grid.Row="0" Background="{DynamicResource C_F5F7FC}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="0,0,0,1" Padding="32,8,32,8">
+    <Grid>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <Border x:Name="BrandMark" Width="34" Height="34" Background="{DynamicResource C_2656E8}" CornerRadius="10">
+          <Canvas Width="34" Height="34">
+            <Path Data="M 6,18.5 L 28,7.5 L 17.5,19.5 Z" Fill="{DynamicResource C_65CFFF}"/>
+            <Path Data="M 6,18.5 L 28,7.5 L 21.6,26.6 L 15.7,20.7 Z" Fill="{DynamicResource C_FFFFFF}"/>
+            <Path Data="M 15.7,20.7 L 28,7.5 L 18.4,23.4 Z" Fill="{DynamicResource C_DCE7FF}"/>
+          </Canvas>
+        </Border>
+        <TextBlock x:Name="WordmarkText" Text="FastShare" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="21" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" Margin="10,0,0,0" VerticalAlignment="Center"/>
+      </StackPanel>
+      <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+        <Button x:Name="WiFiBandButton" AutomationProperties.AutomationId="WiFiBandButton" Style="{StaticResource SecondaryButton}" MinHeight="36" Padding="9,5" Margin="0,0,8,0" VerticalAlignment="Center" IsDefault="False" ToolTip="Wi-Fi band details" AutomationProperties.HelpText="Open Wi-Fi adapter details: card model, active band, driver supported bands, and Wi-Fi Direct GO support.">
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <Canvas Width="14" Height="12" Margin="0,0,6,0" VerticalAlignment="Center">
+              <Path Data="M1.2,4.4 C4.2,1.7 9.8,1.7 12.8,4.4 M3.2,6.9 C5.3,5 8.7,5 10.8,6.9 M5.2,9.2 C6.2,8.3 7.8,8.3 8.8,9.2" Stroke="{DynamicResource C_2656E8}" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            </Canvas>
+            <TextBlock x:Name="WiFiBandText" AutomationProperties.AutomationId="WiFiBandText" Text="Wi-Fi · Checking…" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" VerticalAlignment="Center"/>
+          </StackPanel>
+        </Button>
+        <Button x:Name="ColorBlindButton" AutomationProperties.AutomationId="ColorBlindButton" Style="{StaticResource HeaderIconButton}" Width="44" Height="44" MinWidth="44" MinHeight="44" Padding="0" Margin="0,0,4,0" IsDefault="False" AutomationProperties.Name="Color-blind mode" ToolTip="Color-blind mode" AutomationProperties.HelpText="Choose Default, Red–green, Blue–yellow or High contrast colors. Applies instantly and is saved only as an appearance preference on this PC.">
+          <Canvas Width="24" Height="24" VerticalAlignment="Center" HorizontalAlignment="Center">
+            <Ellipse Canvas.Left="2" Canvas.Top="2" Width="20" Height="20" Fill="{DynamicResource C_FFFFFF}" Stroke="{DynamicResource C_2656E8}" StrokeThickness="1.8"/>
+            <Path Data="M12,4 A8,8 0 0 0 12,20 Z" Fill="{DynamicResource C_2656E8}"/>
+          </Canvas>
+        </Button>
+        <Button x:Name="MyKeyButton" Style="{StaticResource HeaderButton}" IsDefault="False" AutomationProperties.Name="My key" ToolTip="Open this device's fingerprint">
+          <StackPanel Orientation="Horizontal">
+            <Canvas Width="20" Height="20" VerticalAlignment="Center">
+              <Ellipse Canvas.Left="1.5" Canvas.Top="6" Width="8" Height="8" Stroke="{DynamicResource C_2656E8}" StrokeThickness="1.7"/>
+              <Path Data="M9.5,10 L18.5,10 M15,10 L15,13.2 M18.5,10 L18.5,12.6" Stroke="{DynamicResource C_2656E8}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            </Canvas>
+            <TextBlock Text="My key" FontSize="13.5" FontWeight="SemiBold" Margin="7,0,0,0" VerticalAlignment="Center"/>
+          </StackPanel>
+        </Button>
+      </StackPanel>
+    </Grid>
+  </Border>
+
+  <!-- Two-column workspace; the whole workspace scrolls on short work areas, the footer never clips. -->
+  <ScrollViewer Grid.Row="1" x:Name="MainScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+    <Grid x:Name="MainColumns" Margin="32,24,32,24">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="38*"/>
+        <ColumnDefinition Width="32"/>
+        <ColumnDefinition Width="62*"/>
+      </Grid.ColumnDefinitions>
+
+      <!-- Left: mode switch, signature mint hero, one quiet tip -->
+      <StackPanel Grid.Column="0">
+        <Border x:Name="ModePanel" Background="{DynamicResource C_E9EEF9}" CornerRadius="12" Padding="4">
+          <Grid x:Name="ModeTrackGrid">
+            <Border x:Name="ModePill" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1.2" CornerRadius="12" HorizontalAlignment="Left" VerticalAlignment="Stretch" Width="0" IsHitTestVisible="False" Panel.ZIndex="0">
+              <Border.RenderTransform>
+                <TranslateTransform x:Name="ModePillTransform" X="0"/>
+              </Border.RenderTransform>
+            </Border>
+            <Grid Panel.ZIndex="1">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <RadioButton x:Name="SendModeButton" GroupName="Mode" Style="{StaticResource ModeSegment}" IsChecked="True" AutomationProperties.Name="Send" AutomationProperties.HelpText="Send one selected file to an approved receiver." ToolTip="Send one selected file to an approved receiver.">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                  <TextBlock Text="Send" VerticalAlignment="Center"/>
+                  <Canvas Width="14" Height="14" Margin="7,0,0,0" VerticalAlignment="Center">
+                    <Path x:Name="SendArrowIcon" Data="M3,11 L11,3 M5,3 L11,3 L11,9" Stroke="{DynamicResource C_101B38}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                  </Canvas>
+                </StackPanel>
+              </RadioButton>
+              <RadioButton Grid.Column="1" x:Name="ReceiveModeButton" GroupName="Mode" Style="{StaticResource ModeSegment}" AutomationProperties.Name="Receive" AutomationProperties.HelpText="Listen on this PC for one approved sender." ToolTip="Listen on this PC for one approved sender.">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                  <TextBlock Text="Receive" VerticalAlignment="Center"/>
+                  <Canvas Width="14" Height="14" Margin="7,0,0,0" VerticalAlignment="Center">
+                    <Path x:Name="ReceiveArrowIcon" Data="M11,3 L3,11 M9,11 L3,11 L3,5" Stroke="{DynamicResource C_536380}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                  </Canvas>
+                </StackPanel>
+              </RadioButton>
+            </Grid>
+          </Grid>
+        </Border>
+
+        <Border x:Name="ChooserCard" Margin="0,16,0,0" Background="{DynamicResource C_EAF0FF}" BorderBrush="{DynamicResource C_C9D8FA}" BorderThickness="1.2" CornerRadius="22" Padding="24" MinHeight="372" RenderTransformOrigin="0.5,0.5" AllowDrop="True">
+          <Border.RenderTransform>
+            <ScaleTransform x:Name="ChooserTileScale" ScaleX="1" ScaleY="1"/>
+          </Border.RenderTransform>
+          <Grid>
+            <Rectangle RadiusX="18" RadiusY="18" Stroke="{DynamicResource C_B9C9F5}" StrokeThickness="1.4" StrokeDashArray="5 4" Fill="Transparent" Margin="-15" IsHitTestVisible="False"/>
+            <StackPanel x:Name="ChooserEmptyPanel" VerticalAlignment="Center">
+              <Grid x:Name="EmptyArtHost" Width="144" Height="113" HorizontalAlignment="Center" Background="Transparent">
+                <Image x:Name="EmptyBackImage" Width="144" Height="113" Stretch="Fill"/>
+                <Image x:Name="EmptyPaperImage" Width="144" Height="113" Stretch="Fill">
+                  <Image.RenderTransform>
+                    <TranslateTransform x:Name="EmptyPaperTransform" Y="0"/>
+                  </Image.RenderTransform>
+                </Image>
+                <Image x:Name="EmptyFrontImage" Width="144" Height="113" Stretch="Fill"/>
+              </Grid>
+              <TextBlock x:Name="EmptyTitleText" Text="Choose a file" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="24" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" HorizontalAlignment="Center" Margin="0,10,0,0" TextWrapping="Wrap" TextAlignment="Center"/>
+              <TextBlock x:Name="EmptySubtitleText" Text="One file at a time" FontSize="13" Foreground="{DynamicResource C_536380}" HorizontalAlignment="Center" Margin="0,4,0,0" TextAlignment="Center" TextWrapping="Wrap"/>
+              <Button x:Name="BrowseEmptyButton" Content="Browse files&#x2026;" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Center" Margin="0,16,0,0" MinWidth="136" IsDefault="False"/>
+              <TextBlock x:Name="ChooserDropHint" Text="or drop one file here" FontSize="12" Foreground="{DynamicResource C_536380}" HorizontalAlignment="Center" Margin="0,10,0,0" TextAlignment="Center"/>
+            </StackPanel>
+
+            <StackPanel x:Name="ChooserSelectedPanel" Visibility="Collapsed" VerticalAlignment="Center">
+              <Grid x:Name="SelectedArtHost" Width="112" Height="88" HorizontalAlignment="Center" Background="Transparent">
+                <Image x:Name="SelectedBackImage" Width="112" Height="88" Stretch="Fill"/>
+                <Image x:Name="SelectedPaperImage" Width="112" Height="88" Stretch="Fill">
+                  <Image.RenderTransform>
+                    <TranslateTransform x:Name="SelectedPaperTransform" Y="0"/>
+                  </Image.RenderTransform>
+                </Image>
+                <Image x:Name="SelectedFrontImage" Width="112" Height="88" Stretch="Fill"/>
+              </Grid>
+              <TextBlock x:Name="SelectedMetaLabel" Text="Selected file" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource C_536380}" HorizontalAlignment="Center" Margin="0,8,0,0"/>
+              <TextBlock x:Name="SelectedBaseNameText" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Stretch" Margin="0,5,0,0"/>
+              <TextBlock x:Name="SelectedMetaText" FontSize="12.5" Foreground="{DynamicResource C_536380}" TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center" Margin="0,5,0,0"/>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,14,0,0">
+                <Button x:Name="ChangeSelectionButton" Content="Change" Style="{StaticResource SecondaryButton}" MinWidth="88" IsDefault="False"/>
+                <Button x:Name="RemoveSelectionButton" Content="Remove" Style="{StaticResource DangerOutlineButton}" Margin="8,0,0,0" MinWidth="88" IsDefault="False"/>
+              </StackPanel>
+            </StackPanel>
+            <Border x:Name="DropCue" Panel.ZIndex="5" Visibility="Collapsed" IsHitTestVisible="False" Background="{DynamicResource C_F2FFFFFF}" BorderBrush="{DynamicResource C_2656E8}" BorderThickness="2" CornerRadius="20" Margin="-6">
+              <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                <Border Width="44" Height="44" CornerRadius="13" Background="{DynamicResource C_65CFFF}" HorizontalAlignment="Center">
+                  <Canvas Width="22" Height="22" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Path Data="M11,3 L11,14 M6.5,9.5 L11,14 L15.5,9.5 M4,17.5 L18,17.5" Stroke="{DynamicResource C_101B38}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                  </Canvas>
+                </Border>
+                <TextBlock Text="Drop to choose this file" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" HorizontalAlignment="Center" Margin="0,9,0,0"/>
+                <TextBlock Text="One local file. Nothing is sent until you confirm." FontSize="12" Foreground="{DynamicResource C_536380}" HorizontalAlignment="Center" Margin="0,3,0,0" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="220"/>
+              </StackPanel>
+            </Border>
+          </Grid>
+        </Border>
+        <TextBlock x:Name="ChooserPrivacyNote" Style="{StaticResource HintText}" Margin="4,12,4,0" Text="On the other device, select Receive first."/>
+      </StackPanel>
+
+      <!-- Right: friendly device chooser by default; all technical inputs live behind Advanced -->
+      <Border Grid.Column="2" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" CornerRadius="20" Padding="22,18,22,18" VerticalAlignment="Top">
+        <StackPanel x:Name="FormContent" RenderTransformOrigin="0.5,0.5">
+          <StackPanel.RenderTransform>
+            <TranslateTransform x:Name="FormContentTransform" Y="0"/>
+          </StackPanel.RenderTransform>
+
+          <!-- Always-visible heading and Advanced toggle -->
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="FormHeading" Grid.Column="0" Text="Send to" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="24" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" VerticalAlignment="Center"/>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+              <Button x:Name="NoRouterButton" Content="No router?" Style="{StaticResource InlineActionButton}" MinHeight="34" MinWidth="64" Padding="8,5" IsDefault="False" AutomationProperties.Name="No router? Offline Wi-Fi" ToolTip="Guided Offline Wi-Fi: use your phone's own hotspot when there is no router. Nothing joins or changes automatically."/>
+              <Button x:Name="AdvancedToggleButton" Content="Advanced" Style="{StaticResource InlineActionButton}" MinHeight="34" Padding="8,5" Margin="2,0,0,0" IsDefault="False" AutomationProperties.Name="Advanced settings" ToolTip="Show IP addresses, ports, fingerprints, transport, and manual pin entry."/>
+            </StackPanel>
+          </Grid>
+
+          <!-- Wi-Fi band warning: shown only for current 2.4 GHz or verified 2.4-only hardware -->
+          <Border x:Name="WiFiBandWarning" Visibility="Collapsed" Background="{DynamicResource C_FFF4D9}" BorderBrush="{DynamicResource C_E8C97A}" BorderThickness="1" CornerRadius="10" Padding="10,7" Margin="0,8,0,0" AutomationProperties.AutomationId="WiFiBandWarning">
+            <StackPanel>
+              <StackPanel Orientation="Horizontal">
+                <Path x:Name="WiFiBandWarningIcon" Width="16" Height="16" Data="M8,1.8 L14.8,13.9 L1.2,13.9 Z M8,5.8 L8,9.9 M8,11.4 L8,11.9" Fill="Transparent" Stroke="{DynamicResource C_8A5A00}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Stretch="Uniform" Margin="0,1,7,0" VerticalAlignment="Top"/>
+                <TextBlock x:Name="WiFiBandWarningTitle" AutomationProperties.AutomationId="WiFiBandWarningTitle" Text="2.4 GHz · Slower Wi-Fi" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_8A5A00}" VerticalAlignment="Center"/>
+              </StackPanel>
+              <TextBlock x:Name="WiFiBandWarningActionText" AutomationProperties.AutomationId="WiFiBandWarningActionText" FontSize="12" Foreground="{DynamicResource C_8A5A00}" TextWrapping="Wrap" Margin="23,3,0,0"/>
+            </StackPanel>
+          </Border>
+
+          <!-- Active Offline Wi-Fi state: explicit, visible in both modes, with a clear Exit -->
+          <Border x:Name="OfflineBar" Visibility="Collapsed" Background="{DynamicResource C_EAF0FF}" BorderBrush="{DynamicResource C_2656E8}" BorderThickness="1" CornerRadius="12" Padding="12,8" Margin="0,10,0,0">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <StackPanel Grid.Column="0" Margin="0,0,8,0" VerticalAlignment="Center">
+                <TextBlock x:Name="OfflineBarTitle" Text="Offline Wi-Fi" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_1943CC}"/>
+                <TextBlock x:Name="OfflineBarDetail" FontSize="12" Foreground="{DynamicResource C_24365C}" TextWrapping="Wrap" LineHeight="16" Margin="0,2,0,0"/>
+              </StackPanel>
+              <Button Grid.Column="1" x:Name="OfflineExitButton" Content="Exit" Style="{StaticResource InlineActionButton}" MinHeight="36" Padding="12,6" VerticalAlignment="Center" IsDefault="False" AutomationProperties.Name="Exit Offline Wi-Fi" ToolTip="Leave Offline Wi-Fi mode. No Wi-Fi or network setting is changed."/>
+            </Grid>
+          </Border>
+
+          <!-- Simple AirDrop-like layer: named phone cards only, no addresses or fingerprints -->
+          <StackPanel x:Name="SimplePanel" Margin="0,10,0,0">
+            <StackPanel x:Name="SimpleSendExtras" Margin="0,8,0,0">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="NearbyLabel" AutomationProperties.AutomationId="NearbyLabel" Grid.Column="0" Text="Phones" FontSize="13" Foreground="{DynamicResource C_536380}" VerticalAlignment="Center"/>
+                <Button Grid.Column="1" x:Name="FindNearbyButton" AutomationProperties.AutomationId="FindNearbyButton" Content="Find nearby" Style="{StaticResource SecondaryButton}" MinHeight="36" Padding="12,7" IsDefault="False" AutomationProperties.Name="Find nearby phones" ToolTip="Search the local Wi-Fi for saved phones for up to 6 seconds using this PC&#x2019;s private Wi-Fi address. Nothing connects automatically."/>
+              </Grid>
+              <TextBlock x:Name="NearbyStatusText" AutomationProperties.AutomationId="NearbyStatusText" Style="{StaticResource HintText}" Margin="0,6,0,0" Visibility="Collapsed"/>
+            </StackPanel>
+
+            <Border x:Name="ReceiveNearbyPanel" Visibility="Collapsed" Background="{DynamicResource C_EAF0FF}" BorderBrush="{DynamicResource C_C9D8FA}" BorderThickness="1.2" CornerRadius="16" Padding="14,10" Margin="0,10,0,0">
+              <StackPanel>
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <TextBlock x:Name="ReceiveNearbyHelperText" AutomationProperties.AutomationId="ReceiveNearbyHelperText" Grid.Column="0" Style="{StaticResource HintText}" Margin="0,0,12,0" VerticalAlignment="Center" Text="Visible on this Wi-Fi for up to 10 minutes. Only your selected trusted phone can send; every file still needs your Accept."/>
+                  <Button Grid.Column="1" x:Name="ReceiveNearbyButton" AutomationProperties.AutomationId="ReceiveNearbyButton" Content="Receive nearby" Style="{StaticResource PrimaryButton}" MinWidth="132" MinHeight="44" Padding="16,10" VerticalAlignment="Center" IsDefault="False" AutomationProperties.Name="Receive nearby" AutomationProperties.HelpText="Start a pinned TLS receiver visible on this Wi-Fi for up to 10 minutes. Only the selected trusted phone can send and every file still requires Accept. Starts immediately without another review and adds no new trust." ToolTip="Start a pinned receiver visible on this Wi-Fi for up to 10 minutes. Every file still needs your Accept."/>
+                </Grid>
+                <TextBlock x:Name="ReceiveNearbyDestinationText" AutomationProperties.AutomationId="ReceiveNearbyDestinationText" FontSize="12" Foreground="{DynamicResource C_536380}" TextWrapping="Wrap" Margin="0,6,0,0" Text="Saves to Downloads\FastShare. Existing files are never overwritten."/>
+                <TextBlock x:Name="ReceiveNearbyVisibilityText" AutomationProperties.AutomationId="ReceiveNearbyVisibilityText" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource C_1943CC}" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
+              </StackPanel>
+            </Border>
+
+            <StackPanel x:Name="VisibilityPanel" Visibility="Collapsed" Margin="0,6,0,0">
+              <CheckBox x:Name="VisibleCheckBox" AutomationProperties.AutomationId="VisibleCheckBox" Style="{StaticResource CheckChoice}" Content="Visible to nearby phones" AutomationProperties.Name="Visible to nearby phones" AutomationProperties.HelpText="For manual Receive from below only. Off by default; never used over USB. Receive nearby handles visibility itself and turns it off after." ToolTip="For manual Receive from below only. Off by default; never used over USB. Receive nearby handles visibility itself and turns it off after."/>
+            </StackPanel>
+
+            <StackPanel x:Name="DeviceCardsPanel" Margin="0,12,0,0"/>
+            <TextBlock x:Name="SimpleHintText" Style="{StaticResource HintText}" Margin="0,10,2,0" Text="Tap a saved phone, then choose Send. Nothing connects until you review and confirm."/>
+
+            <Border x:Name="EmptyPairPanel" Background="{DynamicResource C_EAF0FF}" CornerRadius="16" Padding="18,16" Margin="0,12,0,0">
+              <StackPanel>
+                <StackPanel Orientation="Horizontal">
+                  <Border Width="46" Height="46" CornerRadius="13" Background="{DynamicResource C_FFFFFF}">
+                    <Canvas Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
+                      <Path Data="M3,3 L10,3 L10,10 L3,10 Z M14,3 L21,3 L21,10 L14,10 Z M3,14 L10,14 L10,21 L3,21 Z M14,14 L16,14 L16,16 L14,16 Z M19,14 L21,14 L21,16 L19,16 Z M14,19 L16,19 L16,21 L14,21 Z M17.5,17.5 L21,17.5 L21,21 L17.5,21 Z" Stroke="{DynamicResource C_101B38}" StrokeThickness="1.8" StrokeLineJoin="Round"/>
+                    </Canvas>
+                  </Border>
+                  <StackPanel Margin="12,0,0,0" VerticalAlignment="Center" MaxWidth="300">
+                    <TextBlock Text="Pair phone" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}"/>
+                    <TextBlock Style="{StaticResource HintText}" Margin="0,3,0,0" Text="One-time setup: scan a QR code with FastShare on your phone. Find nearby can&#x2019;t see a receiver that hasn&#x2019;t been paired and opened."/>
+                  </StackPanel>
+                </StackPanel>
+                <Button x:Name="PairPhoneEmptyButton" AutomationProperties.AutomationId="PairPhoneEmptyButton" Content="Pair phone" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Margin="0,14,0,0" IsDefault="False" AutomationProperties.Name="Pair phone"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+
+          <!-- Advanced layer: complete technical and manual fallback, collapsed by default -->
+          <StackPanel x:Name="AdvancedPanel" Visibility="Collapsed">
+          <StackPanel x:Name="DevicesPanel">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Grid.Column="0" Text="Devices" Style="{StaticResource FieldLabel}" Margin="0,8,0,0" VerticalAlignment="Center"/>
+              <Button Grid.Column="1" x:Name="PairPhoneButton" AutomationProperties.AutomationId="PairPhoneButton" Content="Pair phone" Style="{StaticResource InlineActionButton}" MinHeight="32" Padding="10,5" IsDefault="False" AutomationProperties.Name="Pair phone" ToolTip="Show a one-time pairing code for one phone. Nothing runs until you choose it."/>
+            </Grid>
+            <WrapPanel x:Name="DeviceChipsPanel" Margin="0,6,0,0" Orientation="Horizontal"/>
+          </StackPanel>
+            <Border Height="1" Background="{DynamicResource C_E6ECF5}" Margin="0,8,0,0"/>
+            <Grid Margin="0,8,0,0">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Grid.Column="0" Text="Connection" Style="{StaticResource FieldLabel}" Margin="0,8,0,0" VerticalAlignment="Center"/>
+            <Border x:Name="TransportPanel" Grid.Column="1" Background="{DynamicResource C_E9EEF9}" CornerRadius="11" Padding="3">
+              <Grid x:Name="TransportTrackGrid">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <RadioButton Grid.Column="0" x:Name="WifiTransportButton" GroupName="TransportChoice" Style="{StaticResource TransportSegment}" IsChecked="True" AutomationProperties.Name="Wi-Fi connection" AutomationProperties.HelpText="Send or receive over the trusted Wi-Fi LAN using explicit IPv4 addresses." ToolTip="Send or receive over the trusted Wi-Fi LAN.">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                  <Canvas Width="15" Height="14" Margin="0,0,6,0" VerticalAlignment="Center">
+                    <Path Data="M1.5,5 C5,2 10,2 13.5,5 M4,8 C6.2,6.1 8.8,6.1 11,8 M6.5,10.8 C7.1,10.3 7.9,10.3 8.5,10.8" Stroke="{DynamicResource C_2656E8}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                  </Canvas>
+                  <TextBlock Text="Wi-Fi" VerticalAlignment="Center"/>
+                </StackPanel>
+              </RadioButton>
+              <RadioButton Grid.Column="1" x:Name="UsbTransportButton" GroupName="TransportChoice" Style="{StaticResource TransportSegment}" AutomationProperties.Name="USB cable connection" AutomationProperties.HelpText="Send or receive over one authorized USB ADB phone on loopback. No Wi-Fi is used." ToolTip="Send or receive over one authorized USB phone. No Wi-Fi is used.">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                  <Canvas Width="15" Height="14" Margin="0,0,6,0" VerticalAlignment="Center">
+                    <Path Data="M3,1.5 L3,8.5 C3,10 4.2,11 5.8,11 L10.5,11 M7.5,3 L10.5,3 L10.5,6 L7.5,6 Z M10.5,7.5 L12.8,7.5 L12.8,9.8 L10.5,9.8 Z" Stroke="{DynamicResource C_2656E8}" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                  </Canvas>
+                  <TextBlock Text="USB cable" VerticalAlignment="Center"/>
+                </StackPanel>
+              </RadioButton>
+              </Grid>
+            </Border>
+            </Grid>
+          <StackPanel x:Name="SavedDevicePanel" Visibility="Collapsed" Margin="0,14,0,0">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <StackPanel Grid.Column="0" Margin="0,0,10,0">
+                <TextBlock x:Name="SavedDeviceNameText" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap"/>
+                <TextBlock x:Name="SavedDeviceMetaText" Style="{StaticResource HintText}" Margin="0,3,0,0"/>
+              </StackPanel>
+              <Button Grid.Column="1" x:Name="ForgetDeviceButton" Content="Forget" Style="{StaticResource DangerOutlineButton}" Padding="12,8" MinHeight="38" VerticalAlignment="Center" IsDefault="False" AutomationProperties.Name="Forget saved device" ToolTip="Remove this device and its trusted fingerprint from this PC."/>
+            </Grid>
+            <StackPanel Margin="0,12,0,0">
+              <TextBlock Text="Device address" Style="{StaticResource FieldLabel}"/>
+              <TextBox x:Name="SavedDeviceAddressBox" Style="{StaticResource InputBox}" MaxLength="15" AutomationProperties.Name="Saved device IPv4 address" ToolTip="The phone's IPv4 address on the trusted LAN, used when this PC sends. Editing it never changes the saved fingerprint."/>
+              <TextBlock x:Name="SavedDeviceAddressHint" Style="{StaticResource HintText}" Margin="0,6,0,0" Text="Used for Wi-Fi sends. Editing this address never changes the saved fingerprint."/>
+            </StackPanel>
+          </StackPanel>
+
+          <StackPanel x:Name="SendFormPanel" Margin="0,10,0,0">
+            <StackPanel x:Name="SendWifiPanel">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="12"/>
+                  <ColumnDefinition Width="100"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel x:Name="ReceiverIpField" Grid.Column="0">
+                  <TextBlock x:Name="ReceiverIpLabel" Text="Receiver IP" Style="{StaticResource FieldLabel}"/>
+                  <TextBox x:Name="PeerIpBox" Style="{StaticResource InputBox}" MaxLength="15" AutomationProperties.Name="Receiver IP" ToolTip="The receiving device's numeric IPv4 address on the trusted LAN."/>
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                  <TextBlock Text="Port" Style="{StaticResource FieldLabel}"/>
+                  <TextBox x:Name="SendPortBox" Text="9440" Style="{StaticResource InputBox}" MaxLength="5" AutomationProperties.Name="Receiver port" ToolTip="TCP port from 1 to 65535. Default: 9440."/>
+                </StackPanel>
+              </Grid>
+              <StackPanel Margin="0,12,0,0">
+                <TextBlock x:Name="LocalIpLabel" Text="This PC&#x2019;s IP" Style="{StaticResource FieldLabel}"/>
+                <TextBox x:Name="LocalIpBox" Style="{StaticResource InputBox}" MaxLength="15" AutomationProperties.Name="This PC&#x2019;s IP" ToolTip="This PC's concrete IPv4 address on the trusted LAN. Wildcard 0.0.0.0 is rejected."/>
+              </StackPanel>
+            </StackPanel>
+            <StackPanel x:Name="SendUsbPanel" Visibility="Collapsed">
+              <StackPanel>
+                <TextBlock Text="Phone port" Style="{StaticResource FieldLabel}"/>
+                <TextBox x:Name="UsbSendPhonePortBox" Text="9440" Style="{StaticResource InputBox}" MaxLength="5" HorizontalAlignment="Left" Width="120" AutomationProperties.Name="Phone receiver port" ToolTip="The TCP port the phone's receiver listens on over USB. adb forward maps a free loopback port on this PC to it."/>
+              </StackPanel>
+              <TextBlock x:Name="UsbSendHintText" Style="{StaticResource HintText}" Margin="0,8,0,0" Text="USB only: adb forward maps a free 127.0.0.1 port on this PC to the phone, then ftx.exe sends over loopback TLS. No Wi-Fi fallback."/>
+            </StackPanel>
+          </StackPanel>
+
+          <StackPanel x:Name="ReceiveFormPanel" Margin="0,10,0,0" Visibility="Collapsed">
+            <StackPanel x:Name="ReceiveWifiPanel">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="12"/>
+                  <ColumnDefinition Width="100"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
+                  <TextBlock x:Name="ListenIpLabel" Text="IPv4 address" Style="{StaticResource FieldLabel}"/>
+                  <TextBox x:Name="ListenIpBox" Style="{StaticResource InputBox}" MaxLength="15" AutomationProperties.Name="This PC IPv4 address" ToolTip="This PC's concrete IPv4 address on the trusted LAN. Wildcard 0.0.0.0 is rejected."/>
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                  <TextBlock Text="Port" Style="{StaticResource FieldLabel}"/>
+                  <TextBox x:Name="ListenPortBox" Text="9440" Style="{StaticResource InputBox}" MaxLength="5" AutomationProperties.Name="Listen port" ToolTip="TCP port from 1 to 65535. Default: 9440."/>
+                </StackPanel>
+              </Grid>
+            </StackPanel>
+            <StackPanel x:Name="ReceiveUsbPanel" Visibility="Collapsed">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="12"/>
+                  <ColumnDefinition Width="100"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
+                  <TextBlock Text="This PC port" Style="{StaticResource FieldLabel}"/>
+                  <TextBox x:Name="UsbReceivePcPortBox" Text="9440" Style="{StaticResource InputBox}" MaxLength="5" AutomationProperties.Name="This PC USB listen port" ToolTip="The loopback port ftx.exe listens on at 127.0.0.1. Default: 9440."/>
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                  <TextBlock Text="Phone port" Style="{StaticResource FieldLabel}"/>
+                  <TextBox x:Name="UsbReceivePhonePortBox" Text="9440" Style="{StaticResource InputBox}" MaxLength="5" AutomationProperties.Name="Phone USB port" ToolTip="The phone's loopback port that adb reverse maps to this PC. Default: 9440."/>
+                </StackPanel>
+              </Grid>
+              <TextBlock x:Name="UsbReceiveHintText" Style="{StaticResource HintText}" Margin="0,8,0,0" Text="USB only: ftx.exe listens on 127.0.0.1, then adb reverse maps the phone&#x2019;s port to this PC. No Wi-Fi fallback."/>
+            </StackPanel>
+          </StackPanel>
+
+          <StackPanel x:Name="ManualPinPanel" Margin="0,8,0,0">
+            <Grid Margin="0,0,0,6">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock x:Name="PeerPinLabel" Grid.Column="0" Text="Receiver fingerprint" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
+              <Button x:Name="PastePinButton" Grid.Column="1" Content="Paste" Style="{StaticResource InlineActionButton}" IsDefault="False" AutomationProperties.Name="Paste fingerprint from clipboard" ToolTip="Read a 64-character fingerprint from the clipboard. Nothing is submitted."/>
+            </Grid>
+            <TextBox x:Name="PinBox" Style="{StaticResource PinInput}" MaxLength="192" AutomationProperties.Name="Peer SPKI SHA-256 fingerprint" ToolTip="Type or paste the other device's 64-character SPKI SHA-256 fingerprint. Line breaks and grouping separators are accepted."/>
+            <TextBlock x:Name="PinHintText" Style="{StaticResource HintText}" Margin="0,6,0,0" Text="Match all 64 characters with the other device."/>
+          </StackPanel>
+          </StackPanel>
+
+          <Border x:Name="RememberPanel" Visibility="Collapsed" Background="{DynamicResource C_EAF0FF}" CornerRadius="14" Padding="14,12" Margin="0,14,0,0">
+            <StackPanel>
+              <TextBlock x:Name="RememberTitleText" Text="Transfer verified. Remember this device?" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap"/>
+              <TextBlock x:Name="RememberDetailText" Style="{StaticResource HintText}" Margin="0,4,0,0" Text="Saves the verified fingerprint in this PC&#x2019;s profile so you can choose it next time."/>
+              <TextBlock Text="Device name" Style="{StaticResource FieldLabel}" Margin="0,10,0,6"/>
+              <TextBox x:Name="RememberNameBox" Style="{StaticResource InputBox}" MaxLength="60" AutomationProperties.Name="Name for remembered device"/>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
+                <Button x:Name="RememberNotNowButton" AutomationProperties.AutomationId="RememberNotNowButton" Content="Not now" Style="{StaticResource SecondaryButton}" MinWidth="88" MinHeight="40" IsDefault="False"/>
+                <Button x:Name="RememberSaveButton" AutomationProperties.AutomationId="RememberSaveButton" Content="Remember device" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" MinHeight="40" MinWidth="140" IsDefault="False"/>
+              </StackPanel>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </Border>
+    </Grid>
+  </ScrollViewer>
+
+  <!-- Sticky compact footer: live status and contextual actions -->
+  <Border x:Name="FooterBar" Grid.Row="2" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="0,1,0,0" Padding="32,10,32,12">
+    <Grid>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <Grid VerticalAlignment="Center" Margin="0,0,20,0">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <Grid x:Name="StatusIconHost" Width="30" Height="30" VerticalAlignment="Center">
+          <Border x:Name="StatusIconBadge" Width="30" Height="30" CornerRadius="9" Background="{DynamicResource C_E9EEF9}" VerticalAlignment="Center">
+            <Canvas Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center">
+              <Path x:Name="StatusGlyph" Data="M3,8 L13,8" Stroke="{DynamicResource C_536380}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+            </Canvas>
+          </Border>
+          <Canvas x:Name="SuccessBurst" Width="52" Height="40" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" IsHitTestVisible="False">
+            <Path x:Name="SuccessCheckPath" Data="M19,20 L25.5,26.5 L36,12" Stroke="{DynamicResource C_2656E8}" StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" RenderTransformOrigin="0.5,0.5">
+              <Path.RenderTransform>
+                <ScaleTransform x:Name="SuccessCheckScale" ScaleX="1" ScaleY="1"/>
+              </Path.RenderTransform>
+            </Path>
+            <Path x:Name="SuccessGlint1" Data="M5,1 L6.2,3.8 L9,5 L6.2,6.2 L5,9 L3.8,6.2 L1,5 L3.8,3.8 Z" Fill="{DynamicResource C_65CFFF}" Stroke="{DynamicResource C_101B38}" StrokeThickness="0.9" StrokeLineJoin="Round" Canvas.Left="3" Canvas.Top="9" Opacity="0" RenderTransformOrigin="0.5,0.5">
+              <Path.RenderTransform>
+                <ScaleTransform x:Name="SuccessGlint1Scale" ScaleX="1" ScaleY="1"/>
+              </Path.RenderTransform>
+            </Path>
+            <Path x:Name="SuccessGlint2" Data="M5,1 L6.2,3.8 L9,5 L6.2,6.2 L5,9 L3.8,6.2 L1,5 L3.8,3.8 Z" Fill="{DynamicResource C_65CFFF}" Stroke="{DynamicResource C_101B38}" StrokeThickness="0.9" StrokeLineJoin="Round" Canvas.Left="41" Canvas.Top="5" Opacity="0" RenderTransformOrigin="0.5,0.5">
+              <Path.RenderTransform>
+                <ScaleTransform x:Name="SuccessGlint2Scale" ScaleX="1" ScaleY="1"/>
+              </Path.RenderTransform>
+            </Path>
+            <Path x:Name="SuccessGlint3" Data="M5,1 L6.2,3.8 L9,5 L6.2,6.2 L5,9 L3.8,6.2 L1,5 L3.8,3.8 Z" Fill="{DynamicResource C_65CFFF}" Stroke="{DynamicResource C_101B38}" StrokeThickness="0.9" StrokeLineJoin="Round" Canvas.Left="39" Canvas.Top="27" Opacity="0" RenderTransformOrigin="0.5,0.5">
+              <Path.RenderTransform>
+                <ScaleTransform x:Name="SuccessGlint3Scale" ScaleX="1" ScaleY="1"/>
+              </Path.RenderTransform>
+            </Path>
+          </Canvas>
+        </Grid>
+        <Grid x:Name="TransferSceneHost" Grid.Column="1" Margin="12,0,4,0" VerticalAlignment="Center"/>
+        <TextBlock x:Name="TransferPercentBig" Grid.Column="2" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="30" FontWeight="SemiBold" Foreground="{DynamicResource C_2656E8}" VerticalAlignment="Center" Margin="0,0,14,0" Visibility="Collapsed" AutomationProperties.Name="Transfer percent"/>
+        <StackPanel Grid.Column="3" Margin="10,0,0,0" VerticalAlignment="Center">
+          <TextBlock x:Name="StatusTitle" AutomationProperties.AutomationId="StatusTitle" Text="Ready" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}"/>
+          <TextBlock x:Name="StatusDetail" AutomationProperties.AutomationId="StatusDetail" FontSize="12" Foreground="{DynamicResource C_536380}" TextWrapping="Wrap" LineHeight="17" Margin="0,1,0,0" Visibility="Collapsed"/>
+          <ProgressBar x:Name="TransferProgress" Style="{StaticResource ThinProgress}" Visibility="Collapsed" Margin="0,7,0,0" Width="320" Minimum="0" Maximum="100" HorizontalAlignment="Left" AutomationProperties.Name="Transfer progress"/>
+        </StackPanel>
+      </Grid>
+      <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" x:Name="FooterActions">
+        <Button x:Name="CancelButton" AutomationProperties.AutomationId="CancelButton" Content="Cancel" Style="{StaticResource DangerOutlineButton}" Visibility="Collapsed" Margin="0,0,10,0" IsDefault="False"/>
+        <Button x:Name="PrimaryButton" AutomationProperties.AutomationId="PrimaryButton" Content="Review send" Style="{StaticResource PrimaryButton}" IsDefault="False"/>
+      </StackPanel>
+    </Grid>
+  </Border>
+
+  <!-- Wi-Fi band detail popup: small, anchored within the window under the header readout -->
+  <Grid x:Name="WiFiInfoLayer" Grid.RowSpan="3" Visibility="Collapsed" Panel.ZIndex="108">
+    <Grid x:Name="WiFiInfoDismissLayer" Background="Transparent"/>
+    <Border x:Name="WiFiInfoPopup" HorizontalAlignment="Left" VerticalAlignment="Top" Width="340" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" CornerRadius="16" Padding="14,12" AutomationProperties.AutomationId="WiFiInfoPopup">
+      <Border.RenderTransform>
+        <TranslateTransform x:Name="WiFiInfoPopupTransform" Y="0"/>
+      </Border.RenderTransform>
+      <Border.Effect>
+        <DropShadowEffect BlurRadius="20" ShadowDepth="4" Direction="270" Opacity="0.16" Color="#101B38"/>
+      </Border.Effect>
+      <StackPanel>
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <TextBlock Grid.Column="0" Text="Wi-Fi adapter" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" VerticalAlignment="Center"/>
+          <Button Grid.Column="1" x:Name="WiFiInfoCloseButton" AutomationProperties.AutomationId="WiFiInfoCloseButton" Content="Close" Style="{StaticResource InlineActionButton}" MinHeight="28" Padding="8,4" IsDefault="False" AutomationProperties.Name="Close Wi-Fi details"/>
+        </Grid>
+        <TextBlock Text="Card model" Style="{StaticResource FieldLabel}" Margin="0,10,0,2"/>
+        <TextBlock x:Name="WiFiInfoModelText" AutomationProperties.AutomationId="WiFiInfoModelText" FontSize="13" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap" Text="Unknown"/>
+        <TextBlock Text="Active band" Style="{StaticResource FieldLabel}" Margin="0,8,0,2"/>
+        <TextBlock x:Name="WiFiInfoActiveBandText" AutomationProperties.AutomationId="WiFiInfoActiveBandText" FontSize="13" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap" Text="Unknown"/>
+        <TextBlock Text="Driver supported bands" Style="{StaticResource FieldLabel}" Margin="0,8,0,2"/>
+        <TextBlock x:Name="WiFiInfoSupportedBandsText" AutomationProperties.AutomationId="WiFiInfoSupportedBandsText" FontSize="13" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap" Text="Unknown"/>
+        <TextBlock Text="Wi-Fi Direct GO" Style="{StaticResource FieldLabel}" Margin="0,8,0,2"/>
+        <TextBlock x:Name="WiFiInfoP2pGoText" AutomationProperties.AutomationId="WiFiInfoP2pGoText" FontSize="13" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap" Text="Unknown"/>
+        <TextBlock Style="{StaticResource HintText}" Margin="0,3,0,0" FontSize="11.5" Text="5/6 GHz GO support is relevant when using Wi-Fi together with a phone hotspot."/>
+      </StackPanel>
+    </Border>
+  </Grid>
+
+  <!-- Color-blind mode popup: anchored below the header contrast button, always inside the window -->
+  <Grid x:Name="AppearanceLayer" Grid.RowSpan="3" Visibility="Collapsed" Panel.ZIndex="110">
+    <Grid x:Name="AppearanceDismissLayer" Background="Transparent"/>
+    <Border x:Name="AppearancePopup" KeyboardNavigation.TabNavigation="Cycle" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,58,24,0" Width="312" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" CornerRadius="16" Padding="8" RenderTransformOrigin="0.85,0">
+      <Border.RenderTransform>
+        <TranslateTransform x:Name="AppearancePopupTransform" Y="0"/>
+      </Border.RenderTransform>
+      <Border.Effect>
+        <DropShadowEffect BlurRadius="20" ShadowDepth="4" Direction="270" Opacity="0.16" Color="#101B38"/>
+      </Border.Effect>
+      <StackPanel>
+        <TextBlock Text="Color-blind mode" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" Margin="10,8,10,2"/>
+        <TextBlock Style="{StaticResource HintText}" Text="Choose a palette. Applies right away and is saved only on this PC." Foreground="{DynamicResource C_536380}" FontSize="12" Margin="10,0,10,8"/>
+        <RadioButton x:Name="AppearanceDefaultOption" AutomationProperties.AutomationId="AppearanceDefaultOption" GroupName="AppearancePalette" Style="{StaticResource AppearanceOption}" AutomationProperties.Name="Default" AutomationProperties.HelpText="Default porcelain and cobalt colors.">
+          <StackPanel>
+            <TextBlock Text="Default" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}"/>
+            <TextBlock Text="Porcelain and cobalt" FontSize="11.5" Foreground="{DynamicResource C_536380}"/>
+          </StackPanel>
+        </RadioButton>
+        <RadioButton x:Name="AppearanceRedGreenOption" AutomationProperties.AutomationId="AppearanceRedGreenOption" GroupName="AppearancePalette" Style="{StaticResource AppearanceOption}" AutomationProperties.Name="Red–green" AutomationProperties.HelpText="Blue and amber scheme: high-contrast blue and deep amber on cream.">
+          <StackPanel>
+            <TextBlock Text="Red–green" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}"/>
+            <TextBlock Text="Blue and amber scheme on cream" FontSize="11.5" Foreground="{DynamicResource C_536380}"/>
+          </StackPanel>
+        </RadioButton>
+        <RadioButton x:Name="AppearanceBlueYellowOption" AutomationProperties.AutomationId="AppearanceBlueYellowOption" GroupName="AppearancePalette" Style="{StaticResource AppearanceOption}" AutomationProperties.Name="Blue–yellow" AutomationProperties.HelpText="Dark teal and raspberry scheme with clear light and dark contrast.">
+          <StackPanel>
+            <TextBlock Text="Blue–yellow" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}"/>
+            <TextBlock Text="Dark teal and raspberry" FontSize="11.5" Foreground="{DynamicResource C_536380}"/>
+          </StackPanel>
+        </RadioButton>
+        <RadioButton x:Name="AppearanceHighContrastOption" AutomationProperties.AutomationId="AppearanceHighContrastOption" GroupName="AppearancePalette" Style="{StaticResource AppearanceOption}" AutomationProperties.Name="High contrast" AutomationProperties.HelpText="Monochrome with strong borders and symbols.">
+          <StackPanel>
+            <TextBlock Text="High contrast" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}"/>
+            <TextBlock Text="Monochrome with strong borders and symbols" FontSize="11.5" Foreground="{DynamicResource C_536380}"/>
+          </StackPanel>
+        </RadioButton>
+      </StackPanel>
+    </Border>
+  </Grid>
+
+  <!-- My key overlay: explicit Show/Copy actions only -->
+  <Grid x:Name="KeyOverlay" Grid.RowSpan="3" Background="{DynamicResource C_99101B38}" Visibility="Collapsed" Panel.ZIndex="100">
+    <ScrollViewer x:Name="KeyScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" VerticalAlignment="Center" HorizontalAlignment="Stretch" MaxHeight="{Binding ActualHeight, ElementName=KeyOverlay}" Focusable="False">
+      <Border x:Name="KeyCard" Background="{DynamicResource C_FFFFFF}" CornerRadius="16" MaxWidth="540" Margin="24" Padding="26,22,26,22" HorizontalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+        <Border.RenderTransform>
+          <ScaleTransform x:Name="KeyCardScale" ScaleX="1" ScaleY="1"/>
+        </Border.RenderTransform>
+        <StackPanel>
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Border Width="36" Height="36" CornerRadius="12" Background="{DynamicResource C_EAF0FF}">
+                <Canvas Width="20" Height="20" HorizontalAlignment="Center" VerticalAlignment="Center">
+                  <Ellipse Canvas.Left="1.5" Canvas.Top="6" Width="8" Height="8" Stroke="{DynamicResource C_101B38}" StrokeThickness="1.8"/>
+                  <Path Data="M9.5,10 L18.5,10 M15,10 L15,13.2 M18.5,10 L18.5,12.6" Stroke="{DynamicResource C_101B38}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                </Canvas>
+              </Border>
+              <TextBlock Text="My key" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" Margin="11,0,0,0" VerticalAlignment="Center"/>
+            </StackPanel>
+            <Button Grid.Column="1" x:Name="KeyCloseButton" Content="Close" Style="{StaticResource SecondaryButton}" MinWidth="76" IsDefault="False"/>
+          </Grid>
+          <TextBlock x:Name="KeyExplanation" Text="Give this fingerprint to the other device." FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" Margin="0,16,0,0" TextWrapping="Wrap"/>
+          <TextBlock Style="{StaticResource HintText}" Margin="0,5,0,0" Text="It identifies this PC's TLS key. FastShare runs ftx.exe identity only when you ask, and it never saves or shares the key automatically."/>
+
+          <Border x:Name="KeyEmptyPanel" Background="{DynamicResource C_F5F7FC}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" CornerRadius="12" Padding="16,14" Margin="0,14,0,0">
+            <StackPanel>
+              <TextBlock Text="Not loaded yet" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}"/>
+              <TextBlock Style="{StaticResource HintText}" Margin="0,4,0,0" Text="Your fingerprint is stored for this Windows user in LocalAppData. Nothing has run yet."/>
+              <TextBlock x:Name="KeyErrorText" Visibility="Collapsed" FontSize="12.5" Foreground="{DynamicResource C_C9353B}" TextWrapping="Wrap" LineHeight="18" Margin="0,8,0,0"/>
+              <Button x:Name="KeyLoadButton" Content="Show my fingerprint" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Margin="0,12,0,0" IsDefault="False"/>
+            </StackPanel>
+          </Border>
+
+          <Border x:Name="KeyLoadedPanel" Visibility="Collapsed" Background="{DynamicResource C_F5F7FC}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" CornerRadius="12" Padding="16,14" Margin="0,14,0,0">
+            <StackPanel>
+              <TextBlock Text="Your fingerprint (64 hex characters)" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource C_536380}"/>
+              <TextBox x:Name="KeyValueBox" Style="{StaticResource KeyRevealBox}" IsReadOnly="True" IsReadOnlyCaretVisible="True" AutomationProperties.Name="Local SPKI SHA-256 fingerprint" Margin="0,5,0,0"/>
+              <Button x:Name="KeyCopyButton" Content="Copy fingerprint" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Margin="0,12,0,0" MinWidth="158" IsDefault="False"/>
+              <TextBlock x:Name="KeyCopyNote" Style="{StaticResource HintText}" Margin="0,9,0,0" Text="Copy places all 64 characters on the clipboard without spaces or line breaks."/>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </Border>
+    </ScrollViewer>
+  </Grid>
+
+  <!-- Final confirmation overlay -->
+  <Grid x:Name="ConfirmOverlay" Grid.RowSpan="3" Background="{DynamicResource C_99101B38}" Visibility="Collapsed" Panel.ZIndex="101">
+    <ScrollViewer x:Name="ConfirmScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" VerticalAlignment="Center" HorizontalAlignment="Stretch" MaxHeight="{Binding ActualHeight, ElementName=ConfirmOverlay}" Focusable="False">
+      <Border x:Name="ConfirmCard" Background="{DynamicResource C_FFFFFF}" CornerRadius="16" MaxWidth="600" Margin="24" Padding="26,22,26,20" HorizontalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+        <Border.RenderTransform>
+          <ScaleTransform x:Name="ConfirmCardScale" ScaleX="1" ScaleY="1"/>
+        </Border.RenderTransform>
+        <StackPanel>
+          <TextBlock x:Name="ConfirmHeadline" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="24" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}"/>
+          <TextBlock x:Name="ConfirmIntro" FontSize="12.5" Foreground="{DynamicResource C_536380}" TextWrapping="Wrap" LineHeight="18" Margin="0,6,0,0"/>
+          <!-- Friendly review for a selected saved phone: name is the headline; connection details stay collapsed below. -->
+          <Border x:Name="ConfirmFriendlyPanel" Visibility="Collapsed" Background="{DynamicResource C_EAF0FF}" CornerRadius="14" Padding="16,14" Margin="0,12,0,0">
+            <StackPanel>
+              <TextBlock x:Name="ConfirmFriendlyKindText" Text="FILE TO SEND" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource C_536380}"/>
+              <TextBlock x:Name="ConfirmFriendlyPrimaryText" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+              <TextBlock x:Name="ConfirmFriendlyPathText" FontSize="12.5" Foreground="{DynamicResource C_24365C}" TextWrapping="Wrap" LineHeight="18" Margin="0,3,0,0"/>
+              <Border Height="1" Background="{DynamicResource C_CAD8FA}" Margin="0,10,0,10"/>
+              <TextBlock x:Name="ConfirmFriendlyTransportText" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_1943CC}" TextWrapping="Wrap"/>
+              <TextBlock x:Name="ConfirmConsentText" FontSize="12.5" Foreground="{DynamicResource C_24365C}" TextWrapping="Wrap" LineHeight="18" Margin="0,6,0,0"/>
+            </StackPanel>
+          </Border>
+          <ToggleButton x:Name="ConfirmDetailsToggle" Visibility="Collapsed" Style="{StaticResource DetailsToggle}" Content="Connection details" Margin="0,12,0,0" HorizontalAlignment="Left" IsChecked="False" AutomationProperties.Name="Connection details" AutomationProperties.HelpText="Show or hide the addresses and the full fingerprint for this saved phone."/>
+          <StackPanel x:Name="ConfirmDetailsPanel">
+          <Border Background="{DynamicResource C_F5F7FC}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" CornerRadius="12" Padding="16,4,16,4" Margin="0,12,0,0">
+            <StackPanel>
+              <Grid Margin="0,7,0,7">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="112"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="ACTION" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource C_536380}" Margin="0,2,0,0"/>
+                <TextBlock Grid.Column="1" x:Name="ConfirmModeValue" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap"/>
+              </Grid>
+              <Border Height="1" Background="{DynamicResource C_E6ECF5}"/>
+              <Grid Margin="0,7,0,7">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="112"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="ADDRESS" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource C_536380}" Margin="0,2,0,0"/>
+                <TextBlock Grid.Column="1" x:Name="ConfirmAddressValue" FontSize="13" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap"/>
+              </Grid>
+              <Border Height="1" Background="{DynamicResource C_E6ECF5}"/>
+              <Grid Margin="0,7,0,7">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="112"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="BEHAVIOR" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource C_536380}" Margin="0,2,0,0"/>
+                <TextBlock Grid.Column="1" x:Name="ConfirmBehaviorValue" FontSize="13" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap"/>
+              </Grid>
+              <Border Height="1" Background="{DynamicResource C_E6ECF5}"/>
+              <Grid Margin="0,7,0,7">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="112"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="PEER PIN" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource C_536380}" Margin="0,2,0,0"/>
+                <TextBlock Grid.Column="1" x:Name="ConfirmPinValue" FontFamily="Consolas" FontSize="13" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap" LineHeight="19"/>
+              </Grid>
+              <Border Height="1" Background="{DynamicResource C_E6ECF5}"/>
+              <Grid Margin="0,7,0,7">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="112"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="ConfirmPathLabel" Text="FILE TO SEND" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource C_536380}" Margin="0,2,0,0"/>
+                <TextBlock Grid.Column="1" x:Name="ConfirmPathValue" FontSize="13" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap"/>
+              </Grid>
+            </StackPanel>
+          </Border>
+          </StackPanel>
+          <Border Background="{DynamicResource C_F5F7FC}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" CornerRadius="12" Padding="12,9" Margin="0,12,0,0">
+            <TextBlock x:Name="ConfirmNotice" FontSize="12" Foreground="{DynamicResource C_24365C}" TextWrapping="Wrap" LineHeight="17"/>
+          </Border>
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+            <Button x:Name="ConfirmCancelButton" AutomationProperties.AutomationId="ConfirmCancelButton" Content="Cancel" Style="{StaticResource SecondaryButton}" MinWidth="84" IsDefault="False"/>
+            <Button x:Name="ConfirmApproveButton" AutomationProperties.AutomationId="ConfirmApproveButton" Content="Send file" Style="{StaticResource PrimaryButton}" Margin="10,0,0,0" IsDefault="False"/>
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </ScrollViewer>
+  </Grid>
+
+  <!-- Pair phone overlay: explicit pair invite, CLI QR, and interactive SAS confirmation (never auto-confirmed) -->
+  <Grid x:Name="PairOverlay" Grid.RowSpan="3" Background="{DynamicResource C_99101B38}" Visibility="Collapsed" Panel.ZIndex="102">
+    <ScrollViewer x:Name="PairScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" VerticalAlignment="Center" HorizontalAlignment="Stretch" MaxHeight="{Binding ActualHeight, ElementName=PairOverlay}" Focusable="False">
+      <Border x:Name="PairCard" Background="{DynamicResource C_FFFFFF}" CornerRadius="16" MaxWidth="540" Margin="24" Padding="26,22,26,22" HorizontalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+        <Border.RenderTransform>
+          <ScaleTransform x:Name="PairCardScale" ScaleX="1" ScaleY="1"/>
+        </Border.RenderTransform>
+        <StackPanel>
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Border Width="36" Height="36" CornerRadius="12" Background="{DynamicResource C_EAF0FF}">
+                <Canvas Width="20" Height="20" HorizontalAlignment="Center" VerticalAlignment="Center">
+                  <Path Data="M2,2 L8,2 L8,8 L2,8 Z M12,2 L18,2 L18,8 L12,8 Z M2,12 L8,12 L8,18 L2,18 Z M12,12 L13,12 L13,13 L12,13 Z M17,12 L18,12 L18,13 L17,13 Z M12,17 L13,17 L13,18 L12,18 Z M15,15 L18,15 L18,18 L15,18 Z" Stroke="{DynamicResource C_101B38}" StrokeThickness="1.5" StrokeLineJoin="Round"/>
+                </Canvas>
+              </Border>
+              <TextBlock Text="Pair phone" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" Margin="11,0,0,0" VerticalAlignment="Center"/>
+            </StackPanel>
+            <Button Grid.Column="1" x:Name="PairCloseButton" Content="Close" Style="{StaticResource SecondaryButton}" MinWidth="76" IsDefault="False"/>
+          </Grid>
+          <TextBlock Style="{StaticResource HintText}" Margin="0,12,0,0" Text="Scan this code with FastShare on your phone, then confirm that both screens show the same code. The code is short-lived and can be used once."/>
+
+          <StackPanel x:Name="PairLocalPanel" Margin="0,14,0,0">
+            <TextBlock Text="This PC&#x2019;s Wi-Fi IPv4 address" Style="{StaticResource FieldLabel}"/>
+            <TextBox x:Name="PairLocalIpBox" Style="{StaticResource InputBox}" MaxLength="15" AutomationProperties.Name="Pairing local IPv4 address" ToolTip="This PC's concrete Wi-Fi IPv4 address used for the pairing listener and QR code."/>
+            <Button x:Name="PairStartButton" Content="Show pairing code" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Margin="0,10,0,0" IsDefault="False"/>
+          </StackPanel>
+
+          <TextBlock x:Name="PairStatusText" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap" LineHeight="18" Margin="0,14,0,0" Visibility="Collapsed"/>
+
+          <Border x:Name="PairQrHost" Visibility="Collapsed" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" CornerRadius="14" Padding="10" HorizontalAlignment="Center" Margin="0,12,0,0">
+            <Grid>
+              <Image x:Name="PairQrImage" Stretch="None" SnapsToDevicePixels="True" RenderOptions.BitmapScalingMode="NearestNeighbor" RenderOptions.EdgeMode="Aliased" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="Pairing QR code"/>
+              <TextBlock x:Name="PairQrText" Visibility="Collapsed" FontFamily="Consolas" FontSize="8.5" LineHeight="8.5" LineStackingStrategy="BlockLineHeight" Foreground="{DynamicResource C_101B38}" TextWrapping="NoWrap"/>
+            </Grid>
+          </Border>
+
+          <Border x:Name="PairSasPanel" Visibility="Collapsed" Background="{DynamicResource C_EAF0FF}" CornerRadius="14" Padding="16,14" Margin="0,12,0,0">
+            <StackPanel>
+              <TextBlock Text="Check both screens" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}"/>
+              <TextBlock x:Name="PairSasText" AutomationProperties.AutomationId="PairSasText" FontFamily="Consolas" FontSize="30" FontWeight="Bold" Foreground="{DynamicResource C_101B38}" HorizontalAlignment="Center" Margin="0,8,0,4" AutomationProperties.HelpText="Pairing confirmation code"/>
+              <TextBlock x:Name="PairSasHint" Style="{StaticResource HintText}" Text="Confirm only if your phone shows exactly the same code. Nothing is trusted until you confirm."/>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+                <Button x:Name="PairDeclineButton" AutomationProperties.AutomationId="PairDeclineButton" Content="Decline" Style="{StaticResource DangerOutlineButton}" MinWidth="88" IsDefault="False"/>
+                <Button x:Name="PairConfirmButton" AutomationProperties.AutomationId="PairConfirmButton" Content="Codes match &#x2014; confirm" Style="{StaticResource PrimaryButton}" Margin="10,0,0,0" IsDefault="False"/>
+              </StackPanel>
+            </StackPanel>
+          </Border>
+
+          <TextBlock x:Name="PairErrorText" Visibility="Collapsed" FontSize="12.5" Foreground="{DynamicResource C_C9353B}" TextWrapping="Wrap" LineHeight="18" Margin="0,10,0,0"/>
+        </StackPanel>
+      </Border>
+    </ScrollViewer>
+
+  <!-- Incoming file offer: explicit Accept writes accept on the receive child stdin; Decline, timeout, close or error fail closed -->
+  <Grid x:Name="OfferOverlay" Grid.RowSpan="3" Background="{DynamicResource C_99101B38}" Visibility="Collapsed" Panel.ZIndex="103">
+    <ScrollViewer x:Name="OfferScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" VerticalAlignment="Center" HorizontalAlignment="Stretch" MaxHeight="{Binding ActualHeight, ElementName=OfferOverlay}" Focusable="False">
+      <Border x:Name="OfferCard" Background="{DynamicResource C_FFFFFF}" CornerRadius="16" MaxWidth="520" Margin="24" Padding="26,22,26,20" HorizontalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+        <Border.RenderTransform>
+          <ScaleTransform x:Name="OfferCardScale" ScaleX="1" ScaleY="1"/>
+        </Border.RenderTransform>
+        <StackPanel>
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <Border Width="36" Height="36" CornerRadius="12" Background="{DynamicResource C_EAF0FF}">
+              <Canvas Width="20" Height="20" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Path Data="M4,2 L14,2 L18,6 L18,18 L4,18 Z M14,2 L14,6 L18,6 M7,10 L15,10 M7,13.5 L13,13.5" Stroke="{DynamicResource C_101B38}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+              </Canvas>
+            </Border>
+            <TextBlock x:Name="OfferTitleText" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" Margin="11,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap"/>
+          </StackPanel>
+          <TextBlock x:Name="OfferIntroText" Style="{StaticResource HintText}" Margin="0,10,0,0" Text="A phone offered you a file. Nothing is saved unless you accept, and only a verified transfer counts as complete."/>
+          <Border Background="{DynamicResource C_F5F7FC}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" CornerRadius="12" Padding="16,4,16,4" Margin="0,12,0,0">
+            <StackPanel>
+              <Grid Margin="0,7,0,7">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="92"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="FROM" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource C_536380}" Margin="0,2,0,0"/>
+                <TextBlock Grid.Column="1" x:Name="OfferFromValue" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap"/>
+              </Grid>
+              <Border Height="1" Background="{DynamicResource C_E6ECF5}"/>
+              <Grid Margin="0,7,0,7">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="92"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="FILE" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource C_536380}" Margin="0,2,0,0"/>
+                <TextBlock Grid.Column="1" x:Name="OfferFileValue" FontSize="13" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap"/>
+              </Grid>
+              <Border Height="1" Background="{DynamicResource C_E6ECF5}"/>
+              <Grid Margin="0,7,0,7">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="92"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="SIZE" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource C_536380}" Margin="0,2,0,0"/>
+                <TextBlock Grid.Column="1" x:Name="OfferSizeValue" FontSize="13" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap"/>
+              </Grid>
+            </StackPanel>
+          </Border>
+          <Border Background="{DynamicResource C_F5F7FC}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" CornerRadius="12" Padding="12,9" Margin="0,12,0,0">
+            <TextBlock x:Name="OfferTimeoutText" FontSize="12" Foreground="{DynamicResource C_24365C}" TextWrapping="Wrap" LineHeight="17"/>
+          </Border>
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+            <Button x:Name="OfferDeclineButton" AutomationProperties.AutomationId="OfferDeclineButton" Content="Decline" Style="{StaticResource DangerOutlineButton}" MinWidth="92" IsDefault="False"/>
+            <Button x:Name="OfferAcceptButton" AutomationProperties.AutomationId="OfferAcceptButton" Content="Accept file" Style="{StaticResource PrimaryButton}" Margin="10,0,0,0" MinWidth="132" IsDefault="False"/>
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </ScrollViewer>
+  </Grid>
+
+  <!-- Guided Offline Wi-Fi dialog: user manually joins the phone network; FastShare only reads .NET NIC metadata -->
+  <Grid x:Name="OfflineOverlay" Grid.RowSpan="3" Background="{DynamicResource C_99101B38}" Visibility="Collapsed" Panel.ZIndex="104">
+    <ScrollViewer x:Name="OfflineScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" VerticalAlignment="Center" HorizontalAlignment="Stretch" MaxHeight="{Binding ActualHeight, ElementName=OfflineOverlay}" Focusable="False">
+      <Border x:Name="OfflineCard" Background="{DynamicResource C_FFFFFF}" CornerRadius="16" MaxWidth="560" Margin="24" Padding="26,22,26,20" HorizontalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+        <Border.RenderTransform>
+          <ScaleTransform x:Name="OfflineCardScale" ScaleX="1" ScaleY="1"/>
+        </Border.RenderTransform>
+        <StackPanel>
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Border Width="36" Height="36" CornerRadius="12" Background="{DynamicResource C_EAF0FF}">
+                <Canvas Width="20" Height="20" HorizontalAlignment="Center" VerticalAlignment="Center">
+                  <Path Data="M1.5,6 C5,2.8 10,2.8 13.5,6 M4,9 C6.2,7.1 8.8,7.1 11,9 M6.5,12 C7.1,11.4 7.9,11.4 8.5,12 M10,10 L18,10 M15,10 L15,13.2 M18,10 L18,12.6" Stroke="{DynamicResource C_101B38}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                </Canvas>
+              </Border>
+              <TextBlock Text="Offline Wi-Fi" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" Margin="11,0,0,0" VerticalAlignment="Center"/>
+            </StackPanel>
+            <Button Grid.Column="1" x:Name="OfflineCloseButton" Content="Close" Style="{StaticResource SecondaryButton}" MinWidth="76" IsDefault="False"/>
+          </Grid>
+          <TextBlock Style="{StaticResource HintText}" Margin="0,12,0,0" Text="No router? Let your phone share its own Wi-Fi network with this PC. FastShare guides you, then checks this PC&#x2019;s network details only. It never joins, switches, or enables Wi-Fi, and never changes profiles, VPN, firewall, or routes."/>
+
+          <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+            <Border Width="24" Height="24" CornerRadius="12" Background="{DynamicResource C_EAF0FF}" VerticalAlignment="Top"><TextBlock Text="1" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource C_1943CC}" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+            <TextBlock Style="{StaticResource HintText}" Margin="10,2,0,0" Width="430" Text="On your phone: keep Wi-Fi on, disconnect it from your router, open FastShare, choose No router?, then tap Start. The phone shows the network to join."/>
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+            <Border Width="24" Height="24" CornerRadius="12" Background="{DynamicResource C_EAF0FF}" VerticalAlignment="Top"><TextBlock Text="2" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource C_1943CC}" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+            <TextBlock Style="{StaticResource HintText}" Margin="10,2,0,0" Width="430" Text="On this PC: open the Windows Wi-Fi flyout and manually join that network. FastShare does not read the SSID or location and does not touch any Wi-Fi setting."/>
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+            <Border Width="24" Height="24" CornerRadius="12" Background="{DynamicResource C_EAF0FF}" VerticalAlignment="Top"><TextBlock Text="3" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource C_1943CC}" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+            <TextBlock Style="{StaticResource HintText}" Margin="10,2,0,0" Width="430" Text="Back here: choose Use this connection. FastShare checks for exactly one active private Wi-Fi IPv4 address with a valid subnet (/8 to /30). A single unambiguous on-link gateway is used only as a phone address hint for a pinned send, never trusted for security. Offline Wi-Fi never advertises or scans; if there is no gateway or the phone&#x2019;s address changed, choose Pair phone to scan a fresh QR code on this network."/>
+          </StackPanel>
+
+          <TextBlock x:Name="OfflineStatusText" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap" LineHeight="18" Margin="0,14,0,0" Visibility="Collapsed"/>
+          <Border x:Name="OfflineReadyPanel" Visibility="Collapsed" Background="{DynamicResource C_EAF0FF}" CornerRadius="12" Padding="14,12" Margin="0,12,0,0">
+            <TextBlock x:Name="OfflineReadyText" FontSize="13" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap" LineHeight="19"/>
+          </Border>
+
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+            <Button x:Name="OfflineUseButton" Content="Use this connection" Style="{StaticResource PrimaryButton}" MinWidth="176" IsDefault="False" AutomationProperties.Name="Use this connection"/>
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </ScrollViewer>
+  </Grid>
+  </Grid>
+</Grid>

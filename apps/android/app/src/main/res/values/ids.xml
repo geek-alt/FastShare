@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="tag_theme_text" type="id" />
+    <item name="tag_theme_button" type="id" />
+    <item name="tag_theme_bg" type="id" />
+    <item name="tag_theme_solid" type="id" />
+</resources>

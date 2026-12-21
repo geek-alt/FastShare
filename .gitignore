@@ -1,0 +1,36 @@
+# Build output
+/target/
+apps/windows/bin*/
+apps/windows/ready/
+apps/android/.gradle/
+apps/android/build/
+apps/android/app/build/
+apps/android/local.properties
+apps/android/app/src/main/jniLibs/
+apps/android/app/src/debug/jniLibs/
+apps/android/*.iml
+
+# Local identities, trust stores and journals
+.ftx-identity/
+.ftx-trust.sqlite*
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+
+# Android signing and local tooling
+*.jks
+*.keystore
+apps/android/.idea/
+*.apk
+*.aab
+*.idsig
+
+# Python / OS / editors
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

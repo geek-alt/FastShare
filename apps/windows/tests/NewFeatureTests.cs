@@ -1,0 +1,1527 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace FastShare.Windows.Tests
+{
+    internal static class FeatureTests
+    {
+        private const string Pin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        private const string Pin2 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        private const string Mb = "1048576";
+
+        public static void Register(TestSuite suite)
+        {
+            RegisterProgress(suite);
+            RegisterPairing(suite);
+            RegisterDevices(suite);
+            RegisterWifi(suite);
+            RegisterUsb(suite);
+            RegisterNearbyAndOffer(suite);
+            RegisterDropFiles(suite);
+            RegisterQrBitmap(suite);
+            RegisterOfflineWifi(suite);
+        }
+
+        private static string SelfExe()
+        {
+            return Process.GetCurrentProcess().MainModule.FileName;
+        }
+
+        private static FtxCommand FakeCommand(string scenario, bool requestProgress)
+        {
+            return new FtxCommand(SelfExe(), new string[] { "--fake-ftx", scenario }, requestProgress);
+        }
+
+        // ---- Progress parser and environment -------------------------------------------
+
+        private static void RegisterProgress(TestSuite suite)
+        {
+            suite.Add("progress parser: FTX_AUTHENTICATED, FTX_PREPARING and FTX_PROGRESS follow the CLI contract", delegate
+            {
+                EngineOutputParser parser = new EngineOutputParser();
+                Check.True(parser.ParseLine("FTX_AUTHENTICATED") is EngineEvent && parser.ParseLine("FTX_AUTHENTICATED").Kind == EngineEventKind.Authenticated, "authenticated marker");
+                Check.True(parser.AuthenticatedSeen, "authenticated recorded");
+                Check.False(parser.ParseLine("FTX_AUTHENTICATED extra") != null, "marker must occupy the whole line");
+                Check.False(parser.ParseLine("ftx_authenticated") != null, "marker is case-sensitive");
+
+                EngineEvent prep = parser.ParseLine("FTX_PREPARING 5242880 10485760");
+                Check.True(prep != null && prep.Kind == EngineEventKind.Preparing && prep.Bytes == 5242880 && prep.TotalBytes == 10485760, "preparing counters");
+                Check.Equal(5242880L, parser.LastPreparingDone, "last preparing done");
+                Check.Equal(10485760L, parser.LastPreparingTotal, "last preparing total");
+
+                EngineEvent progress = parser.ParseLine("FTX_PROGRESS 1048576 4194304");
+                Check.True(progress != null && progress.Kind == EngineEventKind.Progress && progress.Bytes == 1048576 && progress.TotalBytes == 4194304, "progress counters");
+                Check.Equal(1048576L, parser.LastProgressDone, "last progress done");
+                Check.Equal(4194304L, parser.LastProgressTotal, "last progress total");
+                EngineEvent zero = parser.ParseLine("FTX_PROGRESS 0 0");
+                Check.True(zero != null && zero.Kind == EngineEventKind.Progress && zero.Bytes == 0 && zero.TotalBytes == 0, "zero-byte file counters accepted");
+
+                Check.True(parser.ParseLine("FTX_WAITING") is EngineEvent && parser.ParseLine("FTX_WAITING").Kind == EngineEventKind.WaitingForReceiver, "FTX_WAITING marker");
+                Check.True(parser.WaitingForReceiverSeen, "waiting marker recorded");
+                Check.False(parser.ParseLine("FTX_WAITING now") != null, "waiting marker must occupy the whole line");
+                string offerHex = BitConverter.ToString(System.Text.Encoding.UTF8.GetBytes("folder/Report 2026.pdf")).Replace("-", string.Empty).ToLowerInvariant();
+                EngineEvent offer = parser.ParseLine("FTX_OFFER 2 5368709120 " + offerHex);
+                Check.True(offer != null && offer.Kind == EngineEventKind.Offer && offer.OfferCount == 2 && offer.OfferTotalBytes == 5368709120L && offer.OfferPath == "folder/Report 2026.pdf", "FTX_OFFER parsed with count, total, and decoded first relative path");
+                Check.True(parser.OfferSeen, "offer recorded");
+                string[] badOffers = new string[]
+                {
+                    "FTX_OFFER 0 10 " + offerHex, "FTX_OFFER 1 -1 " + offerHex, "FTX_OFFER 1 10 zz", "FTX_OFFER 1 10 abc",
+                    "FTX_OFFER 1 10 fffe", "FTX_OFFER 1 10 ", "FTX_OFFER 1 10 " + offerHex + " extra", "FTX_OFFER 1000001 10 " + offerHex
+                };
+                foreach (string line in badOffers) Check.True(parser.ParseLine(line) == null, "malformed offer line ignored: " + line.Substring(0, Math.Min(30, line.Length)));
+
+                string[] malformed = new string[]
+                {
+                    "FTX_PROGRESS 5 3", "FTX_PROGRESS 1", "FTX_PROGRESS 1 2 3", "FTX_PROGRESS 1 2 ",
+                    "FTX_PROGRESS -1 5", "FTX_PROGRESS a b", "FTX_PROGRESS 1.0 2", "FTX_PREPARING 3 2",
+                    "FTX_PREPARING", "FTX_PROGRESS  1 2", "ftx_progress 1 2"
+                };
+                foreach (string line in malformed)
+                {
+                    Check.True(parser.ParseLine(line) == null, "malformed counter line must be ignored: " + line);
+                }
+                Check.Equal(0L, parser.LastProgressDone, "malformed lines never change the last progress");
+
+                // The parser is separate from the request builder: send/receive opt in, everything else does not.
+                using (TempDir temp = new TempDir("progress-flags"))
+                {
+                    string engine = RequireEngine();
+                    string file = Path.Combine(temp.Path, "a.bin");
+                    File.WriteAllText(file, "x");
+                    string folder = Path.Combine(temp.Path, "out");
+                    Directory.CreateDirectory(folder);
+                    EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "LocalAppData"));
+                    FtxCommand send = FtxCommandBuilder.BuildSend(new TransferRequest
+                    {
+                        Kind = OperationKind.Send, LocalIp = "192.168.1.10", PeerIp = "192.168.1.50", Port = 9440, PeerPin = Pin, FilePath = file
+                    }, paths, engine);
+                    FtxCommand receive = FtxCommandBuilder.BuildReceive(new TransferRequest
+                    {
+                        Kind = OperationKind.Receive, LocalIp = "192.168.1.10", Port = 9440, PeerPin = Pin, DestinationDirectory = folder
+                    }, paths, engine);
+                    Check.True(send.RequestProgress, "send child opts into progress");
+                    Check.True(receive.RequestProgress, "receive child opts into progress");
+                    Check.False(FtxCommandBuilder.BuildIdentity(paths, engine).RequestProgress, "identity child never opts into progress");
+                    Check.False(FtxCommandBuilder.BuildPairInvite("192.168.1.10", paths, engine).RequestProgress, "pairing child never opts into progress");
+                    Check.False(FtxCommandBuilder.BuildTrustRemove(Pin, paths, engine).RequestProgress, "trust child never opts into progress");
+                }
+            });
+
+            suite.Add("progress: transfer children opt in with FASTSHARE_PROGRESS=1 and other children never inherit it", delegate
+            {
+                using (TempDir temp = new TempDir("progress-env"))
+                {
+                    string previous = Environment.GetEnvironmentVariable("FASTSHARE_PROGRESS");
+                    try
+                    {
+                        using (FtxSession session = new FtxSession(FakeCommand("env-probe", true), temp.Path))
+                        {
+                            Check.True(session.Start(), "progress child starts");
+                            ProcessOutcome outcome = session.ReadAsync(null, null).GetAwaiter().GetResult();
+                            Check.Equal(0, outcome.ExitCode, "probe exit");
+                            Check.Contains("FASTSHARE_PROGRESS=1", outcome.StandardOutput, "transfer child receives FASTSHARE_PROGRESS=1");
+                        }
+                        // Even if the parent happens to have the variable set, non-transfer children must not inherit it.
+                        Environment.SetEnvironmentVariable("FASTSHARE_PROGRESS", "1");
+                        using (FtxSession session = new FtxSession(FakeCommand("env-probe", false), temp.Path))
+                        {
+                            Check.True(session.Start(), "non-progress child starts");
+                            ProcessOutcome outcome = session.ReadAsync(null, null).GetAwaiter().GetResult();
+                            Check.Contains("FASTSHARE_PROGRESS=<unset>", outcome.StandardOutput, "identity/pairing/trust children never receive FASTSHARE_PROGRESS");
+                        }
+                    }
+                    finally
+                    {
+                        Environment.SetEnvironmentVariable("FASTSHARE_PROGRESS", previous);
+                    }
+                }
+            });
+
+            suite.Add("progress tracker: real percent, MiB totals, decimal MB/s, ETA, stall and recovery", delegate
+            {
+                const long total = 50L * 1024 * 1024;
+                PhaseProgressTracker tracker = new PhaseProgressTracker();
+                tracker.Reset(ProgressPhase.Transfer);
+                tracker.Observe(0, total, 0.0);
+                Check.Equal(0, tracker.PercentWhole, "starts at 0%");
+                Check.False(tracker.HasMeasuredRate, "no speed before a measured interval");
+                Check.True(double.IsNaN(tracker.EtaSeconds), "no ETA before a measured speed");
+                Check.Equal("0.0 / 50.0 MiB \u00b7 \u2014 MB/s \u00b7 ETA \u2014", tracker.TransferStatsLine(0.0), "not-yet-measured stats");
+
+                tracker.Observe(20L * 1024 * 1024, total, 2.0);
+                Check.Equal(40, tracker.PercentWhole, "40% from real bytes");
+                Near(10.0 * 1024 * 1024, tracker.RateBytesPerSecond, 1.0, "measured 10 MiB/s from 20 MiB in 2 s");
+                Near(3.0, tracker.EtaSeconds, 0.01, "ETA 3 s for the remaining 30 MiB at 10 MiB/s");
+                Check.Equal("40%", tracker.PercentText, "percent text");
+                Check.Equal("20.0 / 50.0 MiB \u00b7 10.5 MB/s \u00b7 ETA 0:03", tracker.TransferStatsLine(2.0), "measured stats line");
+
+                tracker.Observe(30L * 1024 * 1024, total, 4.0);
+                Near(5.0 * 1024 * 1024, tracker.RateBytesPerSecond, 1.0, "rate reflects the latest measured window (10 MiB in 2 s)");
+                Check.Equal("ETA 0:04", tracker.EtaText, "ETA follows the measured rate");
+
+                tracker.Observe(40L * 1024 * 1024, total, 4.5);
+                Near(20.0 * 1024 * 1024, tracker.RateBytesPerSecond, 1.0, "fast window measured");
+                Check.False(tracker.IsStalled(6.9), "not stalled before the threshold");
+                Check.True(tracker.IsStalled(7.2), "stalled after 2.5 s without updates");
+                string stalled = tracker.TransferStatsLine(7.2);
+                Check.Contains("No updates for 2.7s", stalled, "stall is explicit and timed");
+                Check.Contains("last 40.0 / 50.0 MiB", stalled, "last real bytes retained");
+                Check.NotContains("MB/s", stalled, "no stale speed while stalled");
+                Check.NotContains("ETA", stalled, "no stale ETA while stalled");
+                Check.Equal(80, tracker.PercentWhole, "percentage stays at the last real byte count");
+
+                // Recovery after a long gap must not reuse the pre-stall speed window.
+                tracker.Observe(45L * 1024 * 1024, total, 8.0);
+                Check.False(tracker.IsStalled(8.0), "no longer stalled after a new sample");
+                Check.False(tracker.HasMeasuredRate, "stale rate discarded after the stall gap");
+                string resumed = tracker.TransferStatsLine(8.0);
+                Check.Contains("45.0 / 50.0 MiB", resumed, "fresh bytes shown");
+                Check.Contains("\u2014 MB/s", resumed, "speed is unmeasured until a fresh window elapses");
+                Check.Contains("ETA \u2014", resumed, "ETA is unknown until speed is measured");
+                Check.NotContains("No updates", resumed, "stall text cleared after resuming");
+                tracker.Observe(47L * 1024 * 1024, total, 8.4);
+                Near(5.0 * 1024 * 1024, tracker.RateBytesPerSecond, 1.0, "fresh post-stall rate measured from new samples");
+                Check.True(tracker.HasMeasuredRate, "rate measured again");
+                tracker.Observe(total, total, 9.0);
+                Check.True(tracker.IsBytesComplete, "bytes complete");
+                Check.Equal(100, tracker.PercentWhole, "100% only when all bytes are done");
+                Near(0.0, tracker.EtaSeconds, 0.0, "ETA zero at completion");
+                Check.False(tracker.IsStalled(100.0), "complete transfers are never stalled");
+
+                // A short interval below the minimum window does not produce a wild speed estimate.
+                PhaseProgressTracker early = new PhaseProgressTracker();
+                early.Reset(ProgressPhase.Transfer);
+                early.Observe(0, total, 0.0);
+                early.Observe(1024, total, 0.05);
+                Check.False(early.HasMeasuredRate, "no speed from a 50 ms sample");
+                Check.Equal(0, early.PercentWhole, "floor keeps 0% until a whole percent is real");
+                Check.Equal("100%", new PhaseProgressTrackerProbe().CompleteText(total), "synthetic complete text sanity");
+            });
+
+            suite.Add("progress tracker: checking phase is separate, resets on sending, and handles zero-byte and tiny files", delegate
+            {
+                PhaseProgressTracker tracker = new PhaseProgressTracker();
+                tracker.Reset(ProgressPhase.Checking);
+                tracker.Observe(1024L * 1024 * 1024, 4L * 1024 * 1024 * 1024, 0.5);
+                Check.Equal(25, tracker.PercentWhole, "checking percent");
+                Check.Equal("Checked 1.0 GiB / 4.0 GiB", tracker.CheckingStatsLine(0.5), "checking shows real bytes only");
+                Check.NotContains("MB/s", tracker.CheckingStatsLine(0.5), "checking has no transfer speed");
+                Check.NotContains("ETA", tracker.CheckingStatsLine(0.5), "checking has no transfer ETA");
+                Check.False(tracker.IsStalled(2.0), "checking not stalled yet");
+                Check.True(tracker.IsStalled(3.5), "checking stall detected");
+                string stalledCheck = tracker.CheckingStatsLine(3.5);
+                Check.Contains("No updates for 3.0s", stalledCheck, "checking stall is explicit");
+                Check.Contains("last checked 1.0 GiB / 4.0 GiB", stalledCheck, "checking stall keeps last real bytes");
+                tracker.Observe(4L * 1024 * 1024 * 1024, 4L * 1024 * 1024 * 1024, 4.0);
+                Check.Equal(100, tracker.PercentWhole, "checking complete");
+
+                // Sending starts: Reset discards all checking numbers.
+                tracker.Reset(ProgressPhase.Transfer);
+                Check.Equal(0, tracker.PercentWhole, "percent reset");
+                Check.Equal(0L, tracker.DoneBytes, "done reset");
+                Check.Equal(0L, tracker.TotalBytes, "total reset");
+                Check.False(tracker.HasSample, "no stale sample");
+                tracker.Observe(1024 * 1024, 4 * 1024 * 1024, 5.0);
+                Check.Equal(25, tracker.PercentWhole, "new transfer percent after reset");
+                Check.Equal("1.0 / 4.0 MiB \u00b7 \u2014 MB/s \u00b7 ETA \u2014", tracker.TransferStatsLine(5.0), "sending numbers are independent from checking");
+
+                // Zero-byte file: FTX_PROGRESS 0 0 is complete without dividing by zero.
+                PhaseProgressTracker empty = new PhaseProgressTracker();
+                empty.Reset(ProgressPhase.Transfer);
+                empty.Observe(0, 0, 1.0);
+                Check.Equal(100, empty.PercentWhole, "zero-byte file is 100%");
+                Check.True(empty.IsBytesComplete, "zero-byte file complete");
+                Check.Equal("0 / 0 B", empty.BytesText, "zero-byte display");
+
+                // Formatting helpers stay stable for large values.
+                Check.Equal("100", PhaseProgressTracker.FormatMegabytes(100L * 1024 * 1024), ">=100 MiB shown whole");
+                Check.Equal("1.5", PhaseProgressTracker.FormatMegabytes(1536L * 1024), "fractional MiB");
+                Check.Equal("ETA 1:01:01", PhaseProgressTracker.FormatEta(3661.0), "hour ETA format");
+                Check.Equal("12.6 MB/s", PhaseProgressTracker.FormatRate(12.0 * 1024 * 1024), "decimal MB/s rate format");
+            });
+
+            suite.Add("progress format: decimal MB/s and binary MiB/GiB labels", delegate
+            {
+                Check.Equal("67.1 MB/s", PhaseProgressTracker.FormatRate(67108864.0), "67,108,864 bytes/sec is 67.1 decimal MB/s");
+                Check.Equal("80.0 MB/s", PhaseProgressTracker.FormatRate(80000000.0), "80,000,000 bytes/sec is 80.0 decimal MB/s");
+                Check.Equal("1.0 MB/s", PhaseProgressTracker.FormatRate(1000000.0), "one decimal megabyte parses as 1.0 MB/s");
+                Check.Equal("0.5 MB/s", PhaseProgressTracker.FormatRate(500000.0), "sub-megabyte decimal rate keeps one decimal");
+                Check.Equal("\u2014 MB/s", PhaseProgressTracker.FormatRate(double.NaN), "unknown rate placeholder");
+                Check.Equal("1.0 MiB", PhaseProgressTracker.FormatByteCount(1024L * 1024), "binary mebibyte label");
+                Check.Equal("4.0 GiB", PhaseProgressTracker.FormatByteCount(4L * 1024 * 1024 * 1024), "binary gibibyte label");
+            });
+
+            suite.Add("progress tracker: rolling 2 s window smooths short chunks and caps history", delegate
+            {
+                const long total = 200_000_000L;
+                PhaseProgressTracker tracker = new PhaseProgressTracker();
+                tracker.Reset(ProgressPhase.Transfer);
+                tracker.Observe(0, total, 0.0);
+                tracker.Observe(1_000_000, total, 0.25);
+                tracker.Observe(2_000_000, total, 0.5);
+                tracker.Observe(3_000_000, total, 0.75);
+                tracker.Observe(4_000_000, total, 1.0);
+                Near(4_000_000.0, tracker.RateBytesPerSecond, 1.0, "steady 1 MB per 250 ms measures 4 MB/s");
+
+                // A single fast chunk must not immediately replace the rolling average.
+                tracker.Observe(14_000_000, total, 1.25);
+                Near(14_000_000.0 / 1.25, tracker.RateBytesPerSecond, 1.0, "rate is actual bytes over actual elapsed time");
+                Check.Equal("11.2 MB/s", tracker.RateText, "single 40 MB/s chunk smooths to 11.2 MB/s");
+                Check.True(tracker.RateBytesPerSecond < 20_000_000.0, "short chunk noise does not jump the displayed speed");
+
+                tracker.Observe(24_000_000, total, 1.5);
+                tracker.Observe(34_000_000, total, 1.75);
+                tracker.Observe(44_000_000, total, 2.0);
+                Near(22_000_000.0, tracker.RateBytesPerSecond, 1.0, "window keeps a sample exactly 2 s old");
+                tracker.Observe(54_000_000, total, 2.25);
+                Near(26_500_000.0, tracker.RateBytesPerSecond, 1.0, "oldest sample beyond 2 s drops out using real elapsed time");
+                tracker.Observe(64_000_000, total, 2.5);
+                tracker.Observe(74_000_000, total, 2.75);
+                tracker.Observe(84_000_000, total, 3.0);
+                tracker.Observe(94_000_000, total, 3.25);
+                Near(40_000_000.0, tracker.RateBytesPerSecond, 1.0, "after slow samples age out the window reflects the 40 MB/s burst");
+                Check.Equal("40.0 MB/s", tracker.RateText, "steady burst displays 40.0 MB/s");
+            });
+
+            suite.Add("progress tracker: pause, stall and resume never keep stale speed or ETA", delegate
+            {
+                const long total = 100_000_000L;
+                PhaseProgressTracker tracker = new PhaseProgressTracker();
+                tracker.Reset(ProgressPhase.Transfer);
+                tracker.Observe(0, total, 0.0);
+                tracker.Observe(10_000_000, total, 1.0);
+                Near(10_000_000.0, tracker.RateBytesPerSecond, 1.0, "initial measured rate");
+                Check.True(tracker.HasMeasuredRate, "rate measured");
+
+                tracker.Observe(10_000_000, total, 1.5);
+                Near(10_000_000.0 / 1.5, tracker.RateBytesPerSecond, 1.0, "paused sample uses actual elapsed rolling average");
+                tracker.Observe(10_000_000, total, 3.0);
+                Check.False(tracker.HasMeasuredRate, "no rate when nothing moved across the rolling window");
+                Check.Equal("\u2014 MB/s", tracker.RateText, "rate placeholder while paused");
+                Check.True(double.IsNaN(tracker.EtaSeconds), "no ETA while paused");
+
+                tracker.Observe(10_000_000, total, 3.6);
+                Check.True(tracker.IsStalled(3.6), "stall uses time since last byte advance");
+                string stalled = tracker.TransferStatsLine(3.6);
+                Check.Contains("No updates for 2.6s", stalled, "stall duration timed from last byte advance");
+                Check.NotContains("MB/s", stalled, "no stale speed while stalled");
+                Check.NotContains("ETA", stalled, "no stale ETA while stalled");
+
+                tracker.Observe(12_000_000, total, 5.0);
+                Check.False(tracker.IsStalled(5.0), "resumed sample is live again");
+                Check.False(tracker.HasMeasuredRate, "resume starts a fresh baseline without stale rate");
+                Check.Contains("\u2014 MB/s", tracker.TransferStatsLine(5.0), "resumed rate waits for a fresh window");
+                tracker.Observe(14_000_000, total, 5.5);
+                Near(4_000_000.0, tracker.RateBytesPerSecond, 1.0, "fresh post-stall window measures only new movement");
+                Check.True(tracker.HasMeasuredRate, "rate measured again from fresh samples");
+
+                tracker.Observe(20_000_000, total, 8.5);
+                Check.False(tracker.HasMeasuredRate, "long gap discards stale rate");
+                Check.Equal("\u2014 MB/s", tracker.RateText, "stale speed not shown after long gap");
+                tracker.Observe(1_000_000, total, 9.0);
+                Check.False(tracker.HasMeasuredRate, "backwards counter resets the window");
+                tracker.Observe(3_000_000, total, 9.5);
+                Near(4_000_000.0, tracker.RateBytesPerSecond, 1.0, "fresh rate after counter reset");
+            });
+        }
+
+        private sealed class PhaseProgressTrackerProbe
+        {
+            public string CompleteText(long total)
+            {
+                PhaseProgressTracker t = new PhaseProgressTracker();
+                t.Reset(ProgressPhase.Transfer);
+                t.Observe(total, total, 1.0);
+                return t.PercentText;
+            }
+        }
+
+        // ---- Pairing -------------------------------------------------------------------
+
+        private static void RegisterPairing(TestSuite suite)
+        {
+            suite.Add("pairing invitation: strict ftx://pair parsing never echoes the secret", delegate
+            {
+                string uri = "ftx://pair?v=1&h=192.168.1.10&p=45123&s=" + FakeFtx.InvitationSecretB64 + "&n=" + FakeFtx.InvitationNonceB64 + "&f=" + FakeFtx.InvitationFingerprintB64 + "&e=1893456000&name=Pixel%209%20%26%20Co";
+                PairingInvitation invitation;
+                string error;
+                Check.True(PairingInvitation.TryParse(uri, out invitation, out error), "valid invitation parses: " + error);
+                Check.Equal("192.168.1.10", invitation.Host, "host");
+                Check.Equal(45123, invitation.Port, "port");
+                Check.Equal("Pixel 9 & Co", invitation.Name, "percent-decoded name");
+                Check.Equal(1893456000UL, invitation.ExpiresAtUnix, "expiry");
+                Check.Equal(16, invitation.Secret.Length, "secret length");
+                Check.Equal(0, (int)invitation.Secret[0], "secret byte 0");
+                Check.Equal(15, (int)invitation.Secret[15], "secret byte 15");
+                Check.Equal(16, invitation.Nonce.Length, "nonce length");
+                Check.Equal(16, invitation.Nonce[0], "nonce byte 0");
+                Check.Equal(31, invitation.Nonce[15], "nonce byte 15");
+                Check.Equal(64, invitation.FingerprintHex.Length, "fingerprint hex length");
+                Check.Equal("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", invitation.FingerprintHex, "fingerprint hex value");
+
+                string secret = FakeFtx.InvitationSecretB64;
+                string[] invalid = new string[]
+                {
+                    null, "", "https://pair?x=1", "ftx://pair", "ftx://pair?", "ftx://pair?v=2&h=1.2.3.4&p=1&s=" + secret + "&n=" + FakeFtx.InvitationNonceB64 + "&f=" + FakeFtx.InvitationFingerprintB64 + "&e=1&name=x",
+                    "ftx://pair?v=1&p=1&s=" + secret + "&n=" + FakeFtx.InvitationNonceB64 + "&f=" + FakeFtx.InvitationFingerprintB64 + "&e=1&name=x",
+                    "ftx://pair?v=1&h=1.2.3.4&p=0&s=" + secret + "&n=" + FakeFtx.InvitationNonceB64 + "&f=" + FakeFtx.InvitationFingerprintB64 + "&e=1&name=x",
+                    "ftx://pair?v=1&h=1.2.3.4&p=70000&s=" + secret + "&n=" + FakeFtx.InvitationNonceB64 + "&f=" + FakeFtx.InvitationFingerprintB64 + "&e=1&name=x",
+                    "ftx://pair?v=1&h=1.2.3.4&p=1&s=short&n=" + FakeFtx.InvitationNonceB64 + "&f=" + FakeFtx.InvitationFingerprintB64 + "&e=1&name=x",
+                    "ftx://pair?v=1&h=1.2.3.4&p=1&s=" + secret + "&n=" + FakeFtx.InvitationNonceB64 + "&f=" + FakeFtx.InvitationFingerprintB64 + "&e=1&name=x&extra=1",
+                    "ftx://pair?v=1&h=1.2.3.4&p=1&s=" + secret + "&n=" + FakeFtx.InvitationNonceB64 + "&f=" + FakeFtx.InvitationFingerprintB64 + "&e=abc&name=x",
+                    "ftx://pair?v=1&h=1.2.3.4&p=1&s=" + secret + "%3D&n=" + FakeFtx.InvitationNonceB64 + "&f=" + FakeFtx.InvitationFingerprintB64 + "&e=1&name=x"
+                };
+                foreach (string value in invalid)
+                {
+                    PairingInvitation rejected;
+                    string reason;
+                    Check.False(PairingInvitation.TryParse(value, out rejected, out reason), "invalid invitation rejected: " + (value ?? "<null>"));
+                    Check.True(!string.IsNullOrEmpty(reason), "rejection has a reason");
+                    Check.NotContains(secret, reason, "error never echoes the secret");
+                    Check.NotContains("ftx://", reason, "error never echoes the URI");
+                }
+                Check.NotContains(secret, invitation.ToString(), "ToString never reveals the secret");
+            });
+
+            suite.Add("pairing parser: captures CLI QR verbatim, SAS prompt, peer IP, and glued paired line without exposing the URI", delegate
+            {
+                PairingOutputParser parser = new PairingOutputParser();
+                IList<PairingEvent> events = parser.ParseLine("invitation: " + FakeFtx.InvitationUri);
+                Check.Equal(1, events.Count, "invitation event count");
+                Check.Equal(PairingEventKind.Invitation, events[0].Kind, "invitation event");
+                Check.True(events[0].Text == null, "invitation event never carries the raw URI");
+                Check.True(parser.Invitation != null && parser.Invitation.Host == "192.168.1.10" && parser.Invitation.Port == 45123, "invitation parsed");
+
+                string[] qr = new string[]
+                {
+                    new string(' ', 25),
+                    ("  \u2588\u2580\u2580\u2580\u2580\u2580\u2588 \u2584\u2580\u2584 \u2588\u2580\u2580\u2580\u2580\u2580\u2588  ").PadRight(25),
+                    ("  \u2588 \u2584\u2584\u2584 \u2588 \u2580 \u2580 \u2588 \u2584\u2584\u2584 \u2588  ").PadRight(25),
+                    new string(' ', 25)
+                };
+                Check.Equal(25, qr[1].Length, "QR rows share one width");
+                Check.Equal(25, qr[2].Length, "QR rows share one width");
+                foreach (string row in qr)
+                {
+                    events = parser.ParseLine(row);
+                    Check.True(events.Count == 1 && events[0].Kind == PairingEventKind.QrUpdated, "QR row accepted");
+                }
+                Check.SequenceEqual(qr, parser.QrLines, "QR rows kept verbatim including quiet-zone spaces");
+                Check.Equal(0, parser.ParseLine("local fingerprint " + new string('a', 64)).Count, "local fingerprint closes the QR block");
+                Check.Equal(4, parser.QrLines.Count, "lines after the QR block are not appended");
+                Check.Equal(0, parser.ParseLine("  \u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588  ").Count, "later block lines ignored");
+
+                // Real CLI output is 61 characters wide with all-space quiet-zone rows at the top and bottom.
+                PairingOutputParser wide = new PairingOutputParser();
+                wide.ParseLine("invitation: " + FakeFtx.InvitationUri);
+                string blank61 = new string(' ', 61);
+                string block61 = "  " + new string('\u2588', 57) + "  ";
+                Check.Equal(PairingEventKind.QrUpdated, wide.ParseLine(blank61)[0].Kind, "leading quiet-zone row accepted");
+                Check.Equal(PairingEventKind.QrUpdated, wide.ParseLine(block61)[0].Kind, "61-wide block row accepted");
+                Check.Equal(PairingEventKind.QrUpdated, wide.ParseLine(blank61)[0].Kind, "trailing quiet-zone row accepted");
+                Check.Equal(0, wide.ParseLine(new string(' ', 59)).Count, "mismatched QR row width ignored");
+                Check.SequenceEqual(new string[] { blank61, block61, blank61 }, wide.QrLines, "61-wide QR rows preserved verbatim");
+
+                events = parser.ParseLine("waiting up to 120s for the other device...");
+                Check.True(events.Count == 1 && events[0].Kind == PairingEventKind.Waiting && parser.WaitingSeconds == 120, "waiting seconds");
+                events = parser.ParseLine("incoming pairing from 192.168.1.77:51888");
+                Check.True(events.Count == 1 && events[0].Kind == PairingEventKind.IncomingPeer && events[0].Text == "192.168.1.77" && parser.PeerIp == "192.168.1.77", "peer IPv4 from incoming pairing line");
+                events = parser.ParseLine("SAS: K7M2Q-9XW4P");
+                Check.True(events.Count == 1 && events[0].Kind == PairingEventKind.Sas && events[0].Text == "K7M2Q-9XW4P" && parser.Sas == "K7M2Q-9XW4P", "SAS event");
+                Check.True(PairingOutputParser.IsValidSas("K7M2Q-9XW4P"), "valid SAS format");
+                Check.False(PairingOutputParser.IsValidSas("K7M2Q9XW4P"), "SAS needs the dash");
+                Check.False(PairingOutputParser.IsValidSas("k7m2q-9xw4p"), "SAS is uppercase");
+                Check.Equal(0, parser.ParseLine("SAS: not-a-code").Count, "malformed SAS ignored");
+                Check.Equal(0, parser.ParseLine("SAS auto-confirmed (--yes)").Count, "auto-confirm line is never surfaced");
+
+                // Partial prompt without newline is detected, once.
+                string prompt = "Does the other device show the same SAS? [y/N] ";
+                events = parser.ObservePartial(prompt);
+                Check.True(events.Count == 1 && events[0].Kind == PairingEventKind.Prompt && parser.PromptSeen, "partial prompt detected");
+                Check.Equal(0, parser.ObservePartial(prompt + " ").Count, "prompt reported once");
+
+                // Glued line: the next engine line follows the prompt on the same physical line.
+                PairingOutputParser glued = new PairingOutputParser();
+                glued.ParseLine("invitation: " + FakeFtx.InvitationUri);
+                glued.ParseLine("incoming pairing from 192.168.1.77:51888");
+                glued.ParseLine("SAS: K7M2Q-9XW4P");
+                events = glued.ObservePartial("Does the other device show the same SAS? [y/N] ");
+                Check.True(events.Count == 1 && events[0].Kind == PairingEventKind.Prompt, "prompt seen");
+                events = glued.ParseLine("Does the other device show the same SAS? [y/N] paired with Pixel 9 (" + FakeFtx.PairedPin + ")");
+                Check.SequenceEqual(new PairingEventKind[] { PairingEventKind.Paired }, events.Select(item => item.Kind), "glued line yields the paired event once");
+                Check.True(glued.PairedSeen && glued.PeerName == "Pixel 9" && glued.PeerPin == FakeFtx.PairedPin, "paired name and pin parsed from glued line");
+
+                // Unseen prompt + glued paired line yields both events.
+                PairingOutputParser direct = new PairingOutputParser();
+                events = direct.ParseLine("Does the other device show the same SAS? [y/N] paired with Pixel 9 (" + FakeFtx.PairedPin + ")");
+                Check.SequenceEqual(new PairingEventKind[] { PairingEventKind.Prompt, PairingEventKind.Paired }, events.Select(item => item.Kind), "prompt then paired");
+                Check.False(events.Any(item => item.Text != null && item.Text.Contains("ftx://")), "no event exposes the invitation URI");
+            });
+
+            suite.Add("pairing commands and outcomes: explicit invite, no --yes, interactive SAS, curated failures", delegate
+            {
+                using (TempDir temp = new TempDir("pair-commands"))
+                {
+                    string engine = RequireEngine();
+                    EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "Local AppData"));
+                    FtxCommand command = FtxCommandBuilder.BuildPairInvite(" 192.168.1.10 ", paths, engine);
+                    Check.SequenceEqual(new string[]
+                    {
+                        "pair", "invite", "--bind", "192.168.1.10:0", "--host", "192.168.1.10",
+                        "--identity", paths.IdentityDirectory, "--trust", paths.TrustStore
+                    }, command.Arguments, "pair invite argument vector");
+                    Check.False(command.Arguments.Contains("--yes"), "pairing never auto-confirms the SAS");
+                    Check.False(command.Arguments.Contains("--timeout"), "timeout stays the engine default");
+                    Check.False(command.RequestProgress, "pairing child gets no progress env");
+                    Check.Equal("ftx.exe", Path.GetFileName(command.FileName), "engine path resolved");
+                    Check.Throws<ArgumentException>(delegate { FtxCommandBuilder.BuildPairInvite("0.0.0.0", paths, engine); }, "wildcard pairing bind rejected");
+                    Check.Throws<ArgumentException>(delegate { FtxCommandBuilder.BuildPairInvite("phone.local", paths, engine); }, "hostname pairing bind rejected");
+
+                    FtxCommand remove = FtxCommandBuilder.BuildTrustRemove(Pin.ToUpperInvariant(), paths, engine);
+                    Check.SequenceEqual(new string[] { "trust", "remove", Pin, "--trust", paths.TrustStore }, remove.Arguments, "trust remove argument vector");
+                    Check.False(remove.RequestProgress, "trust child gets no progress env");
+                    Check.Throws<ArgumentException>(delegate { FtxCommandBuilder.BuildTrustRemove("short", paths, engine); }, "malformed pin rejected for trust remove");
+
+                    // Trust store lives under the app's own per-user folder.
+                    Check.Equal(Path.Combine(paths.AppDataRoot, "trust.sqlite3"), paths.TrustStore, "trust store path");
+                    Check.Equal(Path.Combine(paths.AppDataRoot, "devices.json"), paths.DevicesFile, "device profile path");
+                }
+
+                PairingOutputParser parser = new PairingOutputParser();
+                parser.ParseLine("incoming pairing from 192.168.1.77:51888");
+                parser.ParseLine("SAS: K7M2Q-9XW4P");
+                parser.ParseLine("paired with Pixel 9 (" + FakeFtx.PairedPin + ")");
+                OperationResult ok = PairingOutcomeInterpreter.Interpret(Outcome(true, 0, false, ""), parser, false);
+                Check.Equal(StatusKind.Success, ok.Kind, "successful pairing kind");
+                Check.Equal("Paired with Pixel 9", ok.Title, "successful pairing title");
+                Check.NotContains(FakeFtx.InvitationSecretB64, ok.Detail, "success detail never contains the secret");
+
+                OperationResult declined = PairingOutcomeInterpreter.Interpret(Outcome(true, 2, false, "SAS mismatch; pairing aborted"), new PairingOutputParser(), true);
+                Check.Equal(StatusKind.Warning, declined.Kind, "declined pairing is a warning");
+                Check.Equal("Pairing declined", declined.Title, "declined title");
+                OperationResult timeout = PairingOutcomeInterpreter.Interpret(Outcome(true, 1, false, "Error: pairing timed out"), new PairingOutputParser(), false);
+                Check.Equal(StatusKind.Error, timeout.Kind, "timeout is an error");
+                Check.Equal("Pairing code expired", timeout.Title, "timeout title");
+                Check.Contains("expired", timeout.Detail, "timeout detail");
+                OperationResult mismatch = PairingOutcomeInterpreter.Interpret(Outcome(true, 1, false, "SAS mismatch; pairing aborted RAW-SECRET-42"), new PairingOutputParser(), false);
+                Check.Equal(StatusKind.Error, mismatch.Kind, "remote mismatch is an error");
+                Check.Equal("Pairing was not confirmed", mismatch.Title, "mismatch title");
+                Check.NotContains("RAW-SECRET-42", mismatch.Detail, "raw stderr never shown");
+                OperationResult unconfirmed = PairingOutcomeInterpreter.Interpret(Outcome(true, 0, false, ""), new PairingOutputParser(), false);
+                Check.Equal(StatusKind.Error, unconfirmed.Kind, "exit 0 without paired line is not success");
+                Check.Equal("Pairing not confirmed", unconfirmed.Title, "unconfirmed title");
+                OperationResult cancelled = PairingOutcomeInterpreter.Interpret(Outcome(true, 1, true, ""), new PairingOutputParser(), false);
+                Check.Equal(StatusKind.Warning, cancelled.Kind, "cancelled pairing is a warning");
+                Check.Equal("Pairing cancelled", cancelled.Title, "cancelled title");
+                OperationResult missing = PairingOutcomeInterpreter.Interpret(new ProcessOutcome { Started = false, ExitCode = -1 }, new PairingOutputParser(), false);
+                Check.Equal(StatusKind.Error, missing.Kind, "not started is an error");
+                Check.Equal("Pairing could not start", missing.Title, "not started title");
+            });
+        }
+
+        private static ProcessOutcome Outcome(bool started, int exitCode, bool cancelled, string diagnostic)
+        {
+            return new ProcessOutcome { Started = started, ExitCode = exitCode, WasCancelled = cancelled, DiagnosticSummary = diagnostic ?? string.Empty };
+        }
+
+        // ---- Devices -------------------------------------------------------------------
+
+        private static void RegisterDevices(TestSuite suite)
+        {
+            suite.Add("devices: local profile persists name, pin, address, paired state and survives reload", delegate
+            {
+                using (TempDir temp = new TempDir("devices-roundtrip"))
+                {
+                    EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "Local AppData & Co"));
+                    DeviceStore store = new DeviceStore(paths);
+                    Check.Equal(0, store.Devices.Count, "new profile is empty");
+                    Check.False(Directory.Exists(paths.AppDataRoot), "loading never creates the per-user folder");
+                    DeviceProfile paired = store.SavePairedPeer("Pixel 9", Pin, "192.168.1.77");
+                    Check.True(paired.Paired, "paired flag");
+                    Check.Equal("192.168.1.77", paired.Address, "address from incoming pairing");
+                    Check.Equal(Pin, paired.Pin, "pin stored");
+                    Check.True(store.Save(), "profile saves");
+                    Check.True(File.Exists(paths.DevicesFile), "devices.json created under LocalAppData");
+                    Check.Equal(paths.AppDataRoot, Path.GetDirectoryName(paths.DevicesFile), "devices.json directly in FastShare per-user folder");
+
+                    DeviceStore reloaded = new DeviceStore(paths);
+                    Check.Equal(1, reloaded.Devices.Count, "reload count");
+                    DeviceProfile loaded = reloaded.Devices[0];
+                    Check.Equal("Pixel 9", loaded.Name, "name survives reload");
+                    Check.Equal(Pin, loaded.Pin, "pin survives reload");
+                    Check.Equal("192.168.1.77", loaded.Address, "address survives reload");
+                    Check.True(loaded.Paired, "paired state survives reload");
+                    Check.Equal(paired.Id, loaded.Id, "id survives reload");
+
+                    // Re-pairing the same fingerprint refreshes address/name without changing the pin or duplicating.
+                    DeviceProfile updated = reloaded.SavePairedPeer("Pixel 9 Pro", Pin, "192.168.1.88");
+                    Check.Equal(1, reloaded.Devices.Count, "same pin does not duplicate");
+                    Check.Equal(Pin, updated.Pin, "pin unchanged by re-pairing");
+                    Check.Equal("Pixel 9 Pro", updated.Name, "name refreshed by pairing");
+                    Check.Equal("192.168.1.88", updated.Address, "address refreshed by pairing");
+
+                    DeviceProfile second = reloaded.Add("Pixel 9 Pro", Pin2, "192.168.1.90", false);
+                    Check.Equal("Pixel 9 Pro (2)", second.Name, "duplicate names get a suffix");
+                    Check.True(reloaded.Remove(paired.Id), "remove existing");
+                    Check.True(reloaded.Remove(paired.Id) == false, "remove missing returns false");
+                    Check.Equal(1, reloaded.Devices.Count, "one left after remove");
+                }
+            });
+
+            suite.Add("devices: address edits and remember never overwrite a pin or existing profile silently", delegate
+            {
+                using (TempDir temp = new TempDir("devices-pin-safety"))
+                {
+                    EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "LocalAppData"));
+                    DeviceStore store = new DeviceStore(paths);
+                    DeviceProfile device = store.SavePairedPeer("Pixel 9", Pin, "192.168.1.77");
+                    Check.True(store.SetAddress(device.Id, " 192.168.1.99 "), "valid address edit accepted");
+                    Check.Equal("192.168.1.99", store.Find(device.Id).Address, "address normalized and saved");
+                    Check.Equal(Pin, store.Find(device.Id).Pin, "pin unchanged by address edit");
+                    Check.Equal("Pixel 9", store.Find(device.Id).Name, "name unchanged by address edit");
+                    Check.True(store.Find(device.Id).Paired, "paired state unchanged by address edit");
+                    Check.False(store.SetAddress(device.Id, "not-an-ip"), "invalid address rejected");
+                    Check.Equal("192.168.1.99", store.Find(device.Id).Address, "invalid edit leaves address untouched");
+                    Check.False(store.SetAddress(device.Id, "0.0.0.0"), "wildcard rejected for device address");
+                    Check.True(store.SetAddress(device.Id, ""), "address can be cleared");
+                    Check.Equal("", store.Find(device.Id).Address, "cleared address");
+                    Check.Equal(Pin, store.Find(device.Id).Pin, "pin still unchanged after clear");
+
+                    // Remembering an already-saved fingerprint returns the existing profile untouched.
+                    store.SetAddress(device.Id, "192.168.1.99");
+                    DeviceProfile existing = store.RememberVerified("Different name", Pin, "10.0.0.5");
+                    Check.Equal(device.Id, existing.Id, "existing profile returned");
+                    Check.Equal("Pixel 9", existing.Name, "name not overwritten silently");
+                    Check.Equal("192.168.1.99", existing.Address, "address not overwritten silently");
+                    Check.Equal(Pin, existing.Pin, "pin unchanged");
+                    Check.Equal(1, store.Devices.Count, "no duplicate created");
+
+                    DeviceProfile remembered = store.RememberVerified("Kitchen phone", Pin2, "192.168.1.50");
+                    Check.False(remembered.Paired, "remembered-after-transfer device is not marked paired");
+                    Check.Equal(Pin2, remembered.Pin, "remembered pin");
+                    Check.Equal("192.168.1.50", remembered.Address, "remembered address");
+                    Check.Throws<ArgumentException>(delegate { store.Add("Bad", "short", "1.2.3.4", false); }, "store rejects malformed pins");
+                    Check.Throws<ArgumentException>(delegate { store.Add("Bad", Pin.ToUpperInvariant(), "1.2.3.4", false); }, "store requires normalized pin");
+                }
+            });
+
+            suite.Add("devices: tolerant load, background coalesced save, and unique names", delegate
+            {
+                using (TempDir temp = new TempDir("devices-tolerant"))
+                {
+                    EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "LocalAppData"));
+                    Directory.CreateDirectory(paths.AppDataRoot);
+                    File.WriteAllText(paths.DevicesFile, "{ this is not json");
+                    DeviceStore damaged = new DeviceStore(paths);
+                    Check.Equal(0, damaged.Devices.Count, "damaged profile ignored without crashing");
+                    Check.Equal("{ this is not json", File.ReadAllText(paths.DevicesFile), "damaged file is not rewritten on load");
+
+                    File.WriteAllText(paths.DevicesFile,
+                        "{\"version\":1,\"devices\":[" +
+                        "{\"id\":\"a\",\"name\":\"Good\",\"pin\":\"" + Pin + "\",\"address\":\"192.168.1.50\",\"paired\":false,\"addedUtc\":\"\"}," +
+                        "{\"id\":\"b\",\"name\":\"Bad\",\"pin\":\"short\",\"address\":\"192.168.1.51\",\"paired\":true,\"addedUtc\":\"\"}," +
+                        "{\"id\":\"c\",\"name\":\"BadAddress\",\"pin\":\"" + Pin2 + "\",\"address\":\"not-ip\",\"paired\":false,\"addedUtc\":\"\"}" +
+                        "]}");
+                    DeviceStore tolerant = new DeviceStore(paths);
+                    Check.Equal(2, tolerant.Devices.Count, "invalid pin entry skipped; valid entries loaded");
+                    Check.Equal("Good", tolerant.Devices[0].Name, "first valid entry");
+                    Check.Equal("", tolerant.Find("c").Address, "invalid stored address discarded");
+
+                    // Background save is coalesced and completes via FlushAsync.
+                    Check.True(tolerant.SetAddress("a", "192.168.1.60"), "address edit in memory");
+                    tolerant.SaveInBackground();
+                    Check.True(tolerant.SetAddress("a", "192.168.1.61"), "second edit while save is queued");
+                    tolerant.SaveInBackground();
+                    Check.True(tolerant.FlushAsync().Wait(5000), "background save completes promptly");
+                    DeviceStore afterFlush = new DeviceStore(paths);
+                    Check.Equal("192.168.1.61", afterFlush.Find("a").Address, "latest coalesced address persisted");
+                    Check.Equal(Pin2, afterFlush.Find("c").Pin, "second device persisted");
+                }
+            });
+        }
+
+        // ---- Wi-Fi suggestion ----------------------------------------------------------
+
+        private static InterfaceAddressSnapshot Wifi(string name, OperationalStatus status, params string[] addresses)
+        {
+            InterfaceAddressSnapshot snapshot = new InterfaceAddressSnapshot();
+            snapshot.Name = name;
+            snapshot.Type = NetworkInterfaceType.Wireless80211;
+            snapshot.Status = status;
+            snapshot.Ipv4Addresses = new List<string>(addresses);
+            return snapshot;
+        }
+
+        private static void RegisterWifi(TestSuite suite)
+        {
+            suite.Add("Wi-Fi suggestion: only one unambiguous active Wi-Fi IPv4 is suggested; .NET metadata only", delegate
+            {
+                string address;
+                string reason;
+                Check.True(WifiAddressSuggester.SelectUnambiguous(new InterfaceAddressSnapshot[] { Wifi("Wi-Fi", OperationalStatus.Up, "192.168.10.228") }, out address, out reason), "single active Wi-Fi IPv4");
+                Check.Equal("192.168.10.228", address, "suggested address");
+
+                InterfaceAddressSnapshot ethernet = new InterfaceAddressSnapshot { Name = "Ethernet", Type = NetworkInterfaceType.Ethernet, Status = OperationalStatus.Up, Ipv4Addresses = new List<string> { "10.0.0.5" } };
+                Check.False(WifiAddressSuggester.SelectUnambiguous(new InterfaceAddressSnapshot[] { ethernet }, out address, out reason), "ethernet is not Wi-Fi");
+                Check.True(address == null && !string.IsNullOrEmpty(reason), "no suggestion with reason");
+
+                Check.False(WifiAddressSuggester.SelectUnambiguous(new InterfaceAddressSnapshot[] { Wifi("Wi-Fi", OperationalStatus.Down, "192.168.10.228") }, out address, out reason), "down Wi-Fi ignored");
+                Check.False(WifiAddressSuggester.SelectUnambiguous(new InterfaceAddressSnapshot[] { Wifi("Wi-Fi", OperationalStatus.Up, "169.254.10.20") }, out address, out reason), "APIPA ignored");
+                Check.False(WifiAddressSuggester.SelectUnambiguous(new InterfaceAddressSnapshot[] { Wifi("Wi-Fi", OperationalStatus.Up, "127.0.0.1") }, out address, out reason), "loopback ignored");
+                Check.False(WifiAddressSuggester.SelectUnambiguous(new InterfaceAddressSnapshot[] { Wifi("Wi-Fi 1", OperationalStatus.Up, "192.168.10.228"), Wifi("Wi-Fi 2", OperationalStatus.Up, "192.168.20.1") }, out address, out reason), "two Wi-Fi addresses are ambiguous");
+                Check.Contains("More than one", reason, "ambiguity reason");
+                Check.False(WifiAddressSuggester.SelectUnambiguous(new InterfaceAddressSnapshot[] { Wifi("Wi-Fi", OperationalStatus.Up, "192.168.10.228", "10.10.0.5") }, out address, out reason), "two IPv4 addresses on one Wi-Fi adapter are ambiguous");
+                Check.False(WifiAddressSuggester.SelectUnambiguous(new InterfaceAddressSnapshot[0], out address, out reason), "no interfaces");
+                Check.True(WifiAddressSuggester.SelectUnambiguous(new InterfaceAddressSnapshot[] { Wifi("Wi-Fi", OperationalStatus.Up, "169.254.1.1", "192.168.10.228"), ethernet }, out address, out reason), "APIPA and ethernet do not block a single real Wi-Fi candidate");
+                Check.Equal("192.168.10.228", address, "real candidate chosen");
+                Check.False(WifiAddressSuggester.SelectUnambiguous(null, out address, out reason), "null snapshot list handled");
+
+                InterfaceAddressSnapshot tunnel = new InterfaceAddressSnapshot { Name = "Tunnel", Type = NetworkInterfaceType.Wireless80211, Status = OperationalStatus.Up, IsTunnel = true, Ipv4Addresses = new List<string> { "10.9.9.9" } };
+                Check.False(WifiAddressSuggester.SelectUnambiguous(new InterfaceAddressSnapshot[] { tunnel }, out address, out reason), "tunnel snapshots ignored");
+
+                // The production .NET reader must never throw; it performs no traffic.
+                WifiAddressSuggester production = new WifiAddressSuggester();
+                string realAddress;
+                string realReason;
+                production.TrySuggest(out realAddress, out realReason);
+                Check.True(!string.IsNullOrEmpty(realReason), "production reader returns a reason without external traffic");
+            });
+        }
+
+        // ---- USB -----------------------------------------------------------------------
+
+        private sealed class MockAdb : IUsbAdb
+        {
+            public readonly List<string> Calls = new List<string>();
+            public string DevicesOutput = "List of devices attached\r\nR58M123456A\tdevice\r\n\r\n";
+            public int DevicesExit = 0;
+            public string ForwardOutput = "41235\r\n";
+            public int ForwardExit = 0;
+            public int ReverseExit = 0;
+            public int RemoveExit = 0;
+            public bool Started = true;
+
+            public Task<AdbOutcome> ListDevicesAsync(CancellationToken cancellationToken)
+            {
+                Calls.Add("devices");
+                return Task.FromResult(new AdbOutcome { Started = Started, ExitCode = DevicesExit, StandardOutput = DevicesOutput });
+            }
+
+            public Task<AdbOutcome> ForwardAsync(int phonePort, CancellationToken cancellationToken)
+            {
+                Calls.Add("forward:" + phonePort.ToString(CultureInfo.InvariantCulture));
+                return Task.FromResult(new AdbOutcome { Started = Started, ExitCode = ForwardExit, StandardOutput = ForwardOutput });
+            }
+
+            public Task<AdbOutcome> RemoveForwardAsync(int localPort)
+            {
+                Calls.Add("remove-forward:" + localPort.ToString(CultureInfo.InvariantCulture));
+                return Task.FromResult(new AdbOutcome { Started = Started, ExitCode = RemoveExit, StandardOutput = "" });
+            }
+
+            public Task<AdbOutcome> ReverseAsync(int phonePort, int pcPort, CancellationToken cancellationToken)
+            {
+                Calls.Add("reverse:" + phonePort.ToString(CultureInfo.InvariantCulture) + "->" + pcPort.ToString(CultureInfo.InvariantCulture));
+                return Task.FromResult(new AdbOutcome { Started = Started, ExitCode = ReverseExit, StandardOutput = "" });
+            }
+
+            public Task<AdbOutcome> RemoveReverseAsync(int phonePort)
+            {
+                Calls.Add("remove-reverse:" + phonePort.ToString(CultureInfo.InvariantCulture));
+                return Task.FromResult(new AdbOutcome { Started = Started, ExitCode = RemoveExit, StandardOutput = "" });
+            }
+        }
+
+        private static void RegisterUsb(TestSuite suite)
+        {
+            suite.Add("USB adb: exact argument vectors, device list and forward port parsing, fail closed", delegate
+            {
+                Check.SequenceEqual(new string[] { "devices" }, UsbAdb.BuildDevices(), "adb devices");
+                Check.SequenceEqual(new string[] { "-d", "forward", "--no-rebind", "tcp:0", "tcp:9555" }, UsbAdb.BuildForward(9555), "adb forward exact vector");
+                Check.SequenceEqual(new string[] { "-d", "forward", "--remove", "tcp:41235" }, UsbAdb.BuildRemoveForward(41235), "adb forward remove exact vector");
+                Check.SequenceEqual(new string[] { "-d", "reverse", "--no-rebind", "tcp:9555", "tcp:9440" }, UsbAdb.BuildReverse(9555, 9440), "adb reverse exact vector");
+                Check.SequenceEqual(new string[] { "-d", "reverse", "--remove", "tcp:9555" }, UsbAdb.BuildRemoveReverse(9555), "adb reverse remove exact vector");
+                foreach (string[] vector in new string[][] { UsbAdb.BuildDevices(), UsbAdb.BuildForward(9555), UsbAdb.BuildRemoveForward(41235), UsbAdb.BuildReverse(9555, 9440), UsbAdb.BuildRemoveReverse(9555) })
+                {
+                    foreach (string forbidden in new string[] { "kill-server", "start-server", "root", "reboot", "usb", "tcpip", "shell", "install", "connect", "pair", "mdns", "rm", "uninstall" })
+                    {
+                        Check.False(vector.Contains(forbidden), "adb vector never emits " + forbidden);
+                    }
+                    Check.False(vector.Contains("tcp:0") && vector[1] == "reverse", "adb reverse never uses tcp:0 as the PC port");
+                }
+                Check.Throws<ArgumentOutOfRangeException>(delegate { UsbAdb.BuildForward(0); }, "phone port 0 rejected");
+                Check.Throws<ArgumentOutOfRangeException>(delegate { UsbAdb.BuildReverse(70000, 9440); }, "phone port out of range rejected");
+                Check.Throws<ArgumentOutOfRangeException>(delegate { UsbAdb.BuildReverse(9440, 0); }, "PC port 0 rejected for reverse");
+
+                string serial;
+                string error;
+                Check.True(UsbAdb.TryParseSingleAuthorizedDevice("List of devices attached\r\nR58M123456A\tdevice\r\n\r\n", out serial, out error), "single authorized device");
+                Check.Equal("R58M123456A", serial, "serial parsed");
+                Check.True(UsbAdb.TryParseSingleAuthorizedDevice("* daemon not running; starting now at tcp:5037\r\n* daemon started successfully\r\nList of devices attached\r\nR58M\tdevice\r\nemulator-5554\tdevice\r\n", out serial, out error), "emulator entries are not USB devices");
+                Check.Equal("R58M", serial, "physical device chosen over emulator");
+                Check.False(UsbAdb.TryParseSingleAuthorizedDevice("List of devices attached\r\n\r\n", out serial, out error), "empty list fails closed");
+                Check.Contains("No USB phone", error, "empty message");
+                Check.False(UsbAdb.TryParseSingleAuthorizedDevice("List of devices attached\r\nemulator-5554\tdevice\r\n", out serial, out error), "emulator alone is not accepted");
+                Check.False(UsbAdb.TryParseSingleAuthorizedDevice("List of devices attached\r\nR58M\tunauthorized\r\n", out serial, out error), "unauthorized device fails closed");
+                Check.Contains("not authorized", error, "unauthorized message");
+                Check.False(UsbAdb.TryParseSingleAuthorizedDevice("List of devices attached\r\nR58M\toffline\r\n", out serial, out error), "offline device fails closed");
+                Check.False(UsbAdb.TryParseSingleAuthorizedDevice("List of devices attached\r\nA\tdevice\r\nB\tdevice\r\n", out serial, out error), "multiple devices fail closed");
+                Check.Contains("exactly one", error, "multiple message");
+                Check.False(UsbAdb.TryParseSingleAuthorizedDevice("List of devices attached\r\nA\tdevice\r\nB\tunauthorized\r\n", out serial, out error), "mixed list fails closed");
+                Check.True(UsbAdb.TryParseSingleAuthorizedDevice(null, out serial, out error) == false, "null list fails closed");
+
+                int port;
+                Check.True(UsbAdb.TryParseForwardPort("41235\r\n", out port) && port == 41235, "forward port parsed");
+                Check.True(UsbAdb.TryParseForwardPort(" 9000 ", out port) && port == 9000, "forward port trimmed");
+                foreach (string bad in new string[] { null, "", "  ", "abc", "0", "65536", "70000", "-1", "12 34", "123456" })
+                {
+                    Check.False(UsbAdb.TryParseForwardPort(bad, out port), "bad forward port rejected: " + (bad ?? "<null>"));
+                }
+            });
+
+            suite.Add("USB mapping: owned mapping cleanup runs once with the exact port and reports failure", delegate
+            {
+                MockAdb adb = new MockAdb();
+                OwnedUsbMapping mapping = new OwnedUsbMapping(adb);
+                Check.True(mapping.ReleaseAsync().GetAwaiter().GetResult(), "releasing nothing is a successful no-op");
+                Check.Equal(0, adb.Calls.Count, "no adb call for an un-owned mapping");
+                Check.True(mapping.Own(UsbMappingKind.Forward, 41235), "own forward mapping");
+                Check.False(mapping.Own(UsbMappingKind.Forward, 1), "cannot own a second mapping");
+                Check.True(mapping.ReleaseAsync().GetAwaiter().GetResult(), "forward removal succeeds");
+                Check.True(mapping.ReleaseAsync().GetAwaiter().GetResult(), "second release is idempotent");
+                Check.True(mapping.ReleaseSync(2000), "sync release after async release is a no-op true");
+                Check.SequenceEqual(new string[] { "remove-forward:41235" }, adb.Calls, "only the exact owned mapping removed once");
+
+                MockAdb reverseAdb = new MockAdb();
+                OwnedUsbMapping reverse = new OwnedUsbMapping(reverseAdb);
+                Check.True(reverse.Own(UsbMappingKind.Reverse, 9555), "own reverse mapping");
+                Check.True(reverse.ReleaseSync(2000), "sync reverse release (window close path)");
+                Check.SequenceEqual(new string[] { "remove-reverse:9555" }, reverseAdb.Calls, "reverse mapping removed by phone port once");
+
+                MockAdb failing = new MockAdb();
+                failing.RemoveExit = 1;
+                OwnedUsbMapping failed = new OwnedUsbMapping(failing);
+                failed.Own(UsbMappingKind.Forward, 40000);
+                Check.False(failed.ReleaseAsync().GetAwaiter().GetResult(), "failed cleanup is reported");
+                Check.Equal(1, failing.Calls.Count, "failed cleanup is not retried in a loop");
+            });
+
+            suite.Add("USB validation and confirmation: loopback-only TLS with known pin, phone port rules, no Wi-Fi fields", delegate
+            {
+                using (TempDir temp = new TempDir("usb-validation"))
+                {
+                    string engine = RequireEngine();
+                    string file = Path.Combine(temp.Path, "payload.bin");
+                    File.WriteAllText(file, "data");
+                    string folder = Path.Combine(temp.Path, "Inbox");
+                    Directory.CreateDirectory(folder);
+                    EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "LocalAppData"));
+
+                    // Callers cannot inject a LAN address into USB mode: loopback is forced.
+                    TransferRequest rawSend = new TransferRequest
+                    {
+                        Kind = OperationKind.Send, Transport = TransportKind.Usb, PeerIp = "192.168.1.50", LocalIp = "192.168.1.10",
+                        Port = 0, PhonePort = 9555, PeerPin = Pin, FilePath = file
+                    };
+                    TransferRequest normalized;
+                    string error;
+                    Check.True(FastShareValidation.TryNormalizeRequest(rawSend, out normalized, out error), "USB send normalizes: " + error);
+                    Check.Equal("127.0.0.1", normalized.PeerIp, "USB peer forced to loopback");
+                    Check.Equal("127.0.0.1", normalized.LocalIp, "USB bind forced to loopback");
+                    Check.Equal(0, normalized.Port, "pending forward port kept at zero until adb allocates it");
+                    Check.Equal(9555, normalized.PhonePort, "phone port kept");
+                    Check.Throws<ArgumentException>(delegate { FtxCommandBuilder.BuildSend(normalized, paths, engine); }, "USB send needs the concrete adb-allocated forward port");
+
+                    TransferRequest runSend = normalized.Clone();
+                    runSend.Port = 41235;
+                    FtxCommand send = FtxCommandBuilder.BuildSend(runSend, paths, engine);
+                    Check.SequenceEqual(new string[]
+                    {
+                        "send", "--connect", "127.0.0.1:41235", "--bind", "127.0.0.1", "--peer", Pin, "--tls",
+                        "--identity", paths.IdentityDirectory, "--journal", paths.SendJournal, "--", file
+                    }, send.Arguments, "USB send ftx argument vector (loopback, TLS, known pin)");
+                    Check.True(send.RequestProgress, "USB send child opts into progress");
+                    Check.False(send.Arguments.Contains("0.0.0.0"), "USB send never binds a wildcard");
+                    Check.Equal("127.0.0.1", send.Arguments[send.Arguments.ToList().IndexOf("--bind") + 1], "USB send bind is concrete loopback");
+                    AssertNoWifiFlags(send);
+
+                    TransferRequest rawReceive = new TransferRequest
+                    {
+                        Kind = OperationKind.Receive, Transport = TransportKind.Usb, LocalIp = "0.0.0.0", PeerIp = "192.168.1.50",
+                        Port = 9440, PhonePort = 9666, PeerPin = FastShareValidation.FormatPin(Pin).ToUpperInvariant(), DestinationDirectory = folder
+                    };
+                    TransferRequest normalizedReceive;
+                    Check.True(FastShareValidation.TryNormalizeRequest(rawReceive, out normalizedReceive, out error), "USB receive normalizes: " + error);
+                    Check.Equal("127.0.0.1", normalizedReceive.LocalIp, "USB receive listen forced to loopback");
+                    Check.Equal(9440, normalizedReceive.Port, "USB receive PC port kept");
+                    Check.Equal(9666, normalizedReceive.PhonePort, "USB receive phone port kept");
+                    FtxCommand receive = FtxCommandBuilder.BuildReceive(normalizedReceive, paths, engine);
+                    Check.SequenceEqual(new string[]
+                    {
+                        "receive", "--listen", "127.0.0.1:9440", "--out", folder, "--collision", "rename",
+                        "--confirm-offer", "--peer", Pin, "--tls", "--identity", paths.IdentityDirectory, "--journal", paths.ReceiveJournal
+                    }, receive.Arguments, "USB receive ftx argument vector (concrete loopback listener, confirmed offers, TLS, known pin)");
+                    Check.True(receive.RequestProgress, "USB receive child opts into progress");
+                    Check.False(receive.Arguments.Contains("--connect"), "USB receive does not connect");
+                    Check.False(receive.Arguments.Contains("0.0.0.0"), "USB receive never listens on a wildcard");
+                    Check.True(receive.Arguments.Contains("--confirm-offer"), "USB receive always asks for explicit offer consent");
+                    Check.False(receive.Arguments.Contains("--advertise"), "USB receive never advertises");
+                    AssertNoWifiFlags(receive);
+
+                    // LAN advertise is opt-in and Wi-Fi only; even a forced flag is dropped for USB.
+                    rawReceive.Transport = TransportKind.Usb;
+                    rawReceive.Advertise = true;
+                    rawReceive.PeerPin = Pin;
+                    TransferRequest usbForced;
+                    Check.True(FastShareValidation.TryNormalizeRequest(rawReceive, out usbForced, out error), "USB receive with forced advertise normalizes");
+                    Check.False(usbForced.Advertise, "USB never advertises even if a caller sets Advertise");
+                    Check.False(FtxCommandBuilder.BuildReceive(usbForced, paths, engine).Arguments.Contains("--advertise"), "USB receive command never emits --advertise");
+                    rawReceive.Transport = TransportKind.Usb;
+
+                    rawSend.PhonePort = 0;
+                    Check.False(FastShareValidation.TryNormalizeRequest(rawSend, out normalized, out error), "phone port 0 rejected");
+                    Check.StartsWith("Phone port", error, "phone port error prefix");
+                    rawSend.PhonePort = 9555;
+                    rawSend.PeerPin = Pin.Substring(1);
+                    Check.False(FastShareValidation.TryNormalizeRequest(rawSend, out normalized, out error), "USB still requires a known pin");
+                    Check.StartsWith("Peer fingerprint", error, "pin error prefix");
+                    rawReceive.PhonePort = 70000;
+                    Check.False(FastShareValidation.TryNormalizeRequest(rawReceive, out normalized, out error), "phone port out of range rejected");
+                    rawReceive.PhonePort = 9666;
+                    rawReceive.Port = 0;
+                    Check.False(FastShareValidation.TryNormalizeRequest(rawReceive, out normalized, out error), "USB receive requires a concrete PC port");
+                    Check.StartsWith("Port", error, "PC port error prefix");
+                    rawReceive.Port = 9440;
+                    rawReceive.PeerPin = Pin;
+                    Directory.Delete(folder, true);
+                    Check.False(FastShareValidation.TryNormalizeRequest(rawReceive, out normalized, out error), "missing folder still rejected for USB");
+                    Directory.CreateDirectory(folder);
+                    rawReceive.Transport = (TransportKind)7;
+                    rawReceive.PeerPin = Pin;
+                    rawReceive.DestinationDirectory = folder;
+                    Check.False(FastShareValidation.TryNormalizeRequest(rawReceive, out normalized, out error), "unknown transport rejected");
+
+                    // Wi-Fi requests clear any stray PhonePort value.
+                    TransferRequest wifiSend = new TransferRequest
+                    {
+                        Kind = OperationKind.Send, Transport = TransportKind.Wifi, LocalIp = "192.168.1.10", PeerIp = "192.168.1.50",
+                        Port = 9440, PhonePort = 1234, PeerPin = Pin, FilePath = file
+                    };
+                    TransferRequest normalizedWifi;
+                    Check.True(FastShareValidation.TryNormalizeRequest(wifiSend, out normalizedWifi, out error), "Wi-Fi send normalizes");
+                    Check.Equal(0, normalizedWifi.PhonePort, "PhonePort is dropped for Wi-Fi");
+
+                    TransferRequest normalizedUsbSend;
+                    rawSend.Transport = TransportKind.Usb;
+                    rawSend.Port = 0;
+                    rawSend.PhonePort = 9555;
+                    rawSend.FilePath = file;
+                    rawSend.PeerIp = "192.168.1.50";
+                    rawSend.LocalIp = "192.168.1.10";
+                    rawSend.PeerPin = Pin;
+                    Check.True(FastShareValidation.TryNormalizeRequest(rawSend, out normalizedUsbSend, out error), "USB send re-normalizes for summary: " + error);
+                    Check.Equal(9555, normalizedUsbSend.PhonePort, "phone port kept for summary");
+                    ConfirmationSummary sendSummary = FastShareValidation.BuildConfirmation(normalizedUsbSend);
+                    Check.Equal("Send this file over USB?", sendSummary.Headline, "USB send headline");
+                    Check.Contains("adb -d forward --no-rebind tcp:0 tcp:9555", sendSummary.Address, "USB send confirmation names the exact forward mapping");
+                    Check.Contains("127.0.0.1", sendSummary.Address, "USB send confirmation states loopback");
+                    Check.Contains("No Wi-Fi fallback", sendSummary.Behavior, "USB send confirmation states no Wi-Fi fallback");
+                    Check.Contains("firewall", sendSummary.Notice, "USB confirmation states no firewall changes");
+                    Check.Equal(FastShareValidation.FormatPinRows(Pin), sendSummary.PinDisplay, "USB confirmation shows the full pin in two rows");
+                    Check.Equal("Send file", sendSummary.ApproveLabel, "USB send approve label");
+                    ConfirmationSummary receiveSummary = FastShareValidation.BuildConfirmation(normalizedReceive);
+                    Check.Equal("Start listening over USB?", receiveSummary.Headline, "USB receive headline");
+                    Check.Contains("adb -d reverse --no-rebind", receiveSummary.Address, "USB receive confirmation names the reverse mapping");
+                    Check.Contains("127.0.0.1:9440", receiveSummary.Address, "USB receive confirmation names loopback listener");
+                    Check.Contains("9666", receiveSummary.Address, "USB receive confirmation names phone port");
+                    Check.Contains("renamed", receiveSummary.Behavior, "USB receive confirmation states collision behavior");
+                    Check.Contains("No Wi-Fi fallback", receiveSummary.Behavior, "USB receive confirmation states no Wi-Fi fallback");
+                    Check.Equal("Start listening", receiveSummary.ApproveLabel, "USB receive approve label");
+                }
+            });
+
+            suite.Add("real engine: ftx.exe trust remove works on an injected per-user trust path (offline)", delegate
+            {
+                using (TempDir temp = new TempDir("real-trust-remove"))
+                {
+                    string engine = RequireEngine();
+                    EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "Local AppData"));
+                    paths.EnsureDirectories();
+                    FtxCommand command = FtxCommandBuilder.BuildTrustRemove(Pin, paths, engine);
+                    ProcessOutcome outcome;
+                    using (FtxSession session = new FtxSession(command, paths.AppDataRoot))
+                    {
+                        Check.True(session.Start(), "real ftx.exe trust remove starts");
+                        outcome = session.ReadAsync(null, null).GetAwaiter().GetResult();
+                    }
+                    Check.Equal(0, outcome.ExitCode, "trust remove on an empty store exits 0: " + outcome.DiagnosticSummary);
+                    Check.Contains("not found", outcome.StandardOutput, "empty store reports not found without changing trust");
+                    Check.True(File.Exists(paths.TrustStore), "trust store is created only at the injected per-user path");
+                    string[] files = Directory.GetFiles(paths.AppDataRoot, "*", SearchOption.AllDirectories)
+                        .Select(path => Path.GetFileName(path)).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+                    Check.SequenceEqual(new string[] { "trust.sqlite3" }, files, "trust remove touches only the app's own trust store (no journals, logs, or identity)");
+                    Check.False(Directory.Exists(Path.Combine(temp.Path, "bin")), "nothing written outside the injected per-user folder");
+                }
+            });
+
+            suite.Add("engine: fake transfer child proves env, parser, ordering and verified outcome end to end (no network)", delegate
+            {
+                using (TempDir temp = new TempDir("fake-end-to-end"))
+                {
+                    string capture = Path.Combine(temp.Path, "capture.txt");
+                    string previousCapture = Environment.GetEnvironmentVariable("FAKEFTX_CAPTURE");
+                    Environment.SetEnvironmentVariable("FAKEFTX_CAPTURE", capture);
+                    try
+                    {
+                        string file = Path.Combine(temp.Path, "payload.bin");
+                        File.WriteAllBytes(file, new byte[4096]);
+                        EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "Local AppData"));
+                        FtxCommand original = FtxCommandBuilder.BuildSend(new TransferRequest
+                        {
+                            Kind = OperationKind.Send, LocalIp = "192.168.1.10", PeerIp = "192.168.1.50", Port = 9440, PeerPin = Pin, FilePath = file
+                        }, paths, RequireEngine());
+                        string[] fakeArgs = new string[] { "--fake-ftx", "send-full-states" }.Concat(original.Arguments).ToArray();
+                        FtxCommand fake = new FtxCommand(SelfExe(), fakeArgs, true);
+                        EngineOutputParser parser = new EngineOutputParser();
+                        List<EngineEventKind> kinds = new List<EngineEventKind>();
+                        List<string> counterTexts = new List<string>();
+                        ProcessOutcome outcome;
+                        using (FtxSession session = new FtxSession(fake, temp.Path))
+                        {
+                            Check.True(session.Start(), "fake engine starts");
+                            outcome = session.ReadAsync(parser, delegate(EngineEvent engineEvent)
+                            {
+                                lock (kinds)
+                                {
+                                    kinds.Add(engineEvent.Kind);
+                                    if (engineEvent.Kind == EngineEventKind.Preparing || engineEvent.Kind == EngineEventKind.Progress)
+                                    {
+                                        counterTexts.Add(engineEvent.Kind + ":" + engineEvent.Bytes + "/" + engineEvent.TotalBytes);
+                                    }
+                                }
+                            }).GetAwaiter().GetResult();
+                        }
+                        OperationResult result = EngineActions.InterpretTransferOutcome(OperationKind.Send, outcome, parser);
+                        Check.Equal(StatusKind.Success, result.Kind, "exit 0 + complete line + saved line is verified success");
+                        Check.Equal("File sent \u2014 Verified", result.Title, "verified title");
+                        Check.Contains("verified", result.Detail.ToLowerInvariant(), "verified detail");
+                        int auth = kinds.IndexOf(EngineEventKind.Authenticated);
+                        int firstPrep = kinds.IndexOf(EngineEventKind.Preparing);
+                        int firstProgress = kinds.IndexOf(EngineEventKind.Progress);
+                        Check.True(auth >= 0 && firstPrep > auth && firstProgress > firstPrep, "order: authenticated, then preparing, then progress");
+                        Check.True(kinds.Contains(EngineEventKind.TransferComplete) && kinds.Contains(EngineEventKind.FileSaved), "completion and saved events seen");
+                        Check.SequenceEqual(new string[]
+                        {
+                            "Preparing:0/10485760", "Preparing:5242880/10485760", "Preparing:10485760/10485760",
+                            "Progress:0/4194304", "Progress:1048576/4194304", "Progress:2097152/4194304", "Progress:4194304/4194304"
+                        }, counterTexts, "all real counter lines parsed in order");
+                        string captured = File.ReadAllText(capture);
+                        Check.Contains("env=1", captured, "transfer child received FASTSHARE_PROGRESS=1");
+                        Check.Contains("send\u001f--connect\u001f192.168.1.50:9440\u001f--bind\u001f192.168.1.10\u001f--peer\u001f" + Pin + "\u001f--tls", captured, "exact ftx arguments reached the child");
+                    }
+                    finally
+                    {
+                        Environment.SetEnvironmentVariable("FAKEFTX_CAPTURE", previousCapture);
+                    }
+                }
+            });
+        }
+
+        private static readonly string[] ForbiddenTransferArguments = new string[]
+        {
+            "--to", "--advertise", "--vpn-only", "--quic", "--trust", "--clean-staging", "--name",
+            "--require-local-ip", "--firewall", "discover", "pair", "firewall", "interfaces"
+        };
+
+        private static void AssertNoWifiFlags(FtxCommand command)
+        {
+            foreach (string argument in command.Arguments)
+            {
+                Check.False(ForbiddenTransferArguments.Contains(argument, StringComparer.OrdinalIgnoreCase), "forbidden argument emitted: " + argument);
+            }
+        }
+
+        private static void RegisterNearbyAndOffer(TestSuite suite)
+        {
+            suite.Add("nearby + offer contract: exact discover args, FTX_NEARBY parsing, private same-subnet rules, advertise opt-in, offer consent args", delegate
+            {
+                using (TempDir temp = new TempDir("nearby-contract"))
+                {
+                    string engine = RequireEngine();
+                    EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "Local AppData"));
+                    FtxCommand discover = FtxCommandBuilder.BuildDiscoverNearby(engine, "192.168.1.10");
+                    Check.SequenceEqual(new string[] { "discover", "--nearby", "--bind", "192.168.1.10", "--timeout", "6" }, discover.Arguments, "exact explicit nearby discovery vector bound to one private Wi-Fi IPv4");
+                    Check.False(discover.RequestProgress, "discovery never receives FASTSHARE_PROGRESS");
+                    Check.False(discover.Arguments.Contains("--to") || discover.Arguments.Contains("--peer") || discover.Arguments.Contains("--advertise"), "discovery never connects, pins, or advertises");
+                    Check.Throws<ArgumentException>(delegate { FtxCommandBuilder.BuildDiscoverNearby(engine, ""); }, "discovery requires a concrete bind address");
+                    Check.Throws<ArgumentException>(delegate { FtxCommandBuilder.BuildDiscoverNearby(engine, "8.8.8.8"); }, "discovery rejects public bind address");
+                    Check.Throws<ArgumentException>(delegate { FtxCommandBuilder.BuildDiscoverNearby(engine, "127.0.0.1"); }, "discovery rejects loopback bind address");
+                    Check.Throws<ArgumentException>(delegate { FtxCommandBuilder.BuildDiscoverNearby(engine); }, "legacy unbound discovery overload fails clearly");
+
+                    DiscoveryOutputParser parser = new DiscoveryOutputParser();
+                    NearbyPeer peer = parser.ParseLine("FTX_NEARBY " + Pin.ToUpperInvariant() + " 192.168.1.44 9555");
+                    Check.True(peer != null && peer.Pin == Pin && peer.Ip == "192.168.1.44" && peer.Port == 9555, "valid FTX_NEARBY parsed and pin normalized");
+                    foreach (string line in new string[]
+                    {
+                        null, "", "FTX_NEARBY " + Pin + " 192.168.1.44", "FTX_NEARBY " + Pin + " 8.8.8.8 0", "FTX_NEARBY " + Pin + " 192.168.1.256 9440",
+                        "FTX_NEARBY short 192.168.1.44 9555", "FTX_NEARBY " + Pin + " 192.168.1.44 70000", "FTX_NEARBY " + Pin + " 192.168.1.44 9440 extra",
+                        "discovered phone at 192.168.1.44:9440", "identity fingerprint " + Pin
+                    })
+                    {
+                        Check.True(parser.ParseLine(line) == null, "non contract line ignored: " + (line ?? "<null>"));
+                    }
+
+                    // Nearby hints: private RFC1918 and same subnet as this PC only; never this PC itself.
+                    NearbyPeer good = new NearbyPeer { Pin = Pin, Ip = "192.168.1.44", Port = 9555 };
+                    string reason;
+                    Check.True(NearbyHintRules.TryValidate("192.168.1.10", "255.255.255.0", good, out reason), "private same /24 accepted: " + reason);
+                    Check.True(NearbyHintRules.TryValidate("10.20.1.5", "255.255.0.0", new NearbyPeer { Pin = Pin, Ip = "10.20.9.9", Port = 9440 }, out reason), "private same /16 accepted");
+                    Check.False(NearbyHintRules.TryValidate("192.168.1.10", "255.255.255.0", new NearbyPeer { Pin = Pin, Ip = "192.168.2.44", Port = 9555 }, out reason), "different subnet rejected");
+                    Check.False(NearbyHintRules.TryValidate("192.168.1.10", "255.255.255.0", new NearbyPeer { Pin = Pin, Ip = "8.8.8.8", Port = 9555 }, out reason), "public address rejected");
+                    Check.False(NearbyHintRules.TryValidate("192.168.1.10", "255.255.255.0", new NearbyPeer { Pin = Pin, Ip = "169.254.1.7", Port = 9555 }, out reason), "APIPA rejected");
+                    Check.False(NearbyHintRules.TryValidate("192.168.1.10", "255.255.255.0", new NearbyPeer { Pin = Pin, Ip = "192.168.1.10", Port = 9555 }, out reason), "this PC itself rejected");
+                    Check.False(NearbyHintRules.TryValidate("192.168.1.10", null, good, out reason), "missing subnet mask fails closed");
+                    Check.False(NearbyHintRules.TryValidate("192.168.1.10", "255.0.255.0", good, out reason), "non-contiguous mask rejected");
+                    Check.False(NearbyHintRules.TryValidate("8.8.4.4", "255.255.255.0", new NearbyPeer { Pin = Pin, Ip = "8.8.4.5", Port = 9440 }, out reason), "non-private local address fails closed");
+                    Check.False(NearbyHintRules.TryValidate("not-an-ip", "255.255.255.0", good, out reason), "invalid local address fails closed");
+                    Check.True(FastShareValidation.IsPrivateIPv4("10.0.0.1") && FastShareValidation.IsPrivateIPv4("172.16.0.1") && FastShareValidation.IsPrivateIPv4("172.31.255.254") && FastShareValidation.IsPrivateIPv4("192.168.0.1"), "RFC1918 ranges");
+                    Check.False(FastShareValidation.IsPrivateIPv4("172.32.0.1") || FastShareValidation.IsPrivateIPv4("172.15.0.1") || FastShareValidation.IsPrivateIPv4("8.8.8.8") || FastShareValidation.IsPrivateIPv4("127.0.0.1"), "non-private ranges rejected");
+                    string mask;
+                    LocalSubnet.TryGetSubnetMask("192.0.2.123", out mask);
+
+                    // Offer filename sanitization.
+                    Check.Equal("Report.pdf", FastShareValidation.SanitizeOfferFileName("../../evil/Report.pdf"), "path segments stripped, basename kept");
+                    Check.Equal("movie.bin", FastShareValidation.SanitizeOfferFileName("movies\\movie.bin"), "windows separator handled");
+                    Check.Equal("file", FastShareValidation.SanitizeOfferFileName("..\\..\\"), "empty leaf falls back");
+                    Check.Equal("badname", FastShareValidation.SanitizeOfferFileName("bad\u0000\u0001name:"), "control and invalid filename chars removed");
+                    Check.Equal("file", FastShareValidation.SanitizeOfferFileName("\u0000\u0001:?:\\/.."), "nothing usable left falls back to file");
+                    Check.Equal("ab", FastShareValidation.SanitizeOfferFileName("a\u200Bb"), "zero-width characters dropped");
+                    string longName = FastShareValidation.SanitizeOfferFileName(new string('x', 200) + ".bin");
+                    Check.True(longName.Length <= 80 && longName.EndsWith("\u2026", StringComparison.Ordinal), "long offer filenames bounded at 80 chars");
+
+                    // Receive command: always --confirm-offer; --advertise only when opted in on Wi-Fi LAN receive.
+                    string folder = Path.Combine(temp.Path, "Inbox");
+                    Directory.CreateDirectory(folder);
+                    TransferRequest receive = new TransferRequest { Kind = OperationKind.Receive, Transport = TransportKind.Wifi, LocalIp = "192.168.1.10", Port = 9440, PeerPin = Pin, DestinationDirectory = folder };
+                    TransferRequest normalized;
+                    string error;
+                    Check.True(FastShareValidation.TryNormalizeRequest(receive, out normalized, out error), "default receive normalizes");
+                    Check.False(normalized.Advertise, "visibility is off by default");
+                    FtxCommand quiet = FtxCommandBuilder.BuildReceive(normalized, paths, engine);
+                    Check.True(quiet.Arguments.Contains("--confirm-offer"), "GUI receive always requests offer consent");
+                    Check.False(quiet.Arguments.Contains("--advertise"), "receive is not advertised unless chosen");
+                    Check.Equal(quiet.Arguments.ToList().IndexOf("--confirm-offer"), quiet.Arguments.ToList().IndexOf("--peer") - 1, "--confirm-offer precedes --peer");
+
+                    receive.Advertise = true;
+                    Check.True(FastShareValidation.TryNormalizeRequest(receive, out normalized, out error), "visible receive normalizes");
+                    Check.True(normalized.Advertise, "Wi-Fi receive keeps explicit visibility choice");
+                    FtxCommand visible = FtxCommandBuilder.BuildReceive(normalized, paths, engine);
+                    int advertiseAt = visible.Arguments.ToList().IndexOf("--advertise");
+                    Check.True(advertiseAt >= 0, "opt-in Wi-Fi receive emits --advertise");
+                    Check.Equal("--name", visible.Arguments[advertiseAt + 1], "advertise receive sets a friendly Windows name");
+                    Check.Equal("FastShare-PC", visible.Arguments[advertiseAt + 2], "advertised Windows service name is FastShare-PC");
+                    Check.Equal(advertiseAt + 3, visible.Arguments.ToList().IndexOf("--confirm-offer"), "--advertise + --name sit before --confirm-offer");
+                    Check.False(visible.Arguments.Contains("--trust"), "advertised receive never adds trust");
+                    ConfirmationSummary hiddenSummary = FastShareValidation.BuildConfirmation(normalized);
+                    Check.Contains("visible to nearby phones", hiddenSummary.Address, "visible receive review says it is discoverable");
+                    Check.Contains("Accept or Decline", hiddenSummary.Behavior, "receive review explains mandatory offer consent");
+                    receive.Advertise = false;
+                    Check.True(FastShareValidation.TryNormalizeRequest(receive, out normalized, out error), "quiet receive re-normalizes");
+                    ConfirmationSummary quietSummary = FastShareValidation.BuildConfirmation(normalized);
+                    Check.Contains("not advertised", quietSummary.Address, "quiet receive review says it is not advertised");
+                    Check.Contains("Accept or Decline", quietSummary.Behavior, "quiet receive review still explains offer consent");
+
+                    TransferRequest sendWithAdvertise = new TransferRequest { Kind = OperationKind.Send, Transport = TransportKind.Wifi, LocalIp = "192.168.1.10", PeerIp = "192.168.1.50", Port = 9440, PeerPin = Pin, FilePath = Path.Combine(temp.Path, "x.bin"), Advertise = true };
+                    File.WriteAllText(sendWithAdvertise.FilePath, "x");
+                    Check.True(FastShareValidation.TryNormalizeRequest(sendWithAdvertise, out normalized, out error), "send with stray advertise normalizes");
+                    Check.False(normalized.Advertise, "send never advertises");
+                    Check.False(FtxCommandBuilder.BuildSend(normalized, paths, engine).Arguments.Contains("--advertise"), "send command never emits --advertise");
+                    Check.False(FtxCommandBuilder.BuildSend(normalized, paths, engine).Arguments.Contains("--confirm-offer"), "sender does not take receiver-only confirm-offer");
+                }
+            });
+
+            suite.Add("nearby subnet mask regression: IPAddress masks normalize with mask-specific contiguous validation (no host validation weakening, no NearbyMaskOverride)", delegate
+            {
+                Func<IEnumerable<LocalSubnet.InterfaceMaskEntry>> previous = LocalSubnet.InterfaceMaskSourceOverrideForTests;
+                try
+                {
+                    LocalSubnet.InterfaceMaskSourceOverrideForTests = delegate
+                    {
+                        return new LocalSubnet.InterfaceMaskEntry[]
+                        {
+                            new LocalSubnet.InterfaceMaskEntry("192.168.1.10", IPAddress.Parse("255.255.255.0"))
+                        };
+                    };
+                    string mask;
+                    Check.True(LocalSubnet.TryGetSubnetMask("192.168.1.10", out mask), "TryGetSubnetMask accepts an ordinary IPAddress /24 mask through the exact interface-mask path");
+                    Check.Equal("255.255.255.0", mask, "canonical dotted /24 mask returned");
+                    string reason;
+                    Check.True(NearbyHintRules.TryValidate("192.168.1.10", mask, new NearbyPeer { Pin = Pin, Ip = "192.168.1.44", Port = 9555 }, out reason), "same /24 peer accepted after local mask conversion: " + reason);
+                    Check.False(NearbyHintRules.TryValidate("192.168.1.10", mask, new NearbyPeer { Pin = Pin, Ip = "192.168.2.44", Port = 9555 }, out reason), "off-subnet peer rejected after local mask conversion");
+
+                    string converted;
+                    string convertError;
+                    Check.True(LocalSubnet.TryNormalizeMask(IPAddress.Parse("255.255.255.0"), out converted, out convertError) && converted == "255.255.255.0", "IPAddress mask conversion accepts leading 255 octets: " + convertError);
+                    foreach (string valid in new string[] { "255.0.0.0", "255.255.0.0", "255.255.255.0", "255.255.255.128", "255.255.255.192", "255.255.255.254", "255.255.255.255" })
+                    {
+                        string normalizedMask;
+                        string maskError;
+                        Check.True(NearbyHintRules.TryNormalizeSubnetMask(valid, out normalizedMask, out maskError), "contiguous mask accepted: " + valid + " (" + maskError + ")");
+                        Check.Equal(valid, normalizedMask, "mask normalized canonically: " + valid);
+                    }
+                    foreach (string invalid in new string[] { null, "", " ", "255.255.255", "255.255.255.256", "255.255.255.0.0", "255.255.255.01", "255.255.-1.0", "not-a-mask", "0.0.0.0", "255.0.255.0", "255.255.255.1", "127.255.255.0" })
+                    {
+                        string normalizedMask;
+                        string maskError;
+                        Check.False(NearbyHintRules.TryNormalizeSubnetMask(invalid, out normalizedMask, out maskError), "mask rejected: " + (invalid ?? "<null>"));
+                        Check.True(normalizedMask == null && !string.IsNullOrEmpty(maskError), "rejected mask has no normalized value and explains why: " + (invalid ?? "<null>"));
+                    }
+                    // Host validation must not be weakened to accommodate subnet masks.
+                    string host;
+                    string hostError;
+                    Check.False(FastShareValidation.TryNormalizeIPv4("255.255.255.0", out host, out hostError), "mask value still rejected by host validation");
+                    Check.False(FastShareValidation.TryNormalizeIPv4("255.255.255.255", out host, out hostError), "all-ones mask still rejected by host validation");
+                    Check.False(FastShareValidation.TryNormalizeIPv4("255.255.0.0", out host, out hostError), "binary-subnet /16 mask still rejected by host validation");
+
+                    LocalSubnet.InterfaceMaskSourceOverrideForTests = delegate
+                    {
+                        return new LocalSubnet.InterfaceMaskEntry[] { new LocalSubnet.InterfaceMaskEntry("192.168.1.10", IPAddress.Parse("0.0.0.0")) };
+                    };
+                    Check.False(LocalSubnet.TryGetSubnetMask("192.168.1.10", out mask), "zero IPAddress mask rejected");
+                    Check.True(mask == null, "no mask returned for zero mask");
+                    LocalSubnet.InterfaceMaskSourceOverrideForTests = delegate
+                    {
+                        return new LocalSubnet.InterfaceMaskEntry[] { new LocalSubnet.InterfaceMaskEntry("192.168.1.10", IPAddress.Parse("255.0.255.0")) };
+                    };
+                    Check.False(LocalSubnet.TryGetSubnetMask("192.168.1.10", out mask), "non-contiguous IPAddress mask rejected");
+                    LocalSubnet.InterfaceMaskSourceOverrideForTests = delegate
+                    {
+                        return new LocalSubnet.InterfaceMaskEntry[] { new LocalSubnet.InterfaceMaskEntry("192.168.1.10", IPAddress.Parse("255.255.255.0")) };
+                    };
+                    Check.False(LocalSubnet.TryGetSubnetMask("10.0.0.5", out mask), "mask only returned for the matching local interface address");
+                    Check.True(LocalSubnet.TryGetSubnetMask("192.168.1.10", out mask) && mask == "255.255.255.0", "exact TryGetSubnetMask -> IPAddress mask -> string path yields the canonical mask without NearbyMaskOverride");
+                }
+                finally
+                {
+                    LocalSubnet.InterfaceMaskSourceOverrideForTests = previous;
+                }
+            });
+        }
+
+        private static void RegisterDropFiles(TestSuite suite)
+        {
+            suite.Add("drop/startup file validation: one regular local file only; URLs, UNC network shares, folders, relative and missing paths ignored", delegate
+            {
+                using (TempDir temp = new TempDir("drop-validate"))
+                {
+                    string file = Path.Combine(temp.Path, "Report 2026.pdf");
+                    File.WriteAllText(file, "data");
+                    string full;
+                    string error;
+                    Check.True(FastShareValidation.TryValidateDroppedLocalFile(file, out full, out error), "regular local file accepted: " + error);
+                    Check.Equal(file, full, "path preserved");
+                    Check.False(FastShareValidation.TryValidateDroppedLocalFile(temp.Path, out full, out error), "folder rejected");
+                    Check.False(FastShareValidation.TryValidateDroppedLocalFile("Report 2026.pdf", out full, out error), "relative path rejected");
+                    Check.False(FastShareValidation.TryValidateDroppedLocalFile(".\\Report 2026.pdf", out full, out error), "relative dot path rejected");
+                    Check.False(FastShareValidation.TryValidateDroppedLocalFile("https://example.com/Report.pdf", out full, out error), "https URL rejected");
+                    Check.False(FastShareValidation.TryValidateDroppedLocalFile("file:///C:/Report.pdf", out full, out error), "file URL rejected");
+                    Check.False(FastShareValidation.TryValidateDroppedLocalFile("ftp://192.168.1.5/a.bin", out full, out error), "ftp URL rejected");
+                    Check.False(FastShareValidation.TryValidateDroppedLocalFile("\\\\server\\share\\Report.pdf", out full, out error), "UNC network share rejected");
+                    Check.Contains("Network", error, "UNC rejection explains network shares");
+                    Check.False(FastShareValidation.TryValidateDroppedLocalFile("\\\\?\\C:\\Report.pdf", out full, out error), "device-prefixed UNC path rejected");
+                    Check.False(FastShareValidation.TryValidateDroppedLocalFile("C:\\missing\\nope.bin", out full, out error), "missing local file rejected");
+                    Check.False(FastShareValidation.TryValidateDroppedLocalFile(file + "\0.txt", out full, out error), "NUL path rejected");
+                    Check.False(FastShareValidation.TryValidateDroppedLocalFile(null, out full, out error), "null rejected");
+                    Check.False(FastShareValidation.TryValidateDroppedLocalFile("   ", out full, out error), "blank rejected");
+                    Check.True(full == null, "rejected input produces no path");
+                }
+            });
+        }
+
+        private static void RegisterQrBitmap(TestSuite suite)
+        {
+            suite.Add("QR bitmap: Unicode half blocks decode to exact opaque black/white integral modules with quiet zone and no anti-aliasing", delegate
+            {
+                string[] lines = new string[] { "     ", " \u2588\u2580\u2584 ", " \u2584\u2588  ", "     " };
+                QrModuleMatrix matrix = QrBlockBitmap.DecodeLines(lines);
+                Check.True(matrix != null, "matrix decoded");
+                Check.Equal(5, matrix.Width, "module width from widest line");
+                Check.Equal(8, matrix.Height, "two module rows per Unicode line");
+                // Quiet top line (rows 0-1) and bottom line (rows 6-7, including its natural extra white bottom row).
+                for (int x = 0; x < 5; x++)
+                {
+                    Check.False(matrix.IsBlack(x, 0) || matrix.IsBlack(x, 1), "top quiet row white");
+                    Check.False(matrix.IsBlack(x, 6) || matrix.IsBlack(x, 7), "bottom quiet row (and extra white bottom row) white");
+                    Check.False(matrix.IsBlack(0, 2) || matrix.IsBlack(0, 3) || matrix.IsBlack(4, 2) || matrix.IsBlack(4, 3), "left/right quiet columns white");
+                }
+                // line 1: " █▀▄ " occupies module rows 2 (top) and 3 (bottom)
+                Check.True(matrix.IsBlack(1, 2) && matrix.IsBlack(1, 3), "U+2588 full block is black/black");
+                Check.True(matrix.IsBlack(2, 2) && !matrix.IsBlack(2, 3), "U+2580 upper half is black top / white bottom");
+                Check.True(!matrix.IsBlack(3, 2) && matrix.IsBlack(3, 3), "U+2584 lower half is white top / black bottom");
+                // line 2: " ▄█  " occupies rows 4 (top) and 5 (bottom)
+                Check.True(!matrix.IsBlack(1, 4) && matrix.IsBlack(1, 5), "second line U+2584");
+                Check.True(matrix.IsBlack(2, 4) && matrix.IsBlack(2, 5), "second line U+2588");
+                Check.False(matrix.IsBlack(3, 4) || matrix.IsBlack(3, 5), "space stays white/white");
+                Check.True(QrBlockBitmap.DecodeLines(null) == null && QrBlockBitmap.DecodeLines(new string[0]) == null, "empty input gives no matrix");
+
+                Check.Equal(5, QrBlockBitmap.ModulePixelsForDpi(96.0), "96 DPI module size");
+                Check.Equal(8, QrBlockBitmap.ModulePixelsForDpi(144.0), "144 DPI module size is integral device pixels");
+                Check.Equal(6, QrBlockBitmap.ModulePixelsForDpi(120.0), "120 DPI module size");
+                Check.Equal(10, QrBlockBitmap.ModulePixelsForDpi(192.0), "192 DPI module size");
+                Check.Equal(5, QrBlockBitmap.ModulePixelsForDpi(double.NaN), "invalid DPI falls back safely");
+
+                const int module = 4;
+                System.Windows.Media.Imaging.BitmapSource bitmap = QrBlockBitmap.Render(matrix, module, 96.0);
+                Check.Equal(5 * module, bitmap.PixelWidth, "bitmap pixel width = modules * module pixels");
+                Check.Equal(8 * module, bitmap.PixelHeight, "bitmap pixel height = modules * module pixels");
+                Check.Equal(System.Windows.Media.PixelFormats.Bgra32, bitmap.Format, "opaque Bgra32 format");
+                Near(96.0, bitmap.DpiX, 0.001, "bitmap DPI");
+                int stride = bitmap.PixelWidth * 4;
+                byte[] pixels = new byte[stride * bitmap.PixelHeight];
+                bitmap.CopyPixels(pixels, stride, 0);
+                for (int my = 0; my < matrix.Height; my++)
+                {
+                    for (int mx = 0; mx < matrix.Width; mx++)
+                    {
+                        bool expectedBlack = matrix.IsBlack(mx, my);
+                        for (int dy = 0; dy < module; dy++)
+                        {
+                            for (int dx = 0; dx < module; dx++)
+                            {
+                                int p = (my * module + dy) * stride + (mx * module + dx) * 4;
+                                byte b = pixels[p], g = pixels[p + 1], r = pixels[p + 2], a = pixels[p + 3];
+                                byte expected = expectedBlack ? (byte)0x00 : (byte)0xFF;
+                                if (b != expected || g != expected || r != expected || a != 0xFF)
+                                {
+                                    throw new Exception("QR pixel is not exact opaque black/white at module (" + mx + "," + my + ")");
+                                }
+                            }
+                        }
+                    }
+                }
+                int blackPixels = 0;
+                for (int i = 0; i < pixels.Length; i += 4)
+                {
+                    if (pixels[i] == 0) blackPixels++;
+                }
+                // Each Unicode row encodes two module rows: line1 has 4 black modules (full=2, upper=1, lower=1), line2 has 3 (lower=1, full=2).
+                Check.Equal(7 * module * module, blackPixels, "black pixels equal 7 exact module blocks");
+            });
+        }
+
+        private static InterfaceAddressSnapshot OfflineWifi(string name, OperationalStatus status, string ip, string mask, params string[] gateways)
+        {
+            InterfaceAddressSnapshot snapshot = new InterfaceAddressSnapshot();
+            snapshot.Name = name;
+            snapshot.Type = NetworkInterfaceType.Wireless80211;
+            snapshot.Status = status;
+            if (!string.IsNullOrEmpty(ip))
+            {
+                snapshot.Ipv4Addresses.Add(ip);
+                snapshot.Ipv4Masks.Add(mask ?? string.Empty);
+            }
+            if (gateways != null)
+            {
+                foreach (string gateway in gateways) snapshot.Gateways.Add(gateway);
+            }
+            return snapshot;
+        }
+
+        private static void RegisterOfflineWifi(TestSuite suite)
+        {
+            suite.Add("Offline Wi-Fi: NIC metadata requires one active private Wi-Fi IPv4 with valid /8../30 subnet and at most one unambiguous on-link private gateway hint", delegate
+            {
+                OfflineWifiInfo info;
+                string reason;
+                Check.Equal("255.255.255.0", FastShareValidation.PrefixToMask(24), "prefix 24 mask");
+                Check.Equal("255.0.0.0", FastShareValidation.PrefixToMask(8), "prefix 8 mask");
+                Check.Equal("255.255.255.252", FastShareValidation.PrefixToMask(30), "prefix 30 mask");
+                Check.Equal(24, FastShareValidation.MaskToPrefix("255.255.255.0"), "mask to prefix /24");
+                Check.Equal(16, FastShareValidation.MaskToPrefix("255.255.0.0"), "mask to prefix /16");
+                Check.Equal(-1, FastShareValidation.MaskToPrefix("255.0.255.0"), "non-contiguous mask invalid");
+                Check.Equal(-1, FastShareValidation.MaskToPrefix("nonsense"), "garbage mask invalid");
+                Check.True(FastShareValidation.IsInSubnet("192.168.43.25", "192.168.43.12", 24), "same /24");
+                Check.False(FastShareValidation.IsInSubnet("192.168.44.25", "192.168.43.12", 24), "different /24");
+                Check.False(FastShareValidation.IsInSubnet("192.168.43.25", "192.168.43.12", 7), "prefix outside 8..30 rejected");
+                Check.False(FastShareValidation.IsInSubnet("192.168.43.25", "192.168.43.12", 31), "prefix 31 rejected");
+
+                // Unique active private Wi-Fi + single on-link private gateway -> hint.
+                Check.True(OfflineWifiDetector.Select(new InterfaceAddressSnapshot[] { OfflineWifi("Wi-Fi", OperationalStatus.Up, "192.168.43.12", "255.255.255.0", "192.168.43.1", "192.168.43.1") }, out info, out reason), "single Wi-Fi with one gateway hint: " + reason);
+                Check.Equal("192.168.43.12", info.LocalIp, "local IP");
+                Check.Equal(24, info.PrefixLength, "prefix");
+                Check.Equal("255.255.255.0", info.SubnetMask, "mask");
+                Check.Equal("192.168.43.1", info.GatewayHint, "duplicate gateway entries collapse to one hint");
+                Check.Equal("192.168.43.12/24", info.Describe(), "description excludes SSID");
+
+                Check.True(OfflineWifiDetector.Select(new InterfaceAddressSnapshot[] { OfflineWifi("Wi-Fi", OperationalStatus.Up, "172.20.10.2", "255.255.0.0") }, out info, out reason), "/16 without gateway allowed: " + reason);
+                Check.Equal(16, info.PrefixLength, "/16 prefix");
+                Check.True(info.GatewayHint == null, "no gateway means no hint (QR/Find nearby path still available in normal flow)");
+
+                // Gateways that are not on-link private are not hints.
+                Check.True(OfflineWifiDetector.Select(new InterfaceAddressSnapshot[] { OfflineWifi("Wi-Fi", OperationalStatus.Up, "192.168.43.12", "255.255.255.0", "192.168.44.1") }, out info, out reason) && info.GatewayHint == null, "off-subnet gateway ignored");
+                Check.True(OfflineWifiDetector.Select(new InterfaceAddressSnapshot[] { OfflineWifi("Wi-Fi", OperationalStatus.Up, "192.168.43.12", "255.255.255.0", "8.8.8.8") }, out info, out reason) && info.GatewayHint == null, "public gateway ignored");
+                Check.True(OfflineWifiDetector.Select(new InterfaceAddressSnapshot[] { OfflineWifi("Wi-Fi", OperationalStatus.Up, "192.168.43.12", "255.255.255.0", "192.168.43.12") }, out info, out reason) && info.GatewayHint == null, "gateway equal to local address ignored");
+
+                // Ambiguity and invalid networks fail closed.
+                Check.False(OfflineWifiDetector.Select(new InterfaceAddressSnapshot[] { OfflineWifi("Wi-Fi", OperationalStatus.Up, "192.168.43.12", "255.255.255.0", "192.168.43.1", "192.168.43.254") }, out info, out reason), "two on-link gateways fail closed");
+                Check.Contains("gateway", reason, "ambiguous gateway reason");
+                Check.False(OfflineWifiDetector.Select(new InterfaceAddressSnapshot[] { OfflineWifi("Wi-Fi", OperationalStatus.Up, "192.168.43.12", "255.255.255.0", "192.168.43.1"), OfflineWifi("Wi-Fi 2", OperationalStatus.Up, "192.168.44.12", "255.255.255.0") }, out info, out reason), "two active Wi-Fi addresses fail closed");
+                Check.False(OfflineWifiDetector.Select(new InterfaceAddressSnapshot[] { OfflineWifi("Wi-Fi", OperationalStatus.Up, "192.168.43.12", "255.255.255.0"), OfflineWifi("Wi-Fi 3", OperationalStatus.Up, "10.0.0.5", "255.255.255.0") }, out info, out reason), "two interfaces fail closed");
+                Check.False(OfflineWifiDetector.Select(new InterfaceAddressSnapshot[] { OfflineWifi("Wi-Fi", OperationalStatus.Up, "8.8.4.4", "255.255.255.0", "8.8.4.1") }, out info, out reason), "non-private Wi-Fi address fails closed");
+                Check.False(OfflineWifiDetector.Select(new InterfaceAddressSnapshot[] { OfflineWifi("Wi-Fi", OperationalStatus.Up, "169.254.3.4", "255.255.0.0") }, out info, out reason), "APIPA fails closed");
+                Check.False(OfflineWifiDetector.Select(new InterfaceAddressSnapshot[] { OfflineWifi("Wi-Fi", OperationalStatus.Down, "192.168.43.12", "255.255.255.0") }, out info, out reason), "down Wi-Fi ignored");
+                Check.False(OfflineWifiDetector.Select(new InterfaceAddressSnapshot[] { OfflineWifi("Wi-Fi", OperationalStatus.Up, "", "255.255.255.0") }, out info, out reason), "Wi-Fi without address fails closed");
+                Check.False(OfflineWifiDetector.Select(new InterfaceAddressSnapshot[] { OfflineWifi("Wi-Fi", OperationalStatus.Up, "192.168.43.12", "255.255.255.254", "192.168.43.1") }, out info, out reason), "/31 prefix rejected");
+                Check.False(OfflineWifiDetector.Select(new InterfaceAddressSnapshot[] { OfflineWifi("Wi-Fi", OperationalStatus.Up, "192.168.43.12", "254.0.0.0", "192.168.43.1") }, out info, out reason), "/7 prefix rejected");
+                Check.False(OfflineWifiDetector.Select(new InterfaceAddressSnapshot[] { OfflineWifi("Wi-Fi", OperationalStatus.Up, "192.168.43.12", "", "192.168.43.1") }, out info, out reason), "missing mask fails closed");
+                Check.False(OfflineWifiDetector.Select(new InterfaceAddressSnapshot[] { OfflineWifi("Wi-Fi", OperationalStatus.Up, "192.168.43.12", "255.0.255.0", "192.168.43.1") }, out info, out reason), "non-contiguous mask fails closed");
+                Check.False(OfflineWifiDetector.Select(new InterfaceAddressSnapshot[0], out info, out reason), "no interfaces fails closed");
+                InterfaceAddressSnapshot ethernet = new InterfaceAddressSnapshot { Name = "Ethernet", Type = NetworkInterfaceType.Ethernet, Status = OperationalStatus.Up, Ipv4Addresses = new List<string> { "192.168.1.10" }, Ipv4Masks = new List<string> { "255.255.255.0" } };
+                Check.False(OfflineWifiDetector.Select(new InterfaceAddressSnapshot[] { ethernet }, out info, out reason), "ethernet is not offline Wi-Fi");
+                Check.True(OfflineWifiDetector.Select(new InterfaceAddressSnapshot[] { ethernet, OfflineWifi("Wi-Fi", OperationalStatus.Up, "192.168.43.12", "255.255.255.0", "192.168.43.1") }, out info, out reason), "ethernet does not block a single Wi-Fi offline candidate");
+
+                // Production reader uses only .NET NIC metadata and never throws.
+                OfflineWifiDetector production = new OfflineWifiDetector();
+                OfflineWifiInfo realInfo;
+                string realReason;
+                production.TryDetect(out realInfo, out realReason);
+            });
+
+            suite.Add("Offline Wi-Fi contract: prefix 8..30, Wi-Fi only, strict engine guard flags on offline send/receive only, never --advertise offline", delegate
+            {
+                using (TempDir temp = new TempDir("offline-contract"))
+                {
+                    string engine = RequireEngine();
+                    string file = Path.Combine(temp.Path, "payload.bin");
+                    File.WriteAllText(file, "data");
+                    string folder = Path.Combine(temp.Path, "Inbox");
+                    Directory.CreateDirectory(folder);
+                    EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "Local AppData"));
+
+                    TransferRequest rawSend = new TransferRequest { Kind = OperationKind.Send, Transport = TransportKind.Wifi, Offline = true, OfflinePrefix = 24, PeerIp = "192.168.43.1", LocalIp = "192.168.43.12", Port = 9440, PhonePort = 0, PeerPin = Pin, FilePath = file };
+                    TransferRequest normalized;
+                    string error;
+                    Check.True(FastShareValidation.TryNormalizeRequest(rawSend, out normalized, out error), "offline send normalizes: " + error);
+                    Check.True(normalized.Offline && normalized.OfflinePrefix == 24, "offline flag and prefix kept");
+                    FtxCommand send = FtxCommandBuilder.BuildSend(normalized, paths, engine);
+                    Check.SequenceEqual(new string[]
+                    {
+                        "send", "--connect", "192.168.43.1:9440", "--bind", "192.168.43.12",
+                        "--require-local-ip", "192.168.43.12", "--offline-prefix", "24",
+                        "--peer", Pin, "--tls", "--identity", paths.IdentityDirectory, "--journal", paths.SendJournal, "--", file
+                    }, send.Arguments, "offline send carries mandatory --require-local-ip and --offline-prefix");
+                    Check.True(send.RequestProgress, "offline send still opts into progress");
+                    Check.False(send.Arguments.Contains("--advertise"), "offline send never advertises");
+
+                    TransferRequest rawReceive = new TransferRequest { Kind = OperationKind.Receive, Transport = TransportKind.Wifi, Offline = true, OfflinePrefix = 24, LocalIp = "192.168.43.12", Port = 9440, PhonePort = 0, Advertise = true, PeerPin = Pin, DestinationDirectory = folder };
+                    TransferRequest normalizedReceive;
+                    Check.True(FastShareValidation.TryNormalizeRequest(rawReceive, out normalizedReceive, out error), "offline receive normalizes: " + error);
+                    Check.False(normalizedReceive.Advertise, "offline receive forces Advertise off even if requested");
+                    FtxCommand receive = FtxCommandBuilder.BuildReceive(normalizedReceive, paths, engine);
+                    Check.SequenceEqual(new string[]
+                    {
+                        "receive", "--listen", "192.168.43.12:9440", "--out", folder, "--collision", "rename", "--confirm-offer",
+                        "--require-local-ip", "192.168.43.12", "--offline-prefix", "24",
+                        "--peer", Pin, "--tls", "--identity", paths.IdentityDirectory, "--journal", paths.ReceiveJournal
+                    }, receive.Arguments, "offline receive: confirm-offer + strict guard, never --advertise");
+                    Check.False(receive.Arguments.Contains("--advertise"), "offline receive never advertises");
+
+                    // Prefix bounds 8..30.
+                    foreach (int badPrefix in new int[] { 0, 1, 4, 7, 31, 32, -1 })
+                    {
+                        rawSend.OfflinePrefix = badPrefix;
+                        Check.False(FastShareValidation.TryNormalizeRequest(rawSend, out normalized, out error), "offline prefix rejected outside 8..30: " + badPrefix);
+                        Check.StartsWith("Offline prefix", error, "prefix error prefix");
+                    }
+                    rawSend.OfflinePrefix = 8;
+                    Check.True(FastShareValidation.TryNormalizeRequest(rawSend, out normalized, out error), "prefix 8 accepted");
+                    rawSend.OfflinePrefix = 30;
+                    rawSend.PeerIp = "192.168.43.13";
+                    Check.True(FastShareValidation.TryNormalizeRequest(rawSend, out normalized, out error), "prefix 30 accepted (host inside /30? same network check uses only prefix bits)");
+                    rawSend.OfflinePrefix = 24;
+                    rawSend.PeerIp = "192.168.43.1";
+
+                    // Strict scope: Wi-Fi only, private local, peer inside subnet.
+                    rawSend.Transport = TransportKind.Usb;
+                    Check.False(FastShareValidation.TryNormalizeRequest(rawSend, out normalized, out error), "offline USB rejected");
+                    Check.Contains("never USB", error, "offline USB error");
+                    rawSend.Transport = TransportKind.Wifi;
+                    rawSend.PeerIp = "192.168.1.77";
+                    Check.False(FastShareValidation.TryNormalizeRequest(rawSend, out normalized, out error), "peer outside offline subnet rejected");
+                    Check.Contains("outside this PC", error, "subnet rejection explains scope");
+                    rawSend.PeerIp = "192.168.43.1";
+                    rawSend.LocalIp = "8.8.4.4";
+                    Check.False(FastShareValidation.TryNormalizeRequest(rawSend, out normalized, out error), "non-private offline local address rejected");
+                    rawSend.LocalIp = "192.168.43.12";
+                    rawSend.OfflinePrefix = 25;
+                    rawSend.PeerIp = "192.168.43.200";
+                    Check.False(FastShareValidation.TryNormalizeRequest(rawSend, out normalized, out error), "peer outside the local /25 subnet rejected even though it shares the /24");
+                    Check.Contains("outside this PC", error, "subnet rejection explains scope");
+                    rawSend.OfflinePrefix = 24;
+
+                    // Normal LAN behavior unchanged: no offline or require-local-ip flags.
+                    TransferRequest normalSend = new TransferRequest { Kind = OperationKind.Send, Transport = TransportKind.Wifi, Offline = false, OfflinePrefix = 24, PeerIp = "192.168.1.77", LocalIp = "192.168.1.10", Port = 9440, PeerPin = Pin, FilePath = file };
+                    TransferRequest normalizedNormal;
+                    Check.True(FastShareValidation.TryNormalizeRequest(normalSend, out normalizedNormal, out error), "normal send normalizes");
+                    Check.False(normalizedNormal.Offline, "normal send not offline");
+                    Check.Equal(0, normalizedNormal.OfflinePrefix, "stray offline prefix dropped for normal send");
+                    FtxCommand normalSendCommand = FtxCommandBuilder.BuildSend(normalizedNormal, paths, engine);
+                    Check.False(normalSendCommand.Arguments.Contains("--require-local-ip") || normalSendCommand.Arguments.Contains("--offline-prefix"), "normal send never emits offline guard flags");
+                    TransferRequest normalReceive = new TransferRequest { Kind = OperationKind.Receive, Transport = TransportKind.Wifi, LocalIp = "192.168.1.10", Port = 9440, PeerPin = Pin, DestinationDirectory = folder };
+                    TransferRequest normalizedNormalReceive;
+                    Check.True(FastShareValidation.TryNormalizeRequest(normalReceive, out normalizedNormalReceive, out error), "normal receive normalizes");
+                    FtxCommand normalReceiveCommand = FtxCommandBuilder.BuildReceive(normalizedNormalReceive, paths, engine);
+                    Check.False(normalReceiveCommand.Arguments.Contains("--require-local-ip") || normalReceiveCommand.Arguments.Contains("--offline-prefix"), "normal receive never emits offline guard flags");
+                    normalReceive.Advertise = true;
+                    TransferRequest visibleNormal;
+                    Check.True(FastShareValidation.TryNormalizeRequest(normalReceive, out visibleNormal, out error) && FtxCommandBuilder.BuildReceive(visibleNormal, paths, engine).Arguments.Contains("--advertise"), "normal LAN visibility advertising unchanged");
+
+                    // Review wording: offline + pinned TLS + offer + no settings changes.
+                    rawSend.Transport = TransportKind.Wifi;
+                    rawSend.Offline = true;
+                    rawSend.OfflinePrefix = 24;
+                    rawSend.PeerIp = "192.168.43.1";
+                    rawSend.LocalIp = "192.168.43.12";
+                    rawSend.PeerPin = Pin;
+                    rawSend.FilePath = file;
+                    Check.True(FastShareValidation.TryNormalizeRequest(rawSend, out normalized, out error), "offline send re-normalizes for review: " + error);
+                    ConfirmationSummary offlineSendSummary = FastShareValidation.BuildConfirmation(normalized);
+                    Check.Equal("Send this file over Offline Wi-Fi?", offlineSendSummary.Headline, "offline send review headline");
+                    Check.Contains("Offline Wi-Fi", offlineSendSummary.Address, "offline send address states Offline Wi-Fi");
+                    Check.Contains("--require-local-ip 192.168.43.12 --offline-prefix 24", offlineSendSummary.Address, "offline send review names the strict guard");
+                    Check.Contains("rejects any peer outside this /24 subnet", offlineSendSummary.Behavior, "offline send review states peer subnet enforcement");
+                    Check.Contains("firewall", offlineSendSummary.Notice, "notice keeps firewall statement");
+                    Check.Contains("changes no Wi-Fi profile, VPN, route, or firewall setting", offlineSendSummary.Notice, "offline notice states no network setting changes");
+                    ConfirmationSummary offlineReceiveSummary = FastShareValidation.BuildConfirmation(normalizedReceive);
+                    Check.Equal("Start listening over Offline Wi-Fi?", offlineReceiveSummary.Headline, "offline receive review headline");
+                    Check.Contains("not advertised", offlineReceiveSummary.Address, "offline receive never advertises");
+                    Check.Contains("--require-local-ip 192.168.43.12 --offline-prefix 24", offlineReceiveSummary.Address, "offline receive review names strict guard");
+                    Check.Contains("Accept or Decline", offlineReceiveSummary.Behavior, "offline receive keeps mandatory offer consent");
+                    Check.Contains("rejects any sender outside this /24 subnet", offlineReceiveSummary.Behavior, "offline receive peer subnet enforcement");
+                }
+            });
+        }
+
+        private static string RequireEngine()
+        {
+            string engine = EngineLocator.Resolve();
+            Check.True(engine != null && File.Exists(engine), "bin-next\\ftx.exe should exist next to the test executable");
+            Check.Equal("ftx.exe", Path.GetFileName(engine), "resolved engine file name");
+            return engine;
+        }
+
+        private static void Near(double expected, double actual, double tolerance, string label)
+        {
+            Check.True(Math.Abs(expected - actual) <= tolerance, string.Format(CultureInfo.InvariantCulture, "{0}: expected {1} (+/-{2}) but was {3}", label, expected, tolerance, actual));
+        }
+    }
+}
