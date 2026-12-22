@@ -1,0 +1,914 @@
+"""One-shot guarded Direct lab trial composition (library only, no CLI).
+
+This module is offline-safe at import time: it defines classes/functions only,
+starts no process, opens no socket, touches no device and creates no ledger.
+A trusted caller explicitly constructs the trial with already-started resources
+and invokes run_direct_lab_trial(...) / DirectLabTrial.run() once.
+
+Composition (all resources are supplied by the caller; nothing is issued,
+granted, armed, discovered, provisioned or replaced here):
+  * calibrated, started FastMonitorManager and previously warmed, started
+    PreservationLiveProvider (the same two objects are used for qualification,
+    supervisor fast monitoring and live preservation collection throughout);
+  * externally supplied actual liveness observer and actual restoration
+    observer bound to that provider (no fallback liveness authorization);
+  * external single-use RoleLease and matching BridgeAuthorization for
+    Android GO configuration B1-C only;
+  * user-provided FileConsent, explicit OS selection callable, explicit
+    Windows foreground app PID/path, USB Android serial and lab base.apk path,
+    and an existing private Ledger (never created or provisioned here);
+  * optional BridgePolicy/WatchdogPolicy objects used unchanged.
+
+Restoration integration:
+  * prepare_baseline() is called once before dispatch and must return True;
+  * start() is called once after qualification and before dispatch;
+  * a thin live_collector wrapper invokes mark_cleanup_complete() exactly once
+    on the first "restoration" phase. DirectWatchdog only calls that phase after
+    both bridge cleanup steps verified, and the wrapper also checks the live
+    watchdog state when available. It then waits a bounded time, derived from
+    the unchanged watchdog policy collector timeout, for a fresh post-cleanup
+    observer sample before delegating to provider("restoration").
+  * Missing observers/lifecycle methods, failed baseline/boundary, unknown
+    qualification, timeout or unverified cleanup/restoration fail closed.
+
+Qualification gate:
+  direct_qualification.assess(manager, provider) is called with exactly those
+  two objects. Because its API is not finalized, success is decided by an
+  explicit strict predicate (qualification_report_ok) that accepts only the
+  known "direct-qualification/1" report shape with ok/qualified True, no
+  failures, 100 pairs/observations, all failure counters zero and bounded
+  timing values. Missing, None, unexpected or unknown fields are rejected.
+"""
+from __future__ import annotations
+
+import math
+import os
+import threading
+import time
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, Callable
+
+import direct_qualification
+from direct_android_transport import ANDROID_PACKAGE
+from direct_bridge import (
+    AndroidRunAsBridgeTransport,
+    BridgeAuthorization,
+    BridgePolicy,
+    DirectBridgeSupervisor,
+    WindowsDirectBridgeTransport,
+    default_watchdog_policy,
+    validate_usb_serial,
+)
+from direct_fast_monitor import DIRECT_LAB_FOREGROUND_APP, FastMonitorManager
+from direct_file_live import LiveFile, peer_reference
+from direct_file_session import FileConsent, Stop
+from direct_java_mailbox import (
+    AndroidJavaFileMailboxSession,
+    AndroidJavaRadioMailboxSession,
+    validate_lab_apk_path,
+)
+from direct_ledger import Ledger
+from direct_preservation_live import PreservationLiveProvider
+from direct_watchdog import LEASE_SCOPE, ROLE_ANDROID_GO, RoleLease, WatchdogPolicy
+
+__all__ = [
+    "DirectLabTrial",
+    "LabTrialError",
+    "SCHEMA",
+    "qualification_report_ok",
+    "run_direct_lab_trial",
+]
+
+SCHEMA = "direct-lab-trial/1"
+ALLOWED_CONFIG = "B1-C"
+ALLOWED_ROLE = ROLE_ANDROID_GO
+ALLOWED_STAGE = "B1"
+MAX_FOREGROUND_PID = 0xFFFFFFFF
+MAX_CONSENT_WINDOW_S = 180.0
+RESTORATION_WAIT_MARGIN_S = 0.03
+
+_QUALIFICATION_TOP_KEYS = frozenset({
+    "schema", "ok", "qualified", "failure", "failure_reason", "failures",
+    "pairs", "provider_observations", "p99_ms", "max_ms", "max_collection_ms",
+    "collection_ms", "counts", "timings", "limits",
+})
+_QUALIFICATION_COUNT_KEYS = frozenset({
+    "required_pairs", "provider_calls", "provider_observations",
+    "invalid_samples", "stale_samples", "duplicate_samples",
+    "collection_exceeded", "watchdog_failures", "wifi_validation_failures",
+    "location_failures", "timeouts", "poll_iterations", "pairs", "guard_pairs",
+    "reconciled", "android_pairs", "windows_pairs", "failures",
+})
+_QUALIFICATION_ZERO_COUNTS = (
+    "invalid_samples", "stale_samples", "duplicate_samples",
+    "collection_exceeded", "watchdog_failures", "wifi_validation_failures",
+    "location_failures", "timeouts", "failures",
+)
+_QUALIFICATION_LIMITS = {
+    "pairs": 100,
+    "pair_age_p99_ms": 250,
+    "pair_age_max_ms_exclusive": 500,
+    "collection_max_ms": 100,
+    "provider_age_max_ms_exclusive": 500,
+}
+
+
+class LabTrialError(RuntimeError):
+    """Fail-closed trial precondition/verification error with a fixed code."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def _require(condition: Any, code: str) -> None:
+    if not condition:
+        raise LabTrialError(code)
+
+
+def _is_int(value: Any) -> bool:
+    return type(value) is int
+
+
+def _is_number(value: Any) -> bool:
+    return type(value) in (int, float) and math.isfinite(float(value))
+
+
+def _norm_path(value: Any) -> str | None:
+    if not isinstance(value, (str, Path)):
+        return None
+    text = str(value)
+    if not text.strip() or "\x00" in text:
+        return None
+    try:
+        candidate = Path(text)
+        if not candidate.is_absolute():
+            return None
+        return os.path.normcase(os.path.normpath(str(candidate)))
+    except (TypeError, ValueError, OSError):
+        return None
+
+
+def _mapping_exact(value: Any, keys: frozenset[str]) -> bool:
+    return isinstance(value, Mapping) and set(value.keys()) == keys
+
+
+def _qualification_failure(report: Any) -> str | None:
+    """Explicit strict success predicate for the non-final assess() API."""
+    try:
+        if not isinstance(report, Mapping):
+            return "report_invalid"
+        if set(report.keys()) != _QUALIFICATION_TOP_KEYS:
+            return "report_unknown_fields"
+        if report.get("schema") != "direct-qualification/1":
+            return "schema_unknown"
+        if report.get("ok") is not True or report.get("qualified") is not True:
+            return "not_qualified"
+        if report.get("failure") is not None or report.get("failure_reason") is not None:
+            return "failure_present"
+        failures = report.get("failures")
+        if type(failures) is not list or failures != []:
+            return "failures_present"
+        if not _is_int(report.get("pairs")) or report.get("pairs") != 100:
+            return "pairs_invalid"
+        if (not _is_int(report.get("provider_observations"))
+                or report.get("provider_observations") != 100):
+            return "provider_observations_invalid"
+
+        p99 = report.get("p99_ms")
+        maximum = report.get("max_ms")
+        max_collection = report.get("max_collection_ms")
+        if not _is_number(p99) or not 0.0 <= float(p99) <= 250.0:
+            return "p99_invalid"
+        if not _is_number(maximum) or not 0.0 <= float(maximum) < 500.0:
+            return "max_age_invalid"
+        if not _is_number(max_collection) or not 0.0 <= float(max_collection) <= 100.0:
+            return "max_collection_invalid"
+
+        collection = report.get("collection_ms")
+        if not _mapping_exact(collection, frozenset({"android", "windows"})):
+            return "collection_invalid"
+        for name in ("android", "windows"):
+            value = collection.get(name)
+            if not _is_number(value) or not 0.0 <= float(value) <= 100.0:
+                return "collection_invalid"
+
+        counts = report.get("counts")
+        if not _mapping_exact(counts, _QUALIFICATION_COUNT_KEYS):
+            return "counts_unknown_fields"
+        for key, expected in (
+            ("required_pairs", 100), ("provider_observations", 100),
+            ("pairs", 100), ("guard_pairs", 100), ("reconciled", 100),
+            ("android_pairs", 100), ("windows_pairs", 100), ("failures", 0),
+        ):
+            if not _is_int(counts.get(key)) or counts.get(key) != expected:
+                return "counts_invalid"
+        for key in _QUALIFICATION_ZERO_COUNTS:
+            if not _is_int(counts.get(key)) or counts.get(key) != 0:
+                return "counts_failure_nonzero"
+        if not _is_int(counts.get("provider_calls")) or counts["provider_calls"] < 100:
+            return "counts_invalid"
+        if not _is_int(counts.get("poll_iterations")) or counts["poll_iterations"] < 100:
+            return "counts_invalid"
+
+        timings = report.get("timings")
+        if not _mapping_exact(timings, frozenset({"pair_age_ms", "collection_ms"})):
+            return "timings_invalid"
+        pair_age = timings.get("pair_age_ms")
+        if not _mapping_exact(pair_age, frozenset({"p99", "max"})):
+            return "timings_invalid"
+        if pair_age.get("p99") != p99 or pair_age.get("max") != maximum:
+            return "timings_invalid"
+        timing_collection = timings.get("collection_ms")
+        if not _mapping_exact(timing_collection, frozenset({"android", "windows"})):
+            return "timings_invalid"
+        for name in ("android", "windows"):
+            if timing_collection.get(name) != collection.get(name):
+                return "timings_invalid"
+
+        limits = report.get("limits")
+        if not _mapping_exact(limits, frozenset(_QUALIFICATION_LIMITS)):
+            return "limits_unknown_fields"
+        for key, expected in _QUALIFICATION_LIMITS.items():
+            if not _is_int(limits.get(key)) or limits.get(key) != expected:
+                return "limits_invalid"
+        return None
+    except Exception:
+        return "report_invalid"
+
+
+def qualification_report_ok(report: Any) -> bool:
+    """Return True only for the exact known successful qualification report."""
+    return _qualification_failure(report) is None
+
+
+class _RestorationCollector:
+    """Thin live_collector wrapper owning the one-time restoration boundary.
+
+    All phases delegate to the same provider object.  On the first
+    "restoration" phase (which DirectWatchdog invokes only after cleanup is
+    verified) it invokes restoration_observer.mark_cleanup_complete() once,
+    then waits at most a bounded budget derived from the unchanged watchdog
+    policy collector timeout for a fresh post-cleanup observer sample.
+    """
+
+    def __init__(
+        self,
+        *,
+        provider: PreservationLiveProvider,
+        observer: Callable[..., Any],
+        policy: WatchdogPolicy,
+        bridge_getter: Callable[[], Any],
+    ) -> None:
+        self._provider = provider
+        self._observer = observer
+        self._policy = policy
+        self._bridge_getter = bridge_getter
+        self._lock = threading.Lock()
+        self.boundary_calls = 0
+        self.restoration_calls = 0
+        self.wait_calls = 0
+        self.wait_ready_result: bool | None = None
+        self.wait_budget_s: float | None = None
+        self.mark_result: Any = None
+
+    def _wait_budget(self) -> float:
+        provider_reserve = (
+            float(getattr(self._provider, "_max_wait_s", 0.5))
+            + float(getattr(self._provider, "_callback_timeout_s", 0.2))
+        )
+        budget = (
+            float(self._policy.collector_timeout_s)
+            - provider_reserve
+            - RESTORATION_WAIT_MARGIN_S
+        )
+        return max(0.0, budget)
+
+    def __call__(self, phase: str) -> Any:
+        if phase != "restoration":
+            return self._provider(phase)
+
+        with self._lock:
+            self.restoration_calls += 1
+            first = self.boundary_calls == 0
+            if first:
+                self.boundary_calls = 1
+
+        if first:
+            bridge = self._bridge_getter()
+            watchdog = getattr(bridge, "_watchdog", None) if bridge is not None else None
+            if watchdog is not None:
+                state = getattr(watchdog, "state", None)
+                state_value = getattr(state, "value", state)
+                if (state_value != "restoration"
+                        or getattr(watchdog, "_cleanup_verified", None) is not True):
+                    raise LabTrialError("restoration_before_cleanup_verified")
+            result = self._observer.mark_cleanup_complete()
+            self.mark_result = result
+            if result is not True:
+                raise LabTrialError("restoration_boundary_failed")
+            budget = self._wait_budget()
+            self.wait_budget_s = budget
+            if budget > 0.0:
+                self.wait_calls += 1
+                ready = self._observer.wait_ready(budget)
+                self.wait_ready_result = ready is True
+            else:
+                self.wait_ready_result = False
+        return self._provider(phase)
+
+
+class DirectLabTrial:
+    """Single-use context manager composing one B1-C Direct lab trial."""
+
+    def __init__(
+        self,
+        *,
+        manager: FastMonitorManager,
+        provider: PreservationLiveProvider,
+        liveness_observer: Callable[..., Any],
+        restoration_observer: Callable[..., Any],
+        lease: RoleLease,
+        authorization: BridgeAuthorization,
+        consent: FileConsent,
+        ledger: Ledger,
+        confirm_selection: Callable[..., Any],
+        adb_path: str,
+        serial: str,
+        lab_apk_path: str,
+        windows_peer_id: str,
+        windows_foreground_pid: int,
+        windows_foreground_app_path: str | Path,
+        bridge_policy: BridgePolicy | None = None,
+        watchdog_policy: WatchdogPolicy | None = None,
+        cancel_event: Any = None,
+    ) -> None:
+        self.manager = manager
+        self.provider = provider
+        self.liveness_observer = liveness_observer
+        self.restoration_observer = restoration_observer
+        self.lease = lease
+        self.authorization = authorization
+        self.consent = consent
+        self.ledger = ledger
+        self.confirm_selection = confirm_selection
+        self.adb_path = adb_path
+        self.serial = serial
+        self.lab_apk_path = lab_apk_path
+        self.windows_peer_id = windows_peer_id
+        self.windows_foreground_pid = windows_foreground_pid
+        self.windows_foreground_app_path = windows_foreground_app_path
+        self.bridge_policy = bridge_policy
+        self.watchdog_policy = watchdog_policy
+        self.cancel_event = cancel_event
+
+        self._used = False
+        self._depth = 0
+        self._cleaned = False
+        self._cleanup_errors: list[str] = []
+        self._transports: dict[str, Any] = {}
+        self._bridge: DirectBridgeSupervisor | None = None
+        self._collector: _RestorationCollector | None = None
+        self._live_file: LiveFile | None = None
+        self._effective_policy: WatchdogPolicy | None = None
+        self._qualification: dict[str, Any] | None = None
+        self._observer_prepared = False
+        self._observer_started = False
+        self._selection_calls = 0
+        self.report: dict[str, Any] | None = None
+
+    # -- context management / one-shot lifecycle ---------------------------
+
+    def __enter__(self) -> "DirectLabTrial":
+        self._depth += 1
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+        self._depth -= 1
+        if self._depth <= 0:
+            self._depth = 0
+            self._cleanup()
+            if exc_type is None and self._cleanup_errors:
+                raise LabTrialError("trial_cleanup_failed")
+        return False
+
+    def _close_best_effort(self, code: str, target: Any, method: str = "close") -> None:
+        if target is None:
+            return
+        closer = getattr(target, method, None)
+        if not callable(closer):
+            return
+        try:
+            closer()
+        except Exception as exc:
+            self._cleanup_errors.append(code + ":" + type(exc).__name__)
+
+    def _cleanup(self) -> None:
+        if self._cleaned:
+            return
+        self._cleaned = True
+        live = self._live_file
+        if live is not None:
+            channels = getattr(live, "channels", None)
+            if isinstance(channels, Mapping):
+                for name in ("windows", "android"):
+                    self._close_best_effort("channel_close_failed:" + name, channels.get(name))
+        for name in ("android", "windows"):
+            self._close_best_effort("transport_close_failed:" + name, self._transports.get(name))
+        self._close_best_effort("provider_close_failed", self.provider)
+        self._close_best_effort("manager_close_failed", self.manager)
+        self._close_best_effort("restoration_close_failed", self.restoration_observer)
+
+    def run(self) -> dict[str, Any]:
+        if self._depth <= 0:
+            with self:
+                return self.run()
+        return self._run_once()
+
+    # -- validation ---------------------------------------------------------
+
+    def _validate_common_types(self) -> None:
+        _require(isinstance(self.manager, FastMonitorManager), "manager_invalid")
+        _require(isinstance(self.provider, PreservationLiveProvider), "provider_invalid")
+        _require(isinstance(self.authorization, BridgeAuthorization), "authorization_invalid")
+        _require(isinstance(self.lease, RoleLease), "lease_invalid")
+        _require(isinstance(self.consent, FileConsent), "consent_invalid")
+        _require(isinstance(self.ledger, Ledger), "ledger_invalid")
+        _require(callable(self.confirm_selection), "selection_callback_required")
+        if self.bridge_policy is not None:
+            _require(isinstance(self.bridge_policy, BridgePolicy), "bridge_policy_invalid")
+        if self.watchdog_policy is not None:
+            _require(isinstance(self.watchdog_policy, WatchdogPolicy), "watchdog_policy_invalid")
+        if self.cancel_event is not None:
+            _require(callable(getattr(self.cancel_event, "is_set", None)), "cancel_event_invalid")
+
+    def _validate_config_and_binding(self) -> None:
+        now = time.monotonic()
+        authorization = self.authorization
+        lease = self.lease
+        consent = self.consent
+        _require(authorization.config == ALLOWED_CONFIG, "config_not_permitted")
+        _require(authorization.role == ALLOWED_ROLE, "authorization_role_mismatch")
+        _require(authorization.connection_only is True, "authorization_not_connection_only")
+        _require(authorization.payload_permitted is False, "authorization_payload_not_permitted")
+        _require(authorization.stage_c_eligible is False, "authorization_stage_c_not_eligible")
+        _require(isinstance(authorization.approval_reference, str)
+                 and authorization.approval_reference.strip() != "",
+                 "authorization_approval_reference_missing")
+
+        _require(lease.role == ALLOWED_ROLE, "lease_role_mismatch")
+        _require(lease.scope == LEASE_SCOPE, "lease_scope_not_allowed")
+        _require(lease.stage == ALLOWED_STAGE, "lease_stage_mismatch")
+        _require(lease.stage_c_eligible is False, "lease_stage_c_not_eligible")
+        _require(isinstance(lease.approval_reference, str)
+                 and lease.approval_reference.strip() != ""
+                 and lease.approval_reference == authorization.approval_reference,
+                 "approval_reference_mismatch")
+        _require(isinstance(lease.lease_id, str) and lease.lease_id.strip() != "", "lease_id_missing")
+        _require(isinstance(lease.issuer, str) and lease.issuer.strip() != "", "lease_issuer_missing")
+        _require(lease.consumed is False, "lease_already_consumed")
+        _require(lease.revoked is False, "lease_revoked")
+        _require(not lease.is_expired(now) and lease.remaining_s(now) > 0.0, "lease_expired")
+
+        _require(consent.config == ALLOWED_CONFIG, "consent_config_not_permitted")
+        _require(consent.sender in ("android", "windows"), "consent_sender_invalid")
+        remaining = consent.expires - now
+        _require(0.0 < remaining <= MAX_CONSENT_WINDOW_S, "consent_expiry_window_invalid")
+
+        _require(self.ledger.config == ALLOWED_CONFIG, "ledger_config_mismatch")
+        try:
+            self.ledger.totals()
+        except Exception:
+            raise LabTrialError("ledger_unavailable") from None
+
+    def _validate_observers(self) -> None:
+        _require(callable(self.liveness_observer), "liveness_observer_required")
+        _require(callable(self.restoration_observer), "restoration_observer_required")
+        for method in ("prepare_baseline", "start", "mark_cleanup_complete", "wait_ready"):
+            _require(callable(getattr(self.restoration_observer, method, None)),
+                     "restoration_observer_" + method + "_required")
+
+        slot = getattr(self.provider, "_liveness_slot", None)
+        _require(slot is not None and getattr(slot, "func", None) is self.liveness_observer,
+                 "liveness_observer_not_bound")
+        _require(getattr(self.provider, "_liveness_authorization", None) is None,
+                 "liveness_fallback_not_allowed")
+        _require(getattr(self.provider, "_restoration_observer", None) is self.restoration_observer,
+                 "restoration_observer_not_bound")
+
+        try:
+            report = self.provider.report()
+        except Exception:
+            raise LabTrialError("provider_report_unavailable") from None
+        _require(isinstance(report, Mapping), "provider_report_invalid")
+        _require(report.get("started") is True and report.get("closed") is False,
+                 "provider_not_running")
+        tcp = report.get("tcp_controls")
+        _require(isinstance(tcp, Mapping) and tcp.get("status") == "frozen",
+                 "provider_not_warmed")
+        elapsed = report.get("warmup_elapsed_ms")
+        required = report.get("min_warmup_s")
+        _require(_is_int(elapsed) and _is_number(required)
+                 and float(elapsed) + 1e-9 >= float(required) * 1000.0,
+                 "provider_not_warmed")
+        callbacks = report.get("callbacks")
+        _require(isinstance(callbacks, Mapping), "provider_callbacks_unverified")
+        liveness_cb = callbacks.get("liveness")
+        _require(isinstance(liveness_cb, Mapping) and liveness_cb.get("configured") is True,
+                 "liveness_callback_not_configured")
+        _require(callbacks.get("restoration_configured") is True,
+                 "restoration_callback_not_configured")
+        _require(getattr(self.provider, "_fast_monitor", None) is self.manager,
+                 "provider_manager_mismatch")
+        _require(_is_number(getattr(self.provider, "_max_wait_s", None))
+                 and _is_number(getattr(self.provider, "_callback_timeout_s", None)),
+                 "provider_timing_unavailable")
+
+    def _validate_manager(self) -> None:
+        manager = self.manager
+        _require(manager.started is True and manager.closed is False, "manager_not_running")
+        _require(manager.failure_reason is None, "manager_failed")
+        _require(manager.healthy is True and manager.ready is True, "manager_unhealthy")
+        guards = manager.guards
+        _require(isinstance(guards, Mapping)
+                 and set(guards.keys()) == {"android", "windows"},
+                 "manager_guards_invalid")
+        for name in ("android", "windows"):
+            guard = guards[name]
+            try:
+                report = guard.report()
+            except Exception:
+                raise LabTrialError("guard_report_unavailable:" + name) from None
+            _require(isinstance(report, Mapping), "guard_report_invalid:" + name)
+            _require(report.get("started") is True and report.get("closed") is False,
+                     "guard_not_running:" + name)
+            _require(report.get("failure_reason") is None and report.get("faulted") is not True,
+                     "guard_failed:" + name)
+            _require(report.get("healthy") is True and report.get("ready") is True,
+                     "guard_unhealthy:" + name)
+            _require(_is_int(report.get("clock_offset_ms")), "guard_not_calibrated:" + name)
+
+    def _validate_android_binding(self) -> None:
+        _require(isinstance(self.adb_path, str) and self.adb_path.strip() != ""
+                 and "\x00" not in self.adb_path, "android_adb_path_invalid")
+        try:
+            validate_usb_serial(self.serial)
+        except Exception as exc:
+            raise LabTrialError(getattr(exc, "code", "android_serial_invalid")) from None
+        try:
+            validated_apk = validate_lab_apk_path(self.lab_apk_path)
+        except Exception as exc:
+            raise LabTrialError(getattr(exc, "code", "android_lab_apk_path_invalid")) from None
+        _require(validated_apk == self.lab_apk_path, "android_lab_apk_path_invalid")
+        _require(getattr(self.provider, "_adb_path", None) == self.adb_path,
+                 "provider_adb_path_mismatch")
+        _require(getattr(self.provider, "_android_serial", None) == self.serial,
+                 "provider_android_serial_mismatch")
+        try:
+            args = self.manager.guards["android"].consumer.args
+        except Exception:
+            args = None
+        _require(isinstance(args, (list, tuple)) and len(args) >= 4
+                 and list(args[:4]) == [self.adb_path, "-d", "-s", self.serial],
+                 "manager_android_selection_unverified")
+        _require(ANDROID_PACKAGE in args, "manager_android_package_unverified")
+
+    def _validate_windows_binding(self) -> None:
+        pid = self.windows_foreground_pid
+        _require(_is_int(pid) and 0 < pid <= MAX_FOREGROUND_PID,
+                 "windows_foreground_pid_invalid")
+        expected = _norm_path(DIRECT_LAB_FOREGROUND_APP)
+        supplied = _norm_path(self.windows_foreground_app_path)
+        _require(expected is not None and supplied is not None and supplied == expected,
+                 "windows_foreground_app_path_invalid")
+        _require(getattr(self.provider, "_windows_foreground_pid", None) == pid,
+                 "provider_windows_pid_mismatch")
+        provider_path = _norm_path(getattr(self.provider, "_windows_foreground_app_path", None))
+        _require(provider_path is not None and provider_path == expected,
+                 "provider_windows_app_path_mismatch")
+        try:
+            args = list(self.manager.guards["windows"].consumer.args)
+        except Exception:
+            args = None
+        _require(isinstance(args, list), "manager_windows_selection_unverified")
+        _require("--verify-association" in args, "manager_windows_association_unverified")
+        _require("--foreground-pid" in args
+                 and args[args.index("--foreground-pid") + 1:args.index("--foreground-pid") + 2]
+                 == [str(pid)], "manager_windows_pid_mismatch")
+        _require("--foreground-app-path" in args, "manager_windows_app_path_mismatch")
+        index = args.index("--foreground-app-path")
+        _require(index + 1 < len(args)
+                 and _norm_path(args[index + 1]) == expected,
+                 "manager_windows_app_path_mismatch")
+
+    def _validate_selection(self) -> None:
+        peer_id = self.windows_peer_id
+        _require(isinstance(peer_id, str) and peer_id.strip() != ""
+                 and len(peer_id) <= 512 and "\x00" not in peer_id,
+                 "windows_peer_id_invalid")
+        expected = peer_reference(
+            self.consent.session, ALLOWED_CONFIG, self.serial, peer_id
+        )
+        _require(self.consent.peer_reference == expected, "selection_peer_reference_mismatch")
+
+    def _validate_static(self) -> None:
+        self._validate_common_types()
+        self._validate_config_and_binding()
+        self._validate_observers()
+        self._validate_manager()
+        self._validate_android_binding()
+        self._validate_windows_binding()
+        self._validate_selection()
+        self._effective_policy = (
+            self.watchdog_policy if self.watchdog_policy is not None
+            else default_watchdog_policy()
+        )
+
+    # -- composition steps --------------------------------------------------
+
+    def _build_bridge(self) -> None:
+        android = AndroidRunAsBridgeTransport(
+            adb_path=self.adb_path, serial=self.serial, lab_apk_path=self.lab_apk_path,
+        )
+        self._transports["android"] = android
+        windows = WindowsDirectBridgeTransport(
+            foreground_pid=self.windows_foreground_pid,
+            foreground_app_path=DIRECT_LAB_FOREGROUND_APP,
+            verify_association=True,
+        )
+        self._transports["windows"] = windows
+
+        _require(isinstance(android, AndroidRunAsBridgeTransport), "android_transport_invalid")
+        session = getattr(android, "_session", None)
+        _require(isinstance(session, AndroidJavaRadioMailboxSession),
+                 "android_radio_java_session_required")
+        _require(android._clock_session is session, "android_radio_clock_not_persistent_java")
+        _require(getattr(android, "_serial", None) == self.serial
+                 and getattr(android, "_adb_path", None) == self.adb_path
+                 and getattr(android, "_lab_apk_path", None) == self.lab_apk_path,
+                 "android_radio_binding_mismatch")
+        _require(getattr(session, "_mode", None) == "radio"
+                 and getattr(session, "_lab_apk_path", None) == self.lab_apk_path
+                 and getattr(session, "_adb_path", None) == self.adb_path
+                 and getattr(session, "_serial", None) == self.serial,
+                 "android_radio_java_session_unverified")
+        try:
+            tokens = session.process_args()
+        except Exception:
+            tokens = None
+        _require(isinstance(tokens, list) and len(tokens) >= 7
+                 and tokens[:7] == [self.adb_path, "-d", "-s", self.serial,
+                                    "shell", "run-as", ANDROID_PACKAGE]
+                 and "app_process" in tokens[-1]
+                 and self.lab_apk_path in tokens[-1],
+                 "android_radio_java_session_unverified")
+
+        _require(isinstance(windows, WindowsDirectBridgeTransport), "windows_transport_invalid")
+        try:
+            host_args = list(windows._host_args)
+        except Exception:
+            host_args = None
+        expected_path = _norm_path(DIRECT_LAB_FOREGROUND_APP)
+        _require(isinstance(host_args, list)
+                 and "--verify-association" in host_args
+                 and "--foreground-pid" in host_args
+                 and "--foreground-app-path" in host_args,
+                 "windows_transport_selection_unverified")
+        pid_index = host_args.index("--foreground-pid")
+        path_index = host_args.index("--foreground-app-path")
+        _require(pid_index + 1 < len(host_args)
+                 and host_args[pid_index + 1] == str(self.windows_foreground_pid),
+                 "windows_transport_pid_mismatch")
+        _require(path_index + 1 < len(host_args)
+                 and _norm_path(host_args[path_index + 1]) == expected_path,
+                 "windows_transport_app_path_mismatch")
+
+        collector = _RestorationCollector(
+            provider=self.provider,
+            observer=self.restoration_observer,
+            policy=self._effective_policy,
+            bridge_getter=lambda: self._bridge,
+        )
+        self._collector = collector
+        bridge = DirectBridgeSupervisor(
+            config=ALLOWED_CONFIG,
+            authorization=self.authorization,
+            lease=self.lease,
+            live_collector=collector,
+            transports={"android": android, "windows": windows},
+            windows_peer_id=self.windows_peer_id,
+            android_client_peer_mac="",
+            bridge_policy=self.bridge_policy,
+            policy=self._effective_policy,
+            cancel_event=self.cancel_event,
+            session_id=self.consent.session,
+            fast_monitor=self.manager,
+        )
+        self._bridge = bridge
+        _require(isinstance(bridge, DirectBridgeSupervisor), "supervisor_invalid")
+        _require(bridge.config == ALLOWED_CONFIG and bridge.session == self.consent.session,
+                 "supervisor_binding_mismatch")
+        _require(getattr(bridge, "_fast_monitor", None) is self.manager,
+                 "manager_replaced")
+        _require(getattr(bridge, "_live_collector", None) is collector,
+                 "collector_replaced")
+        _require(getattr(bridge, "_transports", {}).get("android") is android
+                 and getattr(bridge, "_transports", {}).get("windows") is windows,
+                 "transport_replaced")
+
+    def _prepare_restoration_baseline(self) -> None:
+        _require(self._observer_prepared is False, "restoration_baseline_already_prepared")
+        self._observer_prepared = True
+        try:
+            prepared = self.restoration_observer.prepare_baseline()
+        except Exception:
+            raise LabTrialError("restoration_baseline_failed") from None
+        _require(prepared is True, "restoration_baseline_unavailable")
+
+    def _qualify(self) -> None:
+        try:
+            report = direct_qualification.assess(self.manager, self.provider)
+        except Exception:
+            raise LabTrialError("qualification_assess_failed") from None
+        failure = _qualification_failure(report)
+        _require(failure is None, "qualification_failed:" + str(failure))
+        self._qualification = report
+
+    def _start_restoration(self) -> None:
+        _require(self._observer_prepared is True, "restoration_baseline_missing")
+        _require(self._observer_started is False, "restoration_already_started")
+        self._observer_started = True
+        try:
+            result = self.restoration_observer.start()
+        except Exception:
+            raise LabTrialError("restoration_start_failed") from None
+        _require(result is not False, "restoration_start_failed")
+
+    def _build_live_file(self) -> None:
+        calls = self._selection_calls
+
+        def selection_wrapper(consent: Any, serial: Any, windows_peer_id: Any) -> Any:
+            self._selection_calls += 1
+            return self.confirm_selection(consent, serial, windows_peer_id)
+
+        live = LiveFile(
+            self._bridge,
+            self.consent,
+            self.ledger,
+            serial=self.serial,
+            adb_path=self.adb_path,
+            confirm_selection=selection_wrapper,
+        )
+        self._live_file = live
+        _require(self._selection_calls == calls + 1, "selection_callback_not_verified")
+        _require(live.bridge is self._bridge and live.consent is self.consent,
+                 "live_file_binding_mismatch")
+
+        channels = getattr(live, "channels", None)
+        _require(isinstance(channels, Mapping), "live_channels_missing")
+        android_channel = channels.get("android")
+        _require(android_channel is not None, "live_android_channel_missing")
+        file_clock = getattr(android_channel, "clock", None)
+        file_pipe = getattr(android_channel, "pipe", None)
+        _require(file_clock is not None and file_clock is file_pipe
+                 and isinstance(file_clock, AndroidJavaFileMailboxSession),
+                 "android_file_java_session_required")
+        _require(getattr(file_clock, "_mode", None) == "file"
+                 and getattr(file_clock, "_lab_apk_path", None) == self.lab_apk_path
+                 and getattr(file_clock, "_adb_path", None) == self.adb_path
+                 and getattr(file_clock, "_serial", None) == self.serial,
+                 "android_file_java_session_unverified")
+        _require(file_clock is not self._transports["android"]._session,
+                 "android_mailboxes_shared")
+
+    def _final_pre_dispatch_checks(self) -> None:
+        now = time.monotonic()
+        _require(self.lease.consumed is False and self.lease.revoked is False,
+                 "lease_not_available")
+        _require(not self.lease.is_expired(now) and self.lease.remaining_s(now) > 0.0,
+                 "lease_expired")
+        _require(now < self.consent.expires
+                 and 0.0 < self.consent.expires - now <= MAX_CONSENT_WINDOW_S,
+                 "consent_expired")
+        _require(self.manager.healthy is True and self.manager.ready is True
+                 and self.manager.failure_reason is None,
+                 "manager_unhealthy")
+        _require(self.provider.started is True and self.provider.closed is False,
+                 "provider_not_running")
+        _require(self._observer_prepared is True and self._observer_started is True,
+                 "restoration_observer_not_prepared")
+
+    # -- execution / report -------------------------------------------------
+
+    def _verify_and_build_report(self, result: Any) -> dict[str, Any]:
+        _require(isinstance(result, Mapping), "transfer_result_invalid")
+        _require(result.get("signatures_verified") is True
+                 and result.get("direct_counters_verified") is True,
+                 "transfer_result_unverified")
+        live = self._live_file
+        live_report = getattr(live, "report", None) if live is not None else None
+        _require(isinstance(live_report, Mapping), "bridge_report_missing")
+        _require(live_report.get("ok") is True, "bridge_report_not_ok")
+        _require(live_report.get("config") == ALLOWED_CONFIG
+                 and live_report.get("session") == self.consent.session,
+                 "bridge_report_binding_mismatch")
+        bridge_section = live_report.get("bridge")
+        cleanup = bridge_section.get("cleanup") if isinstance(bridge_section, Mapping) else None
+        _require(isinstance(cleanup, Mapping)
+                 and cleanup.get("cleanup_verified") is True,
+                 "bridge_cleanup_unverified")
+        restoration = live_report.get("restoration")
+        _require(isinstance(restoration, Mapping)
+                 and restoration.get("verified") is True,
+                 "restoration_unverified")
+        collector = self._collector
+        _require(collector is not None and collector.boundary_calls == 1
+                 and collector.mark_result is True,
+                 "restoration_boundary_not_invoked_once")
+        _require(self._observer_prepared is True and self._observer_started is True,
+                 "restoration_observer_not_prepared")
+        return {
+            "schema": SCHEMA,
+            "ok": True,
+            "config": ALLOWED_CONFIG,
+            "role": ALLOWED_ROLE,
+            "session": self.consent.session,
+            "transfer": dict(result),
+            "bridge": live_report,
+            "qualification": self._qualification,
+            "restoration": {
+                "baseline_prepared": True,
+                "background_started": True,
+                "cleanup_boundary_calls": collector.boundary_calls,
+                "wait_calls": collector.wait_calls,
+                "wait_ready": collector.wait_ready_result,
+                "wait_budget_s": collector.wait_budget_s,
+                "verified": True,
+            },
+            "cleanup": {
+                "cleanup_verified": True,
+                "cleanup_errors": [],
+            },
+        }
+
+    def _run_once(self) -> dict[str, Any]:
+        if self._used:
+            raise LabTrialError("trial_already_run")
+        self._used = True
+        self._validate_static()
+        self._build_bridge()
+        self._prepare_restoration_baseline()
+        self._qualify()
+        self._start_restoration()
+        self._build_live_file()
+        self._final_pre_dispatch_checks()
+        result = self._live_file.run()
+        report = self._verify_and_build_report(result)
+        self.report = report
+        return report
+
+
+def run_direct_lab_trial(
+    *,
+    manager: FastMonitorManager,
+    provider: PreservationLiveProvider,
+    liveness_observer: Callable[..., Any],
+    restoration_observer: Callable[..., Any],
+    lease: RoleLease,
+    authorization: BridgeAuthorization,
+    consent: FileConsent,
+    ledger: Ledger,
+    confirm_selection: Callable[..., Any],
+    adb_path: str,
+    serial: str,
+    lab_apk_path: str,
+    windows_peer_id: str,
+    windows_foreground_pid: int,
+    windows_foreground_app_path: str | Path,
+    bridge_policy: BridgePolicy | None = None,
+    watchdog_policy: WatchdogPolicy | None = None,
+    cancel_event: Any = None,
+) -> dict[str, Any]:
+    """Run exactly one B1-C Direct lab trial; returns the redacted report."""
+    with DirectLabTrial(
+        manager=manager,
+        provider=provider,
+        liveness_observer=liveness_observer,
+        restoration_observer=restoration_observer,
+        lease=lease,
+        authorization=authorization,
+        consent=consent,
+        ledger=ledger,
+        confirm_selection=confirm_selection,
+        adb_path=adb_path,
+        serial=serial,
+        lab_apk_path=lab_apk_path,
+        windows_peer_id=windows_peer_id,
+        windows_foreground_pid=windows_foreground_pid,
+        windows_foreground_app_path=windows_foreground_app_path,
+        bridge_policy=bridge_policy,
+        watchdog_policy=watchdog_policy,
+        cancel_event=cancel_event,
+    ) as trial:
+        return trial.run()
