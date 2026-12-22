@@ -231,7 +231,8 @@ public final class WifiDirectBridgeActivity extends Activity {
                         + "debug foreground service (connected devices + location types) with an "
                         + "ongoing visible notification and Stop action. Before starting, enable "
                         + "in Android Settings yourself: Precise location while using the app, "
-                        + "Location, and Notifications for this debug lab. The app never grants "
+                        + "Location, and Notifications for this debug lab, including the "
+                        + "FastShare Direct lab channel. The app never grants "
                         + "permissions, never asks for background location and never requests "
                         + "GPS fixes. The service owns the radio bridge, preservation monitor, "
                         + "file worker and selection state while this screen pauses, goes to the "
@@ -845,6 +846,7 @@ public final class WifiDirectBridgeActivity extends Activity {
                 if (WifiDirectLabPolicy.BLOCKER_PRECISE_LOCATION.equals(lastStop)
                         || WifiDirectLabPolicy.BLOCKER_LOCATION_DISABLED.equals(lastStop)
                         || WifiDirectLabPolicy.BLOCKER_NOTIFICATIONS_DISABLED.equals(lastStop)
+                        || WifiDirectLabPolicy.BLOCKER_NOTIFICATION_CHANNEL_BLOCKED.equals(lastStop)
                         || WifiDirectLabPolicy.BLOCKER_NEARBY_NOT_GRANTED.equals(lastStop)
                         || WifiDirectLabPolicy.BLOCKER_LOCAL_NETWORK_NOT_GRANTED.equals(lastStop)) {
                     out.append(format(WifiDirectLabPolicy.explanation(lastStop) + "\n"));

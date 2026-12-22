@@ -958,6 +958,7 @@ class WindowsNativeReader:
         self._expected_location = expected_windows_location
         self._wlan: Any = None
         self._lock = threading.RLock()
+        self._worker_tracker: Any = None
 
     # -- WLAN --------------------------------------------------------------
     def _ensure_wlan(self) -> Any:
@@ -1229,11 +1230,15 @@ class WindowsNativeReader:
         if self._foreground_pid is None:
             return {"status": "unknown", "reason": "worker_unknown", "state": "unknown"}
         try:
-            from direct_lab_focus import windows_worker_active
+            from direct_lab_focus import WindowsWorkerTracker, windows_worker_active
         except Exception:
             return {"status": "unknown", "reason": "worker_unknown", "state": "unknown"}
         try:
-            active = windows_worker_active(self._foreground_pid)
+            if self._worker_tracker is None:
+                self._worker_tracker = WindowsWorkerTracker()
+            active = windows_worker_active(
+                self._foreground_pid, tracker=self._worker_tracker
+            )
         except Exception:
             return {"status": "unknown", "reason": "worker_unknown", "state": "unknown"}
         if active is True:
@@ -1949,17 +1954,33 @@ def _normalize_windows_raw(
     foreground = lc._raw_state_section(raw, "foreground", "state", {"foreground", "background"})
     if "activity" in raw or type(raw.get("active")) is bool:
         if "activity" in raw:
-            activity = lc._raw_state_section(raw, "activity", "state", {"active", "inactive"})
-            if activity.get("status") != "ok":
-                section = raw.get("activity")
-                if isinstance(section, Mapping):
-                    reason = section.get("reason")
-                    if reason in ("worker_inactive", "worker_unknown"):
-                        activity = lc._unknown_entry(reason) | {"state": "unknown"}
+            section = raw.get("activity")
+            if isinstance(section, Mapping):
+                raw_status = section.get("status")
+                raw_state = section.get("state")
+                reason = section.get("reason")
+                if raw_status in ("ok", "observed") and raw_state in ("active", "inactive"):
+                    if raw_state == "active" and reason in (None, "ok", ""):
+                        activity = lc._status_entry("ok") | {"state": "active"}
+                    else:
+                        code = reason if reason in ("worker_inactive", "worker_unknown") else (
+                            "worker_inactive" if raw_state == "inactive" else "worker_unknown")
+                        # Preserve the observed state for diagnostics and exact
+                        # watchdog reasons, but fail the activity object closed.
+                        activity = lc._unknown_entry(code) | {"state": raw_state}
+                else:
+                    code = reason if reason in ("worker_inactive", "worker_unknown") else "worker_unknown"
+                    activity = lc._unknown_entry(code) | {"state": "unknown"}
+            else:
+                activity = lc._unknown_entry("worker_unknown") | {"state": "unknown"}
         else:
-            activity = lc._status_entry("ok") | {
-                "state": "active" if raw.get("active") else "inactive"
-            }
+            active_raw = raw.get("active")
+            activity = (lc._status_entry("ok") | {
+                "state": "active" if active_raw else "inactive"
+            }) if active_raw is True else (
+                lc._unknown_entry("worker_inactive") | {"state": "inactive"}
+                if active_raw is False else (lc._unknown_entry("worker_unknown") | {"state": "unknown"})
+            )
     else:
         activity = None
     location = lc._raw_state_section(raw, "location", "mode", {"off", "on"})
@@ -3269,17 +3290,22 @@ class PreservationLiveProvider:
             )
         activity_public: dict[str, Any] | None = None
         if any(entry is not None for entry in activity_platform.values()):
-            def _act_state(entry: Mapping[str, Any] | None) -> str:
+            def _act_known(entry: Mapping[str, Any] | None) -> bool:
                 if not isinstance(entry, Mapping):
-                    return "unknown"
-                if entry.get("status") not in ("ok", "observed"):
+                    return False
+                if entry.get("status") in ("ok", "observed"):
+                    return entry.get("state") in ("active", "inactive")
+                # Preserve a known inactive worker as an exact failure reason
+                # even when its evidence status is unknown/fail-closed.
+                return (entry.get("state") == "inactive"
+                        and entry.get("reason") == "worker_inactive")
+
+            def _act_state(entry: Mapping[str, Any] | None) -> str:
+                if not _act_known(entry):
                     return "unknown"
                 state = entry.get("state")
                 return state if state in ("active", "inactive") else "unknown"
-            act_ok = all(
-                isinstance(entry, Mapping) and entry.get("status") in ("ok", "observed")
-                for entry in activity_platform.values()
-            )
+            act_ok = all(_act_known(entry) for entry in activity_platform.values())
             activity_public = {
                 "status": "observed" if act_ok else "unknown",
                 "android": _act_state(activity_platform["android"]),
@@ -3796,7 +3822,7 @@ class PreservationLiveProvider:
             last_frame = copy.deepcopy(self._last_android_frame_meta)
             if snap is not None:
                 age_ms = max(0, int(round((float(self._clock()) - float(snap["oldest_at"])) * 1000.0)))
-                fresh = age_ms <= self._max_age_ms
+                fresh = age_ms <= self._max_age_ms and snap.get("passive_ready") is True
         prior_passive_fresh = self._prior_snapshot_passive_fresh(snap)
         warmup_elapsed = self._warmup_elapsed_s()
         with self._tcp_lock:

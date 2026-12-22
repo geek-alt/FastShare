@@ -22,6 +22,7 @@ final class WifiDirectLabPolicy {
     static final String BLOCKER_PRECISE_LOCATION = "precise_location_not_granted";
     static final String BLOCKER_LOCATION_DISABLED = "location_disabled";
     static final String BLOCKER_NOTIFICATIONS_DISABLED = "notifications_disabled";
+    static final String BLOCKER_NOTIFICATION_CHANNEL_BLOCKED = "notification_channel_blocked";
     static final String BLOCKER_NEARBY_NOT_GRANTED = "nearby_devices_not_granted";
     static final String BLOCKER_LOCAL_NETWORK_NOT_GRANTED = "local_network_not_granted";
 
@@ -44,6 +45,18 @@ final class WifiDirectLabPolicy {
         }
         if (!notificationsEnabled) {
             return BLOCKER_NOTIFICATIONS_DISABLED;
+        }
+        return null;
+    }
+
+    /**
+     * Specific ongoing-lab channel must exist and not be silenced/blocked by
+     * the user. App-level notifications can remain enabled while this one
+     * channel has IMPORTANCE_NONE; the lab must still fail closed.
+     */
+    static String notificationChannelBlocker(boolean channelPresent, int importance) {
+        if (!channelPresent || importance <= android.app.NotificationManager.IMPORTANCE_NONE) {
+            return BLOCKER_NOTIFICATION_CHANNEL_BLOCKED;
         }
         return null;
     }
@@ -91,6 +104,12 @@ final class WifiDirectLabPolicy {
             return "Notifications are disabled for this debug lab app. Allow notifications "
                     + "in Android Settings so the ongoing background-lab notification and "
                     + "its Stop action stay visible. The app never grants this silently.";
+        }
+        if (BLOCKER_NOTIFICATION_CHANNEL_BLOCKED.equals(blocker)) {
+            return "The FastShare Direct lab notification channel is missing or blocked. In "
+                    + "Android Settings open this debug lab app's Notifications and allow the "
+                    + "FastShare Direct lab channel so its ongoing Stop action stays visible. "
+                    + "The app never changes channel settings or grants this silently.";
         }
         if (BLOCKER_NEARBY_NOT_GRANTED.equals(blocker)) {
             return "Nearby devices permission is not granted. In Android Settings allow "

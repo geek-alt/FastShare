@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import threading
 from typing import Any, Mapping
 
 from direct_fast_monitor import DIRECT_LAB_FOREGROUND_APP
@@ -22,7 +23,9 @@ __all__ = [
     "MAX_WORKER_BYTES",
     "WINDOWS_WORKER_VERSION",
     "WORKER_FILENAME",
+    "WindowsWorkerTracker",
     "parse_worker_record",
+    "reset_worker_tracking",
     "windows_bridge_directory_ready",
     "windows_worker_active",
     "windows_worker_path",
@@ -40,6 +43,54 @@ _STILL_ACTIVE = 259
 _CHUNK = 1024
 
 _KERNEL32: Any = None
+
+
+class WindowsWorkerTracker:
+    """Strict monotonic sequence state per exact live worker identity.
+
+    Identity includes the bound PID, normalized image path, process creation
+    time and the fixed worker.json path, so a reaped/PID-reused or different
+    process (or a distinct test environment) starts a fresh sequence baseline.
+    Invalid files are ignored by the caller and never advance this state;
+    duplicate, replayed or regressed sequences fail closed.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._last: dict[tuple[Any, ...], int] = {}
+
+    def reset(self) -> None:
+        with self._lock:
+            self._last.clear()
+
+    def reset_pid(self, pid: int) -> None:
+        with self._lock:
+            self._last = {
+                key: value for key, value in self._last.items() if key[0] != pid
+            }
+
+    def check(self, identity: tuple[Any, ...], seq: int) -> bool:
+        with self._lock:
+            previous = self._last.get(identity)
+            if previous is not None:
+                if seq <= previous:
+                    return False
+                self._last[identity] = seq
+                return True
+            pid = identity[0]
+            self._last = {
+                key: value for key, value in self._last.items() if key[0] != pid
+            }
+            self._last[identity] = seq
+            return True
+
+
+_DEFAULT_WORKER_TRACKER = WindowsWorkerTracker()
+
+
+def reset_worker_tracking() -> None:
+    """Clear the default tracker state (for isolated tests/restarts)."""
+    _DEFAULT_WORKER_TRACKER.reset()
 
 
 def _is_windows() -> bool:
@@ -248,63 +299,117 @@ def _kernel32() -> Any:
         lib.QueryFullProcessImageNameW.restype = wintypes.BOOL
         lib.CloseHandle.argtypes = [wintypes.HANDLE]
         lib.CloseHandle.restype = wintypes.BOOL
+        lib.GetProcessTimes.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+        ]
+        lib.GetProcessTimes.restype = wintypes.BOOL
         lib.GetTickCount64.argtypes = []
         lib.GetTickCount64.restype = ctypes.c_uint64
         _KERNEL32 = lib
     return _KERNEL32
 
 
-def _windows_process_image_matches(pid: int) -> bool:
-    """Verify the exact live PID still maps to the fixed bin-direct-file image."""
+def _windows_process_identity(pid: int) -> tuple[Any, ...] | None:
+    """Return (pid, normalized image, creation FILETIME) for the live worker."""
     try:
         from ctypes import wintypes
 
         expected = Path(DIRECT_LAB_FOREGROUND_APP)
         if not expected.is_absolute() or "\x00" in str(expected):
-            return False
+            return None
         kernel32 = _kernel32()
         handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
-            return False
+            return None
         try:
             status = wintypes.DWORD(0)
             if not kernel32.GetExitCodeProcess(handle, ctypes.byref(status)):
-                return False
+                return None
             if int(status.value) != _STILL_ACTIVE:
-                return False
+                return None
             buffer = ctypes.create_unicode_buffer(32768)
             length = wintypes.DWORD(len(buffer))
             if not kernel32.QueryFullProcessImageNameW(
                 handle, 0, buffer, ctypes.byref(length)
             ):
-                return False
+                return None
             actual = os.path.normcase(os.path.normpath(buffer.value))
             wanted = os.path.normcase(os.path.normpath(str(expected)))
-            return actual == wanted
+            if actual != wanted:
+                return None
+            creation = wintypes.FILETIME()
+            exit_time = wintypes.FILETIME()
+            kernel_time = wintypes.FILETIME()
+            user_time = wintypes.FILETIME()
+            if not kernel32.GetProcessTimes(
+                handle,
+                ctypes.byref(creation),
+                ctypes.byref(exit_time),
+                ctypes.byref(kernel_time),
+                ctypes.byref(user_time),
+            ):
+                return None
+            created = (
+                (int(creation.dwHighDateTime) & 0xFFFFFFFF) << 32
+            ) | (int(creation.dwLowDateTime) & 0xFFFFFFFF)
+            return (pid, wanted, created)
         finally:
             kernel32.CloseHandle(handle)
     except Exception:
-        return False
+        return None
+
+
+def _windows_process_image_matches(pid: int) -> bool:
+    """Verify the exact live PID still maps to the fixed bin-direct-file image."""
+    return _windows_process_identity(pid) is not None
 
 
 def _get_tick_count64() -> int:
     return int(_kernel32().GetTickCount64())
 
 
-def windows_worker_active(pid: int, *, env: Mapping[str, str] | None = None) -> bool:
+def windows_worker_active(
+    pid: int,
+    *,
+    env: Mapping[str, str] | None = None,
+    tracker: WindowsWorkerTracker | None = None,
+) -> bool:
     """Return True only for the exact live FastShare worker and fresh heartbeat.
 
     worker.json must be a real regular file in the fixed private bridge folder,
     strict UTF-8 JSON with exactly version=1, this PID, positive seq, integer
     tick_ms and armed=true.  Its GetTickCount64 tick must be no more than
-    500 ms old and never in the future.
+    500 ms old and never in the future. Each tracker instance requires a
+    strictly increasing sequence per exact live process identity; duplicate,
+    replayed or regressed sequences fail closed, while identity change/loss
+    resets the baseline for a new process. Invalid documents never advance it.
     """
     if type(pid) is not int or not (1 <= pid <= 0xFFFFFFFF):
         return False
     if not _is_windows():
         return False
+    if tracker is None:
+        tracker = _DEFAULT_WORKER_TRACKER
+    if not isinstance(tracker, WindowsWorkerTracker):
+        return False
     try:
-        if _windows_process_image_matches(pid) is not True:
+        identity = _windows_process_identity(pid)
+        if identity is None:
+            # Compatibility fallback for callers/tests that only patch the
+            # boolean image check; real process loss resets sequence state.
+            if _windows_process_image_matches(pid) is not True:
+                tracker.reset_pid(pid)
+                return False
+            wanted = os.path.normcase(
+                os.path.normpath(str(Path(DIRECT_LAB_FOREGROUND_APP)))
+            )
+            identity = (pid, wanted, 0)
+        worker_path = windows_worker_path(env)
+        if worker_path is None:
             return False
         raw = _read_worker_file(env)
         if raw is None:
@@ -316,6 +421,11 @@ def windows_worker_active(pid: int, *, env: Mapping[str, str] | None = None) -> 
         if type(now_ms) is not int or now_ms < 0:
             return False
         age_ms = now_ms - record["tick_ms"]
-        return 0 <= age_ms < MAX_WORKER_AGE_MS
+        if not (0 <= age_ms < MAX_WORKER_AGE_MS):
+            return False
+        key = identity + (
+            os.path.normcase(os.path.normpath(str(worker_path))),
+        )
+        return tracker.check(key, record["seq"])
     except Exception:
         return False

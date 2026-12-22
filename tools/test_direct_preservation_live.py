@@ -13,6 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import direct_bounded_probe as dbp
+from direct_lab_focus import WindowsWorkerTracker
 import direct_lab_run as dlr
 import direct_preservation_live as dpl
 import direct_watchdog as dw
@@ -1419,6 +1420,80 @@ class CrossCycleLivenessGateTests(ProviderFixtureBase):
         self.assertEqual(snap["fields"]["internet"]["status"], "unknown")
         self.assertIs(provider.report()["prior_snapshot_passive_fresh"], False)
 
+    def test_windows_activity_inactive_and_unknown_fail_provider_readiness(self):
+        self.windows = [windows_active_raw()]
+        provider = self.start(
+            activity_observers={"android": lambda context: "active"}
+        )
+        self.assertTrue(provider.report()["snapshot_fresh"])
+        self.assertIs(provider._snapshot["passive_ready"], True)
+        self.assertEqual(provider._snapshot["fields"]["activity"]["windows"], "active")
+        active_norm = dpl._normalize_windows_raw(
+            windows_active_raw(), dpl.OpaqueRefs(),
+            expected_windows_location="on",
+        )
+        self.assertEqual(active_norm["status"], "ok")
+        self.assertEqual(active_norm["activity"],
+                         {"status": "ok", "reason": None, "state": "active"})
+        self.assertEqual(active_norm["sources"]["activity"],
+                         {"status": "ok", "reason": None})
+
+        inactive = windows_active_raw()
+        inactive["activity"] = {
+            "status": "ok", "reason": "worker_inactive", "state": "inactive",
+        }
+        norm = dpl._normalize_windows_raw(
+            inactive, dpl.OpaqueRefs(), expected_windows_location="on",
+        )
+        self.assertEqual(norm["status"], "unknown")
+        self.assertEqual(norm["reason"], "source_unknown")
+        self.assertEqual(norm["activity"], {
+            "status": "unknown", "reason": "worker_inactive", "state": "inactive",
+        })
+        self.assertEqual(norm["sources"]["activity"],
+                         {"status": "unknown", "reason": "worker_inactive"})
+        self.windows[0] = inactive
+        provider._run_cycle()
+        snap = provider._snapshot
+        self.assertIs(snap["passive_ready"], False)
+        self.assertIs(provider.report()["snapshot_fresh"], False)
+        self.assertEqual(snap["fields"]["sources"]["windows"]["activity"],
+                         {"status": "unknown", "reason": "worker_inactive"})
+        self.assertEqual(snap["fields"]["activity"]["status"], "observed")
+        self.assertEqual(snap["fields"]["activity"]["windows"], "inactive")
+        self.assertEqual(dw._eval_activity(snap["fields"]["activity"]),
+                         "worker_inactive:windows")
+
+        unknown = windows_active_raw()
+        unknown["activity"] = {
+            "status": "unknown", "reason": "worker_unknown", "state": "unknown",
+        }
+        unorm = dpl._normalize_windows_raw(
+            unknown, dpl.OpaqueRefs(), expected_windows_location="on",
+        )
+        self.assertEqual(unorm["status"], "unknown")
+        self.assertEqual(unorm["activity"], {
+            "status": "unknown", "reason": "worker_unknown", "state": "unknown",
+        })
+        self.assertEqual(unorm["sources"]["activity"],
+                         {"status": "unknown", "reason": "worker_unknown"})
+        self.windows[0] = unknown
+        provider._run_cycle()
+        snap = provider._snapshot
+        self.assertIs(snap["passive_ready"], False)
+        self.assertIs(provider.report()["snapshot_fresh"], False)
+        self.assertEqual(snap["fields"]["sources"]["windows"]["activity"],
+                         {"status": "unknown", "reason": "worker_unknown"})
+        self.assertEqual(snap["fields"]["activity"]["status"], "unknown")
+        self.assertEqual(dw._eval_activity(snap["fields"]["activity"]), "worker_unknown")
+
+        # Legitimate active observation still recovers after a fresh cycle.
+        self.windows[0] = windows_active_raw()
+        provider._run_cycle()
+        self.assertIs(provider._snapshot["passive_ready"], True)
+        self.assertTrue(provider.report()["snapshot_fresh"])
+        self.assertEqual(provider._snapshot["fields"]["activity"]["windows"], "active")
+
     def test_prior_passive_freshness_requires_preconditions_with_ok_raw_sources(self):
         provider, probe, gate, _ = self._make_gated()
         self._prime(provider, probe, gate)
@@ -1518,7 +1593,13 @@ class WorkerActivityTests(unittest.TestCase):
             with patch("direct_lab_focus.windows_worker_active", return_value=True) as active:
                 value = reader._read_activity()
                 self.assertEqual(value, {"status": "ok", "state": "active"})
-                active.assert_called_once_with(4242)
+                active.assert_called_once()
+                self.assertEqual(active.call_args.args, (4242,))
+                self.assertIsInstance(
+                    active.call_args.kwargs.get("tracker"), WindowsWorkerTracker
+                )
+                self.assertIs(active.call_args.kwargs.get("tracker"),
+                              reader._worker_tracker)
             with patch("direct_lab_focus.windows_worker_active", return_value=False):
                 value = reader._read_activity()
                 self.assertEqual(value["status"], "ok")

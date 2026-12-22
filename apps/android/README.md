@@ -25,12 +25,15 @@ nothing runs on the UI thread. A generated-file request has exactly the keys `se
 op, send, local_ip, peer_ip, port, peer_pin, bytes, android_seq, windows_seq,
 issued_ms, age_ms, flags`; a reply has exactly `session, seq, result`.
 
-The user starts the debug lab, which runs in an ongoing foreground service with
-a notification while active. Its active state is a boolean independent of
-whether the Activity or screen is visible; backgrounding the Activity does not
-pause or retire an active session. The UI still performs the local reviews:
-the user confirms pairing and the radio session, and the local receive controls
-are the only way to approve the actual native offer.
+The user starts the debug lab from its visible screen after existing precise
+while-in-use location, Location, app notifications and the specific
+`fastshare-direct-lab` notification channel are enabled/allowed. It runs in
+an ongoing foreground service with a notification while active. Its active
+state is a boolean independent of whether the Activity or screen is visible;
+backgrounding the Activity does not pause or retire an active session. The UI
+still performs the local reviews: the user confirms pairing and the radio
+session, and the local receive controls are the only way to approve the actual
+native offer.
 
 Only the current locally approved connected `WifiDirectBridgeCore` session is
 eligible, with exact local/peer IPs, `group_member=true`, a fresh preservation

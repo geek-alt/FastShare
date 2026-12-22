@@ -85,6 +85,7 @@ public final class WifiDirectLabService extends Service {
     private final LocalBinder binder = new LocalBinder();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final WifiDirectLabHeartbeat heartbeat = new WifiDirectLabHeartbeat();
+    private final WifiDirectLabRuntime runtime = new WifiDirectLabRuntime();
 
     private volatile WifiDirectBenchAdapter adapter;
     private volatile WifiDirectBridgeCore core;
@@ -199,6 +200,22 @@ public final class WifiDirectLabService extends Service {
         String base = WifiDirectLabPolicy.startBlocker(precise, locationEnabled, notifications);
         if (base != null) {
             return base;
+        }
+        try {
+            ensureChannel(context);
+            NotificationManager channelManager =
+                    context.getSystemService(NotificationManager.class);
+            NotificationChannel labChannel = channelManager == null ? null
+                    : channelManager.getNotificationChannel(CHANNEL_ID);
+            String channelBlocker = WifiDirectLabPolicy.notificationChannelBlocker(
+                    labChannel != null,
+                    labChannel == null ? NotificationManager.IMPORTANCE_NONE
+                            : labChannel.getImportance());
+            if (channelBlocker != null) {
+                return channelBlocker;
+            }
+        } catch (RuntimeException error) {
+            return WifiDirectLabPolicy.BLOCKER_NOTIFICATION_CHANNEL_BLOCKED;
         }
         boolean nearbyOk = true;
         boolean localNetworkOk = true;
@@ -317,24 +334,34 @@ public final class WifiDirectLabService extends Service {
     }
 
     private void initRuntime() {
+        final File filesDir = getFilesDir();
         try {
-            WifiDirectBridgeFiles.ensureDir(getFilesDir());
+            WifiDirectBridgeFiles.ensureDir(filesDir);
         } catch (IOException ignored) {
             // Status/monitor writes fail closed if the directory cannot be made.
         }
         // A fresh service runtime never inherits a pending local selection or
         // stale file reply from an earlier service/process instance. Rebinding
         // the Activity while this service stays alive keeps service-owned state.
-        DirectFileSelection.invalidate(getFilesDir());
-        WifiDirectBridgeFiles.clearStaleFileReply(getFilesDir());
         stagedSelection = null;
         stagingSelection = false;
         savingReceived = false;
         selectionMessage = "No local send file selected (generated fixture mode).";
         saveMessage = "";
+        // Fresh-runtime cleanup and generation activation happen under the
+        // runtime lock before any worker or callback for this runtime starts.
+        final long runtimeToken = runtime.begin(() -> {
+            try {
+                DirectFileSelection.invalidate(filesDir);
+                WifiDirectBridgeFiles.clearStaleFileReply(filesDir);
+            } catch (RuntimeException ignored) {
+                // Private cleanup uses quiet deletes; next guarded write stays fail-closed.
+            }
+        });
         adapter = new WifiDirectBenchAdapter(getApplicationContext());
-        monitor = new WifiDirectPreservationMonitor(getApplicationContext(), getFilesDir(),
-                SystemClock::elapsedRealtime, heartbeat, this::onPreservationEmergency);
+        monitor = new WifiDirectPreservationMonitor(getApplicationContext(), filesDir,
+                SystemClock::elapsedRealtime, heartbeat,
+                reason -> onPreservationEmergency(runtimeToken, reason));
         monitor.setUiVisibility(uiResumed, uiWindowFocused);
         core = new WifiDirectBridgeCore(new AdapterRadio(), SystemClock::elapsedRealtime,
                 monitor, heartbeat::isActive);
@@ -343,7 +370,7 @@ public final class WifiDirectLabService extends Service {
             thread.setDaemon(true);
             return thread;
         });
-        directFiles = new DirectFileBridge(getFilesDir(), this::sampleBridgeForFile,
+        directFiles = new DirectFileBridge(filesDir, this::sampleBridgeForFile,
                 this::sampleMonitorForFile, SystemClock::elapsedRealtime,
                 command -> NativeBridge.directCommand(command));
         ticking = true;
@@ -351,11 +378,13 @@ public final class WifiDirectLabService extends Service {
 
     private void startWorker() {
         ScheduledExecutorService worker = directIo;
-        if (worker == null) {
+        final long token = runtime.activeToken();
+        if (worker == null || token == 0L) {
             throw new IllegalStateException("worker_missing");
         }
-        worker.scheduleWithFixedDelay(this::runDirectFileTick, 0L, WORKER_TICK_MS,
-                TimeUnit.MILLISECONDS);
+        worker.scheduleWithFixedDelay(
+                () -> runtime.executeIfCurrent(token, this::runDirectFileTick),
+                0L, WORKER_TICK_MS, TimeUnit.MILLISECONDS);
     }
 
     private void stopLab(String reason) {
@@ -420,6 +449,17 @@ public final class WifiDirectLabService extends Service {
 
     /** Idempotent teardown on the main thread. Never claims cleanup success. */
     private void teardownRuntime(boolean removeNotification) {
+        // Retire this generation first. end() drains any already-running gated
+        // file task, then invalidates private artifacts while no newer runtime
+        // can begin. Queued tasks from this generation become no-ops afterward.
+        final File filesDir = getFilesDir();
+        runtime.end(() -> {
+            try {
+                DirectFileSelection.invalidate(filesDir);
+            } catch (RuntimeException ignored) {
+                // Private cleanup uses quiet deletes; fresh start clears again.
+            }
+        });
         ticking = false;
         main.removeCallbacks(tickRunnable);
         heartbeat.deactivate();
@@ -440,10 +480,11 @@ public final class WifiDirectLabService extends Service {
             final DirectFileBridge finalBridge = bridge;
             if (finalBridge != null) {
                 try {
+                    // Native safety cancellation only: never publish old-runtime
+                    // status/selection files after a newer generation may start.
                     worker.execute(() -> {
                         try {
                             finalBridge.cancelForSafety("paused");
-                            finalBridge.publishIfDirty();
                         } catch (Throwable ignored) {
                             // Worker teardown is bounded; no fake success.
                         }
@@ -471,11 +512,6 @@ public final class WifiDirectLabService extends Service {
             } catch (RuntimeException ignored) {
                 // Adapter channel release is best effort on forced teardown.
             }
-        }
-        try {
-            DirectFileSelection.invalidate(getFilesDir());
-        } catch (RuntimeException ignored) {
-            // Selection files are private; next runtime clears them again.
         }
         stagedSelection = null;
         stagingSelection = false;
@@ -529,8 +565,11 @@ public final class WifiDirectLabService extends Service {
                 .build();
     }
 
-    private void ensureChannel() {
-        NotificationManager manager = getSystemService(NotificationManager.class);
+    static void ensureChannel(android.content.Context context) {
+        if (context == null) {
+            return;
+        }
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager != null) {
             NotificationChannel channel = new NotificationChannel(CHANNEL_ID,
                     "FastShare Direct lab", NotificationManager.IMPORTANCE_LOW);
@@ -541,7 +580,7 @@ public final class WifiDirectLabService extends Service {
     }
 
     private void startForegroundCompat() {
-        ensureChannel();
+        ensureChannel(this);
         Notification notification = buildNotification(
                 "Running with verified worker heartbeat. Stop to cancel everything.");
         if (Build.VERSION.SDK_INT >= 29) {
@@ -629,7 +668,10 @@ public final class WifiDirectLabService extends Service {
         stopLab(lastStopReason);
     }
 
-    private void onPreservationEmergency(String reason) {
+    private void onPreservationEmergency(long runtimeToken, String reason) {
+        if (!runtime.isActive(runtimeToken)) {
+            return; // stale callback from an older service runtime
+        }
         WifiDirectBridgeCore c = core;
         if (c != null) {
             try {
@@ -643,6 +685,9 @@ public final class WifiDirectLabService extends Service {
             bridge.publishIfDirty();
         });
         main.post(() -> {
+            if (!runtime.isActive(runtimeToken)) {
+                return;
+            }
             publishCoreIfDirty();
             updateNotificationIfChanged();
         });
@@ -707,15 +752,18 @@ public final class WifiDirectLabService extends Service {
     private void enqueueFileAction(java.util.function.Consumer<DirectFileBridge> action) {
         final DirectFileBridge bridge = directFiles;
         final ScheduledExecutorService worker = directIo;
-        if (bridge == null || worker == null || worker.isShutdown()) {
+        final long token = runtime.activeToken();
+        if (bridge == null || worker == null || worker.isShutdown() || token == 0L) {
             return;
         }
         try {
-            worker.execute(() -> {
+            worker.execute(() -> runtime.executeIfCurrent(token, () -> {
                 try {
                     action.accept(bridge);
                     bridge.publishIfDirty();
                 } catch (Throwable error) {
+                    // Still holding this exact runtime generation inside
+                    // executeIfCurrent: failure cleanup cannot touch newer state.
                     try {
                         bridge.cancelForSafety("guard_lost");
                         bridge.publishIfDirty();
@@ -723,7 +771,7 @@ public final class WifiDirectLabService extends Service {
                         // Fail closed; worker/service teardown covers cancellation.
                     }
                 }
-            });
+            }));
         } catch (RejectedExecutionException ignored) {
             // Worker already stopped during teardown.
         }

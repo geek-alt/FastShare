@@ -76,6 +76,13 @@ public final class DirectLabBackgroundContractTest {
         assertFalse(service.contains("ACCESS_BACKGROUND_LOCATION"));
         assertFalse(service.contains("requestLocationUpdates"));
         assertFalse(service.contains("getLastKnownLocation"));
+        assertTrue(service.contains("WifiDirectLabRuntime"));
+        assertTrue(service.contains("runtime.begin("));
+        assertTrue(service.contains("runtime.end("));
+        assertTrue(service.contains("runtime.executeIfCurrent("));
+        assertTrue(service.contains("getNotificationChannel(CHANNEL_ID)"));
+        assertTrue(service.contains("getImportance()"));
+        assertTrue(service.contains("BLOCKER_NOTIFICATION_CHANNEL_BLOCKED"));
     }
 
     @Test public void monitorKeepsRealForegroundTelemetryButUsesActiveServiceEvidence()

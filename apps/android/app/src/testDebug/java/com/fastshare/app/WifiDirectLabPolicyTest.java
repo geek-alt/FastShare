@@ -25,6 +25,21 @@ public final class WifiDirectLabPolicyTest {
                 WifiDirectLabPolicy.startBlocker(false, false, false));
     }
 
+    @Test public void specificLabNotificationChannelMustExistAndNotBeBlocked() {
+        assertNull(WifiDirectLabPolicy.notificationChannelBlocker(true,
+                android.app.NotificationManager.IMPORTANCE_LOW));
+        assertNull(WifiDirectLabPolicy.notificationChannelBlocker(true,
+                android.app.NotificationManager.IMPORTANCE_DEFAULT));
+        assertEquals(WifiDirectLabPolicy.BLOCKER_NOTIFICATION_CHANNEL_BLOCKED,
+                WifiDirectLabPolicy.notificationChannelBlocker(false,
+                        android.app.NotificationManager.IMPORTANCE_LOW));
+        assertEquals(WifiDirectLabPolicy.BLOCKER_NOTIFICATION_CHANNEL_BLOCKED,
+                WifiDirectLabPolicy.notificationChannelBlocker(true,
+                        android.app.NotificationManager.IMPORTANCE_NONE));
+        assertEquals(WifiDirectLabPolicy.BLOCKER_NOTIFICATION_CHANNEL_BLOCKED,
+                WifiDirectLabPolicy.notificationChannelBlocker(true, -1));
+    }
+
     @Test public void runtimePermissionsAlsoFailClosed() {
         assertNull(WifiDirectLabPolicy.runtimePermissionBlocker(true, true));
         assertEquals(WifiDirectLabPolicy.BLOCKER_NEARBY_NOT_GRANTED,
@@ -38,6 +53,7 @@ public final class WifiDirectLabPolicyTest {
                 WifiDirectLabPolicy.BLOCKER_PRECISE_LOCATION,
                 WifiDirectLabPolicy.BLOCKER_LOCATION_DISABLED,
                 WifiDirectLabPolicy.BLOCKER_NOTIFICATIONS_DISABLED,
+                WifiDirectLabPolicy.BLOCKER_NOTIFICATION_CHANNEL_BLOCKED,
                 WifiDirectLabPolicy.BLOCKER_NEARBY_NOT_GRANTED,
                 WifiDirectLabPolicy.BLOCKER_LOCAL_NETWORK_NOT_GRANTED}) {
             String text = WifiDirectLabPolicy.explanation(code);
