@@ -63,7 +63,7 @@
 //!
 //! Loopback routes are accepted only when this crate itself is compiled under
 //! `cfg(test)` for the integration tests below; production builds require two
-//! distinct private IPv4 endpoints and a nonzero port.
+//! distinct private IPv4 endpoints on the fixed Direct file port 45000.
 
 use crate::direct::{
     probe_os_selected_source, validate_connected, Lease, Route, Supervisor, FILE_BYTES_MAX,
@@ -83,6 +83,9 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Fixed TCP port for every Direct file transfer, for both group-owner
+/// topologies (Android GO and Windows GO) and either sender.
+pub const FILE_PORT: u16 = 45_000;
 const TICK: Duration = Duration::from_millis(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(400);
 const HANDSHAKE_IO_TIMEOUT: Duration = Duration::from_millis(300);
@@ -220,14 +223,7 @@ impl FileTrial {
     ) -> Result<FileReport> {
         let started = Instant::now();
         let r = self.route;
-        let loopback =
-            allow_loopback && r.local.is_loopback() && r.peer.is_loopback() && r.port != 0;
-        let route_ok = if loopback {
-            true
-        } else {
-            r.local.is_private() && r.peer.is_private() && r.local != r.peer && r.port != 0
-        };
-        ensure!(route_ok, "invalid route");
+        validate_route(r, allow_loopback)?;
 
         let local_pin = identity.fingerprint();
         ensure!(self.session != [0; 16], "invalid session");
@@ -590,6 +586,26 @@ impl Write for ActiveTls<'_> {
             }
         }
     }
+}
+
+/// Exact Direct file endpoint validation. Production routes must be two
+/// distinct private IPv4 endpoints on [`FILE_PORT`]; loopback exists only for
+/// the `cfg(test)` harness. No DNS, alternate port or fallback route.
+pub(crate) fn validate_route(route: Route, allow_loopback: bool) -> Result<()> {
+    let loopback = allow_loopback
+        && route.local.is_loopback()
+        && route.peer.is_loopback()
+        && route.port != 0;
+    let route_ok = if loopback {
+        true
+    } else {
+        route.local.is_private()
+            && route.peer.is_private()
+            && route.local != route.peer
+            && route.port == FILE_PORT
+    };
+    ensure!(route_ok, "invalid route");
+    Ok(())
 }
 
 fn check_source(probe: &(dyn Fn(&Route) -> Result<Ipv4Addr> + Sync), route: Route) -> Result<()> {
@@ -2007,6 +2023,124 @@ mod tests {
             "{error:#}"
         );
         assert_eq!(*charges.lock().unwrap(), vec![(session, 64)]);
+    }
+
+    #[test]
+    fn file_route_validation_accepts_go_topologies_only_on_fixed_port() {
+        let go_routes = [
+            // Android GO (B1-C), client on either side of the pair.
+            (Ipv4Addr::new(192, 168, 49, 1), Ipv4Addr::new(192, 168, 49, 2)),
+            (Ipv4Addr::new(192, 168, 49, 2), Ipv4Addr::new(192, 168, 49, 1)),
+            // Windows GO (B1-D), Android client on either side of the pair.
+            (Ipv4Addr::new(192, 168, 137, 1), Ipv4Addr::new(192, 168, 137, 2)),
+            (Ipv4Addr::new(192, 168, 137, 2), Ipv4Addr::new(192, 168, 137, 1)),
+        ];
+        for (local, peer) in go_routes {
+            validate_route(
+                Route {
+                    local,
+                    peer,
+                    port: FILE_PORT,
+                },
+                false,
+            )
+            .unwrap_or_else(|error| panic!("{local} -> {peer}: {error:#}"));
+            for port in [0u16, 9440, FILE_PORT - 1, FILE_PORT + 1, u16::MAX] {
+                let error = validate_route(Route { local, peer, port }, false).unwrap_err();
+                assert!(format!("{error:#}").contains("invalid route"));
+            }
+        }
+
+        let bad_routes = [
+            // Public, link-local, unspecified, broadcast and equal endpoints.
+            Route {
+                local: Ipv4Addr::new(8, 8, 8, 8),
+                peer: Ipv4Addr::new(192, 168, 137, 2),
+                port: FILE_PORT,
+            },
+            Route {
+                local: Ipv4Addr::new(192, 168, 137, 1),
+                peer: Ipv4Addr::new(8, 8, 8, 8),
+                port: FILE_PORT,
+            },
+            Route {
+                local: Ipv4Addr::new(169, 254, 1, 1),
+                peer: Ipv4Addr::new(169, 254, 1, 2),
+                port: FILE_PORT,
+            },
+            Route {
+                local: Ipv4Addr::UNSPECIFIED,
+                peer: Ipv4Addr::new(192, 168, 49, 2),
+                port: FILE_PORT,
+            },
+            Route {
+                local: Ipv4Addr::BROADCAST,
+                peer: Ipv4Addr::new(192, 168, 49, 2),
+                port: FILE_PORT,
+            },
+            Route {
+                local: Ipv4Addr::new(192, 168, 137, 1),
+                peer: Ipv4Addr::new(192, 168, 137, 1),
+                port: FILE_PORT,
+            },
+            // Production never accepts loopback, even on the fixed port.
+            Route {
+                local: Ipv4Addr::LOCALHOST,
+                peer: Ipv4Addr::LOCALHOST,
+                port: FILE_PORT,
+            },
+        ];
+        for route in bad_routes {
+            let error = validate_route(route, false).unwrap_err();
+            assert!(
+                format!("{error:#}").contains("invalid route"),
+                "accepted {route:?}"
+            );
+        }
+
+        // Loopback remains available only to the cfg(test) harness, with any
+        // nonzero port, and is still rejected when loopback is not allowed.
+        let loopback = loopback_route(40_201);
+        validate_route(loopback, true).unwrap();
+        assert!(validate_route(loopback, false).is_err());
+        assert!(validate_route(loopback_route(0), true).is_err());
+    }
+
+    #[test]
+    fn windows_go_file_trial_rejects_wrong_port_before_reserve_or_probe() {
+        let route = Route {
+            local: Ipv4Addr::new(192, 168, 137, 1),
+            peer: Ipv4Addr::new(192, 168, 137, 2),
+            port: 9440,
+        };
+        let session = [0x77; 16];
+        let charges = Arc::new(Mutex::new(Vec::new()));
+        let (lease, _) = make_lease(route, session, 128, Arc::clone(&charges), Duration::ZERO);
+        let probe_calls = AtomicU64::new(0);
+        let probe = |_route: &Route| -> Result<Ipv4Addr> {
+            probe_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Ipv4Addr::new(192, 168, 137, 1))
+        };
+        let hooks = Arc::new(TestHooks::new(true, None));
+        let error = FileTrial {
+            route,
+            session,
+            peer_pin: Identity::generate().unwrap().fingerprint(),
+            send: true,
+            path: PathBuf::from("unused.bin"),
+            bytes: 128,
+        }
+        .run_with_probe(
+            Identity::generate().unwrap(),
+            lease.as_ref(),
+            as_hooks(&hooks),
+            &probe,
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("invalid route"), "{error:#}");
+        assert_eq!(probe_calls.load(Ordering::SeqCst), 0);
+        assert!(charges.lock().unwrap().is_empty());
+        assert!(!hooks.is_listening());
     }
 
     #[test]

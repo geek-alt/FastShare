@@ -271,7 +271,7 @@ class DesktopOperatorTests(unittest.TestCase):
         self.assertEqual(
             operator.input_fn("Path to existing private Direct ledger file: "), LEDGER
         )
-        self.assertEqual(operator.input_fn("Lab file port (1024-65535): "), "45000")
+        self.assertEqual(operator.input_fn("Lab file port (45000): "), "45000")
         self.assertEqual(dialogs.calls, [])
 
     def test_exact_prompts_and_explicit_clicks_never_type_tokens(self):

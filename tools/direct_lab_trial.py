@@ -869,6 +869,7 @@ class DirectLabTrial:
         _require(not lease.is_expired(now) and lease.remaining_s(now) > 0.0, "lease_expired")
 
         _require(consent.config == self._config, "consent_config_not_permitted")
+        _require(consent.port == 45000, "port_invalid")
         _require(consent.sender in ("android", "windows"), "consent_sender_invalid")
         remaining = consent.expires - now
         _require(0.0 < remaining <= MAX_CONSENT_WINDOW_S, "consent_expiry_window_invalid")

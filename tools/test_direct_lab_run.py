@@ -1271,6 +1271,7 @@ class OperatorConsoleTests(unittest.TestCase):
             (3, "abc", "windows_pid_invalid"),
             (9, "both", "sender_invalid"),
             (10, "80", "port_invalid"),
+            (10, "45001", "port_invalid"),
             (10, "70000", "port_invalid"),
             (10, "45a00", "port_invalid"),
         ):

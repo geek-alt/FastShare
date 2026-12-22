@@ -130,10 +130,10 @@ def _ask_pid(input_fn) -> int:
 
 
 def _ask_port(input_fn) -> int:
-    text = _ask_required(input_fn, "Lab file port (1024-65535): ", "port_invalid")
+    text = _ask_required(input_fn, "Lab file port (45000): ", "port_invalid")
     _require(_NUMBER_RE.fullmatch(text) is not None, "port_invalid")
     port = int(text)
-    _require(1024 <= port <= 65535, "port_invalid")
+    _require(port == 45000, "port_invalid")
     return port
 
 

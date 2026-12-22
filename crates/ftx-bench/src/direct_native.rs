@@ -23,10 +23,15 @@
 //! before the worker exists. The `Lease` debit closure accepts only that
 //! exact session and reserved size, exactly once. Failed attempts are never
 //! refunded; the aggregate ledger cap is 10,000,000 bytes.
+//!
+//! Production Direct file endpoints must be two distinct private IPv4
+//! addresses on the fixed file port 45000, for either the Android GO (B1-C)
+//! or Windows GO (B1-D) topology and either sender. Loopback is accepted only
+//! by the `cfg(test)` harness and never reaches a socket in production.
 
 use crate::direct::{Lease, Observation, Route, Supervisor, EACH, OBSERVATION_MAX_AGE};
 use crate::direct_file::{
-    is_portable_selected_name, FileHooks, FileReport, FileTrial, SelectedFile,
+    is_portable_selected_name, FileHooks, FileReport, FileTrial, SelectedFile, FILE_PORT,
 };
 use ftx_transport::Identity;
 use std::collections::{HashMap, HashSet};
@@ -460,7 +465,11 @@ fn parse_start(parts: &[&str]) -> Option<StartRequest> {
     let local = parse_ipv4(parts[3])?;
     let peer = parse_ipv4(parts[4])?;
     let port = u16::try_from(parse_u64_decimal(parts[5])?).ok()?;
-    if port == 0 {
+    // Production endpoints use only the fixed Direct file port. Loopback keeps
+    // its historical parse path so the cfg(test) harness and the release
+    // loopback guard probe still reach the worker's invalid-route failure
+    // (`error failed`) before any socket is created.
+    if port == 0 || (port != FILE_PORT && !(local.is_loopback() && peer.is_loopback())) {
         return None;
     }
     let peer_pin = parse_fixed_hex::<32>(parts[6])?;
@@ -1134,7 +1143,7 @@ mod tests {
             "receive",
             "192.168.49.2",
             "192.168.49.1",
-            "40201",
+            "45000",
             &"11".repeat(32),
             "4096",
             &path,
@@ -1443,6 +1452,8 @@ mod tests {
         assert_eq!(command(&replace(3, "192.168.049.2")), "error invalid");
         assert_eq!(command(&replace(4, "192.168.49.256")), "error invalid");
         assert_eq!(command(&replace(5, "0")), "error invalid");
+        assert_eq!(command(&replace(5, "9440")), "error invalid");
+        assert_eq!(command(&replace(5, "45001")), "error invalid");
         assert_eq!(command(&replace(5, "65536")), "error invalid");
         assert_eq!(command(&replace(6, &"AA".repeat(32))), "error invalid");
         assert_eq!(command(&replace(7, "0")), "error invalid");
@@ -1457,6 +1468,63 @@ mod tests {
         assert_eq!(command(&format!("start {session}")), "error invalid");
 
         // Still unused: the caller may close without ever starting a worker.
+        assert_eq!(command(&format!("close {session}")), "ok");
+    }
+
+    #[test]
+    fn go_topologies_accept_only_fixed_file_port_and_both_directions() {
+        let _serial = Serial::new();
+        let session = unique_session(0x79);
+        // Android GO (B1-C) and Windows GO (B1-D), with either endpoint as
+        // sender/receiver. Both are private, distinct IPv4 endpoints.
+        for (local, peer) in [
+            ("192.168.49.1", "192.168.49.2"),
+            ("192.168.49.2", "192.168.49.1"),
+            ("192.168.137.1", "192.168.137.2"),
+            ("192.168.137.2", "192.168.137.1"),
+        ] {
+            for direction in ["send", "receive"] {
+                let line = format!(
+                    "start {session} {direction} {local} {peer} 45000 {} 4096 {} 1 1 20 11111",
+                    "11".repeat(32),
+                    hex::encode("out.bin")
+                );
+                let parts: Vec<&str> = line.split(' ').collect();
+                let parsed = parse_start(&parts).expect("GO route with port 45000 parses");
+                assert_eq!(
+                    parsed.route,
+                    Route {
+                        local: parse_ipv4(local).unwrap(),
+                        peer: parse_ipv4(peer).unwrap(),
+                        port: 45000,
+                    }
+                );
+                assert_eq!(parsed.send, direction == "send");
+                for wrong_port in ["0", "9440", "45001", "65535"] {
+                    let bad = format!(
+                        "start {session} {direction} {local} {peer} {wrong_port} {} 4096 {} 1 1 20 11111",
+                        "11".repeat(32),
+                        hex::encode("out.bin")
+                    );
+                    let bad_parts: Vec<&str> = bad.split(' ').collect();
+                    assert!(
+                        parse_start(&bad_parts).is_none(),
+                        "wrong port {wrong_port} accepted for {direction} {local} -> {peer}"
+                    );
+                }
+            }
+        }
+
+        assert!(command(&format!("open {session}")).starts_with("pin "));
+        let bad = format!(
+            "start {session} send 192.168.137.2 192.168.137.1 9440 {} 4096 {} 1 1 20 11111",
+            "11".repeat(32),
+            hex::encode("out.bin")
+        );
+        assert_eq!(command(&bad), "error invalid");
+        assert_eq!(command(&format!("status {session}")), "idle");
+        // Rejected grammar never reaches the ledger or spawns a worker.
+        assert!(lock(ledger()).predebts.is_empty());
         assert_eq!(command(&format!("close {session}")), "ok");
     }
 

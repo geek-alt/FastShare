@@ -80,7 +80,7 @@ PROMPT_RADIO = (
 )
 PROMPT_SENDER_GENERATED = "Generated file sender (android or windows): "
 PROMPT_SENDER_SELECTED = "Selected file sender (android or windows): "
-PROMPT_PORT = "Lab file port (1024-65535): "
+PROMPT_PORT = "Lab file port (45000): "
 PROMPT_FILE_GENERATED = (
     "Type "
     + direct_lab_run.FILE_CONFIRM_TOKEN
