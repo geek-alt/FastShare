@@ -36,6 +36,9 @@
 //!   are rejected without calling `approve`. It is never called on the sender.
 //! - `progress(done, total)` forwards the production transfer progress observer
 //!   on both ends; values are monotonic and final `done == total == bytes`.
+//!   That final FTX progress event is emitted only after the core has verified,
+//!   published and committed the file, so it is not used as the payload-phase
+//!   boundary.
 //!
 //! Report contract: `FileReport::sha256` is the verified SHA-256 of the single
 //! file (independently re-hashed from the source/destination file and checked
@@ -46,6 +49,17 @@
 //! the receiver, then checked with exact sender/receiver pins using
 //! [`ftx_transport::receipt::verify`]. `elapsed` is local monotonic time from
 //! the start of `run` through receipt verification.
+//!
+//! Receiver timing contract: `FileReport::payload_ns` is the local monotonic
+//! interval from the return of the receiver's `approve` hook (after it returns
+//! true) until the FTX receiver payload phase completes: every DATA frame is
+//! accepted, BLAKE3-checked, written to staging, synced and covered by the
+//! final durable checkpoint, before full-file SHA-256 comparison, publish and
+//! receipt exchange. `FileReport::verified_ns` runs from the same approval
+//! return until full verification succeeds, ending at the same instant as
+//! `elapsed` (after independent SHA-256 re-read and saved receipt verify).
+//! Both are `Some` only on a verified receiver success, `None` on the sender
+//! or on any failed attempt (which returns no report at all).
 //!
 //! Loopback routes are accepted only when this crate itself is compiled under
 //! `cfg(test)` for the integration tests below; production builds require two
@@ -59,10 +73,12 @@ use ftx_core::{receive_files_with_policy, send_files, ReceiveConfig, SendConfig,
 use ftx_transport::Identity;
 use sha2::{Digest, Sha256};
 use socket2::{Domain, Socket, Type};
+use std::cell::RefCell;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -96,10 +112,46 @@ pub trait FileHooks: Sync {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileReport {
     pub bytes: u64,
+    /// Overall local monotonic time from the start of `run` through full
+    /// verification (independent SHA-256 re-read and signed receipt check).
     pub elapsed: Duration,
     pub sha256: [u8; 32],
     /// Full dual-signed manifest receipt text, including the final newline.
     pub receipt: String,
+    /// Receiver only: monotonic nanoseconds from the return of the receiver's
+    /// `approve` hook until the accepted file's payload phase completed (all
+    /// DATA frames accepted, written to staging, synced and covered by the
+    /// final durable checkpoint; before full-file SHA-256 comparison and
+    /// publish). `None` on the sender or when that phase was not observed.
+    pub payload_ns: Option<u64>,
+    /// Receiver only: monotonic nanoseconds from the return of the receiver's
+    /// `approve` hook until full verification succeeded (same endpoint as
+    /// `elapsed`). `None` on the sender or when approval was not observed.
+    pub verified_ns: Option<u64>,
+}
+
+/// Receiver phase clocks captured by the hooks installed in `exchange`.
+/// Both instants are monotonic and are read on the receiver's transfer thread.
+#[derive(Clone, Copy, Default)]
+struct ReceiverPhaseState {
+    approval_returned: Option<Instant>,
+    payload_completed: Option<Instant>,
+}
+
+impl ReceiverPhaseState {
+    fn finish(self, verified_at: Instant) -> (Option<u64>, Option<u64>) {
+        let Some(approval) = self.approval_returned else {
+            return (None, None);
+        };
+        let payload_ns = self
+            .payload_completed
+            .and_then(|payload| payload.checked_duration_since(approval))
+            .and_then(|elapsed| u64::try_from(elapsed.as_nanos()).ok());
+        let verified_ns = verified_at
+            .checked_duration_since(approval)
+            .and_then(|elapsed| u64::try_from(elapsed.as_nanos()).ok());
+        (payload_ns, verified_ns)
+    }
 }
 
 impl FileTrial {
@@ -205,7 +257,7 @@ impl FileTrial {
         let stop = stream.try_clone()?;
         let halted = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let exchange_active = || ok() && !halted.load(std::sync::atomic::Ordering::SeqCst);
-        let result = std::thread::scope(|scope| -> Result<([u8; 32], String)> {
+        let result = std::thread::scope(|scope| -> Result<([u8; 32], String, Option<ReceiverPhaseState>)> {
             let (tx, rx) = mpsc::channel::<()>();
             let active_ref = &active;
             let exchange_active_ref = &exchange_active;
@@ -250,12 +302,20 @@ impl FileTrial {
         // And again after the exchange, before reporting success.
         check_source(probe, r)?;
         ensure!(ok(), "lease revoked after exchange");
-        let (sha256, receipt) = result?;
+        let (sha256, receipt, receiver_phase) = result?;
+        // Same endpoint as `elapsed`, after all verification and guards.
+        let verified_at = Instant::now();
+        let elapsed = verified_at.duration_since(started);
+        let (payload_ns, verified_ns) = receiver_phase
+            .map(|phase| phase.finish(verified_at))
+            .unwrap_or((None, None));
         Ok(FileReport {
             bytes: self.bytes,
-            elapsed: started.elapsed(),
+            elapsed,
             sha256,
             receipt,
+            payload_ns,
+            verified_ns,
         })
     }
 
@@ -265,7 +325,7 @@ impl FileTrial {
         stream: TcpStream,
         exchange_active: &(dyn Fn() -> bool + Sync),
         hooks: Arc<dyn FileHooks + Send + Sync>,
-    ) -> Result<([u8; 32], String)> {
+    ) -> Result<([u8; 32], String, Option<ReceiverPhaseState>)> {
         stream.set_read_timeout(Some(HANDSHAKE_IO_TIMEOUT))?;
         stream.set_write_timeout(Some(HANDSHAKE_IO_TIMEOUT))?;
         let mut tls = if self.send {
@@ -287,6 +347,11 @@ impl FileTrial {
         tls.set_read_timeout(Some(TRANSFER_READ_POLL))?;
         tls.set_write_timeout(Some(TRANSFER_READ_POLL))?;
 
+        // Receiver phase clocks: approval returns (after the caller's hook
+        // returns true), then the real FTX receiver payload-complete observer
+        // fires after all payload DATA is written, synced and checkpointed but
+        // before full-file SHA-256 comparison and publish.
+        let receiver_phase = Rc::new(RefCell::new(ReceiverPhaseState::default()));
         let outcome = {
             let mut guarded = ActiveTls {
                 inner: &mut tls,
@@ -306,20 +371,42 @@ impl FileTrial {
                 let expected = self.bytes;
                 let approve_hooks = Arc::clone(&hooks);
                 let progress_hooks = Arc::clone(&hooks);
+                let approve_phase = Rc::clone(&receiver_phase);
+                let payload_phase = Rc::clone(&receiver_phase);
                 ftx_core::with_offer_consent(
                     move |name, count, total| {
-                        count == 1 && total == expected && approve_hooks.approve(name, total)
+                        let approved =
+                            count == 1 && total == expected && approve_hooks.approve(name, total);
+                        if approved {
+                            approve_phase.borrow_mut().approval_returned = Some(Instant::now());
+                        }
+                        approved
                     },
                     || {
-                        ftx_core::with_progress(
-                            move |done, total| progress_hooks.progress(done, total),
-                            || receive_files_with_policy(&mut guarded, &self.path, &config),
+                        ftx_core::with_receiver_payload_complete(
+                            move || {
+                                let mut phase = payload_phase.borrow_mut();
+                                if phase.approval_returned.is_some() {
+                                    phase.payload_completed = Some(Instant::now());
+                                }
+                            },
+                            || {
+                                ftx_core::with_progress(
+                                    move |done, total| progress_hooks.progress(done, total),
+                                    || receive_files_with_policy(&mut guarded, &self.path, &config),
+                                )
+                            },
                         )
                     },
                 )
                 .map_err(anyhow::Error::from)
                 .context("receiving file")?
             }
+        };
+        let receiver_phase = if self.send {
+            None
+        } else {
+            Some(*receiver_phase.borrow())
         };
 
         ensure!(exchange_active(), "lease revoked after file transfer");
@@ -350,7 +437,7 @@ impl FileTrial {
         };
         ftx_transport::receipt::verify(&receipt_path, sender_pin, receiver_pin)
             .with_context(|| format!("verifying saved receipt {}", receipt_path.display()))?;
-        Ok((sha256, receipt))
+        Ok((sha256, receipt, receiver_phase))
     }
 }
 
@@ -728,6 +815,7 @@ mod tests {
         approvals: Mutex<Vec<(String, u64)>>,
         progress: Mutex<Vec<(u64, u64)>>,
         ready: Option<Mutex<Option<mpsc::Sender<()>>>>,
+        tamper_on_complete: Option<PathBuf>,
     }
 
     impl TestHooks {
@@ -739,11 +827,17 @@ mod tests {
                 approvals: Mutex::new(Vec::new()),
                 progress: Mutex::new(Vec::new()),
                 ready: None,
+                tamper_on_complete: None,
             }
         }
 
         fn with_ready(mut self, ready: mpsc::Sender<()>) -> Self {
             self.ready = Some(Mutex::new(Some(ready)));
+            self
+        }
+
+        fn with_tamper_on_complete(mut self, path: PathBuf) -> Self {
+            self.tamper_on_complete = Some(path);
             self
         }
 
@@ -791,6 +885,12 @@ mod tests {
 
         fn progress(&self, done: u64, total: u64) {
             self.progress.lock().unwrap().push((done, total));
+            if done == total {
+                if let Some(path) = &self.tamper_on_complete {
+                    // Simulate post-payload corruption before full verification.
+                    let _ = fs::write(path, b"corrupted after payload");
+                }
+            }
         }
     }
 
@@ -1017,6 +1117,29 @@ mod tests {
         assert_eq!(recv_report.bytes, bytes);
         assert_eq!(send_report.sha256, digest);
         assert_eq!(recv_report.sha256, digest);
+        // Receiver-only phase timing: approval return through payload
+        // completion, then through full verification, both monotonic and
+        // bounded by the overall elapsed time. The sender has no receiver
+        // approval phase and must never claim receiver timing.
+        assert_eq!(send_report.payload_ns, None);
+        assert_eq!(send_report.verified_ns, None);
+        let payload_ns = recv_report
+            .payload_ns
+            .expect("receiver payload phase timing");
+        let verified_ns = recv_report
+            .verified_ns
+            .expect("receiver verified phase timing");
+        let elapsed_ns = u64::try_from(recv_report.elapsed.as_nanos()).unwrap();
+        assert!(payload_ns > 0, "payload phase must be positive");
+        assert!(verified_ns > 0, "verified phase must be positive");
+        assert!(
+            payload_ns <= verified_ns,
+            "payload {payload_ns} must not exceed verified {verified_ns}"
+        );
+        assert!(
+            verified_ns <= elapsed_ns,
+            "verified {verified_ns} must not exceed overall {elapsed_ns}"
+        );
         assert_eq!(
             fs::read(dst_dir.path().join("direct-test.bin")).unwrap(),
             payload
@@ -1753,5 +1876,102 @@ mod tests {
             "{error:#}"
         );
         assert_eq!(*charges.lock().unwrap(), vec![(session, 64)]);
+    }
+
+    #[test]
+    fn receiver_failure_before_verified_done_returns_no_report_or_timing() {
+        let _serial = serial();
+        let port = free_port();
+        let route = loopback_route(port);
+        let session = [0x4C; 16];
+        let bytes = 4096u64;
+        let payload = generated(bytes as usize);
+        let src_dir = TempDir::new("fail-verify-src");
+        let dst_dir = TempDir::new("fail-verify-dst");
+        let src = src_dir.path().join("direct-test.bin");
+        fs::write(&src, &payload).unwrap();
+
+        let sender_id = Identity::generate().unwrap();
+        let receiver_id = Identity::generate().unwrap();
+        let sender_pin = sender_id.fingerprint();
+        let receiver_pin = receiver_id.fingerprint();
+        let send_charges = Arc::new(Mutex::new(Vec::new()));
+        let recv_charges = Arc::new(Mutex::new(Vec::new()));
+        let (send_lease, _) = make_lease(
+            route,
+            session,
+            bytes as usize,
+            Arc::clone(&send_charges),
+            Duration::ZERO,
+        );
+        let (recv_lease, _) = make_lease(
+            route,
+            session,
+            bytes as usize,
+            Arc::clone(&recv_charges),
+            Duration::ZERO,
+        );
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let recv_hooks = Arc::new(
+            TestHooks::new(true, Some("direct-test.bin"))
+                .with_ready(ready_tx)
+                .with_tamper_on_complete(dst_dir.path().join("direct-test.bin")),
+        );
+        let send_hooks = Arc::new(TestHooks::new(true, Some("direct-test.bin")));
+
+        let (send_result, recv_result) = std::thread::scope(|scope| {
+            let recv_lease_thread = Arc::clone(&recv_lease);
+            let recv_hooks_thread = Arc::clone(&recv_hooks);
+            let recv_path = dst_dir.path().to_path_buf();
+            let receiver = scope.spawn(move || {
+                FileTrial {
+                    route,
+                    session,
+                    peer_pin: sender_pin,
+                    send: false,
+                    path: recv_path,
+                    bytes,
+                }
+                .run(
+                    receiver_id,
+                    recv_lease_thread.as_ref(),
+                    as_hooks(&recv_hooks_thread),
+                )
+            });
+            ready_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("receiver did not report listening");
+            let send_result = FileTrial {
+                route,
+                session,
+                peer_pin: receiver_pin,
+                send: true,
+                path: src.clone(),
+                bytes,
+            }
+            .run(sender_id, send_lease.as_ref(), as_hooks(&send_hooks));
+            let recv_result = receiver.join().expect("receiver thread panicked");
+            (send_result, recv_result)
+        });
+
+        // The receiver approved and reported final payload progress, then the
+        // destination failed full verification. No FileReport exists, so the
+        // failed attempt cannot expose payload or verified timing.
+        assert!(recv_result.is_err());
+        assert!(send_result.is_err());
+        let message = format!("{:#}", recv_result.unwrap_err());
+        assert!(
+            message.contains("verifying")
+                || message.contains("SHA-256")
+                || message.contains("size mismatch"),
+            "{message}"
+        );
+        assert_eq!(recv_hooks.progress().last(), Some(&(bytes, bytes)));
+        assert_eq!(
+            recv_hooks.approvals(),
+            vec![("direct-test.bin".to_owned(), bytes)]
+        );
+        assert!(!dst_dir.path().join("receipts").exists());
+        assert!(!src_dir.path().join("receipts").exists());
     }
 }

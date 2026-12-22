@@ -195,6 +195,57 @@ fn current_offer_consent() -> Option<OfferConsentCallback> {
         .flatten()
 }
 
+type PayloadCompleteCallback = Rc<dyn Fn()>;
+
+thread_local! {
+    static PAYLOAD_COMPLETE_OBSERVER: RefCell<Option<PayloadCompleteCallback>> =
+        const { RefCell::new(None) };
+}
+
+/// Run `f` with an optional receiver payload-completion observer installed for
+/// this thread.
+///
+/// The callback runs once for each non-skipped file after all of its DATA
+/// frames have been accepted, written to staging and synced, and its final
+/// durable checkpoint has been drained, but before the full-file SHA-256
+/// comparison, `FILE_VERIFIED`, publish/rename or signed receipt exchange.
+/// It is never invoked on the sender or for a skipped file. Installing an
+/// observer never changes the wire protocol, integrity checks or transfer
+/// configuration. The previous observer is restored on scope exit, including
+/// while unwinding from a panic.
+pub fn with_receiver_payload_complete<T, F>(callback: impl Fn() + 'static, f: F) -> T
+where
+    F: FnOnce() -> T,
+{
+    struct RestoreGuard {
+        previous: Option<PayloadCompleteCallback>,
+    }
+
+    impl Drop for RestoreGuard {
+        fn drop(&mut self) {
+            let previous = self.previous.take();
+            let _ = PAYLOAD_COMPLETE_OBSERVER.try_with(|slot| {
+                *slot.borrow_mut() = previous;
+            });
+        }
+    }
+
+    let callback: PayloadCompleteCallback = Rc::new(callback);
+    let previous = PAYLOAD_COMPLETE_OBSERVER.with(|slot| slot.borrow_mut().replace(callback));
+    let _guard = RestoreGuard { previous };
+    f()
+}
+
+fn notify_receiver_payload_complete() {
+    if let Some(callback) = PAYLOAD_COMPLETE_OBSERVER
+        .try_with(|slot| slot.borrow().clone())
+        .ok()
+        .flatten()
+    {
+        callback();
+    }
+}
+
 /// Per-transfer progress accounting, created only when a scoped observer is
 /// installed on the calling thread.
 struct TransferProgress {
@@ -2654,6 +2705,10 @@ fn receive_one_file<R: Read + Write>(
         }
         joined.map_err(CoreError::Invalid)
     })?;
+    // The payload phase ends here: every DATA frame is received, chunk-checked,
+    // written to staging, synced and represented in the durable checkpoint.
+    // Full-file SHA-256 comparison, verification, publish and receipts follow.
+    notify_receiver_payload_complete();
     let expected_sha = entry
         .sha256
         .as_ref()

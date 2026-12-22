@@ -9,8 +9,10 @@
 //! Lifecycle: `open SESSION` -> `idle` -> `start ...` -> `starting` ->
 //! `listening` -> optional receiver `offer NAME_UTF8_HEX BYTES` ->
 //! `progress DONE TOTAL` -> terminal `done ...` or `error CODE` ->
-//! `close SESSION`. A session token and its worker are one-shot and cannot
-//! be reused. Only one session is live in this process at a time.
+//! optional receiver-only `timing SESSION` -> `timing PAYLOAD_NS VERIFIED_NS`
+//! after verified `done` -> `close SESSION`. A session token and its worker
+//! are one-shot and cannot be reused. Only one session is live in this
+//! process at a time.
 //!
 //! The shared process ledger pre-debits the exact requested payload size
 //! before the worker exists. The `Lease` debit closure accepts only that
@@ -789,6 +791,35 @@ fn status_command(parts: &[&str]) -> String {
     status_text(&state)
 }
 
+/// Optional receiver timing, available only while a verified receiver
+/// session is still open. The `done` status line and all wire behavior are
+/// unchanged. Sends only the two bounded nanosecond intervals; never paths,
+/// errors, pins, receipts or any other session data.
+fn timing_command(parts: &[&str]) -> String {
+    if parts.len() != 2 {
+        return error("invalid");
+    }
+    let Some(token) = parse_session(parts[1]) else {
+        return error("invalid");
+    };
+    let _commands = lock(commands());
+    let Some(session) = current_session(token) else {
+        return error("session");
+    };
+    let state = lock(&session.state);
+    let Phase::Done(report) = &state.phase else {
+        return error("state");
+    };
+    let (Some(payload_ns), Some(verified_ns)) = (report.payload_ns, report.verified_ns) else {
+        return error("state");
+    };
+    let overall_ns = u64::try_from(report.elapsed.as_nanos()).unwrap_or(u64::MAX);
+    if payload_ns == 0 || verified_ns == 0 || payload_ns > verified_ns || verified_ns > overall_ns {
+        return error("state");
+    }
+    format!("timing {payload_ns} {verified_ns}")
+}
+
 fn dispatch(line: &str) -> String {
     let Some(parts) = lex(line) else {
         return error("invalid");
@@ -808,6 +839,7 @@ fn dispatch(line: &str) -> String {
         "cancel" => cancel_command(&parts),
         "close" => close_command(&parts),
         "status" => status_command(&parts),
+        "timing" => timing_command(&parts),
         _ => error("invalid"),
     }
 }
@@ -1262,6 +1294,8 @@ mod tests {
                 elapsed: Duration::from_nanos(123456789),
                 sha256: [0xab; 32],
                 receipt: "签收 ok".to_owned(),
+                payload_ns: Some(100_000_000),
+                verified_ns: Some(120_000_000),
             }),
             session: [1; 16],
             route: None,
@@ -1491,6 +1525,10 @@ mod tests {
             }
             if status.starts_with("offer ") {
                 assert!(!accepted, "duplicate offer {status}");
+                assert_eq!(
+                    command(&format!("timing {receiver_session}")),
+                    "error state"
+                );
                 assert_eq!(command(&format!("accept {receiver_session}")), "ok");
                 accepted = true;
             }
@@ -1517,8 +1555,216 @@ mod tests {
         assert_eq!(fields[1], "4096");
         assert!(fields[2].parse::<u128>().unwrap() > 0);
         assert_eq!(fields[3], hex::encode(payload_hash));
+        // Optional receiver timing is a separate command after verified done;
+        // the done line itself keeps its exact five-field shape and value.
+        let timing = command(&format!("timing {receiver_session}"));
+        let timing_fields: Vec<&str> = timing.split(' ').collect();
+        assert_eq!(timing_fields.len(), 3, "timing reply: {timing:?}");
+        assert_eq!(timing_fields[0], "timing");
+        let payload_ns: u64 = timing_fields[1].parse().expect("payload ns");
+        let verified_ns: u64 = timing_fields[2].parse().expect("verified ns");
+        let overall_ns: u64 = fields[2].parse().expect("overall elapsed ns");
+        assert!(payload_ns > 0, "payload timing must be positive");
+        assert!(verified_ns > 0, "verified timing must be positive");
+        assert!(
+            payload_ns <= verified_ns,
+            "payload {payload_ns} must not exceed verified {verified_ns}"
+        );
+        assert!(
+            verified_ns <= overall_ns,
+            "verified {verified_ns} must not exceed overall {overall_ns}"
+        );
+        assert_eq!(command(&format!("timing {receiver_session}")), timing);
+        assert_eq!(
+            command(&format!("timing {receiver_session} extra")),
+            "error invalid"
+        );
+        assert_eq!(command("timing not-a-session"), "error invalid");
         assert_eq!(command(&format!("close {receiver_session}")), "ok");
+        assert_eq!(
+            command(&format!("timing {receiver_session}")),
+            "error session"
+        );
         assert_eq!(std::fs::read(out_dir.join("direct-test.bin")).unwrap(), payload);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn timing_is_unavailable_before_verified_done_and_after_failure() {
+        use crate::direct::{Lease, Observation, Route};
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+        static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
+        let _serial = Serial::new();
+        let _loopback = crate::direct::LOOPBACK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        let root = std::env::temp_dir().join(format!(
+            "ftx-bench-direct-native-fail-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let out_dir = root.join("received");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let payload: Vec<u8> = (0..4096u32).map(|index| (index % 251) as u8).collect();
+        let source = root.join("direct-test.bin");
+        std::fs::write(&source, &payload).unwrap();
+        let port = {
+            let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            listener.local_addr().unwrap().port()
+        };
+
+        let receiver_session = unique_session(0x93);
+        let pin_line = command(&format!("open {receiver_session}"));
+        let receiver_pin: [u8; 32] =
+            parse_fixed_hex(&pin_line[4..]).expect("open returned pin hex64");
+        let sender_identity = Identity::generate().unwrap();
+        let sender_pin = sender_identity.fingerprint();
+        let out_hex = hex::encode(out_dir.to_string_lossy().as_bytes());
+        let start = format!(
+            "start {receiver_session} receive 127.0.0.1 127.0.0.1 {port} {} 4096 {out_hex} 1 1 20 11111",
+            hex::encode(sender_pin)
+        );
+        assert_eq!(command(&start), "ok");
+        // No timing before any verified completion, even on a live session.
+        assert_eq!(
+            command(&format!("timing {receiver_session}")),
+            "error state"
+        );
+
+        let mut sequence = 1u64;
+        let listen_deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let status = command(&format!("status {receiver_session}"));
+            if status == "listening" {
+                break;
+            }
+            assert!(
+                Instant::now() < listen_deadline,
+                "receiver did not reach listening: {status}"
+            );
+            sequence += 1;
+            assert_eq!(
+                command(&format!(
+                    "renew {receiver_session} {sequence} {sequence} 20 11111"
+                )),
+                "ok"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let sender_session = [0x94u8; 16];
+        let route = Route {
+            local: Ipv4Addr::LOCALHOST,
+            peer: Ipv4Addr::LOCALHOST,
+            port,
+        };
+        let sender_source = source.clone();
+        let sender_thread = std::thread::spawn(move || {
+            let initial = Observation {
+                route,
+                session: sender_session,
+                oldest: Instant::now() - Duration::from_millis(10),
+                android_sequence: 1,
+                windows_sequence: 1,
+                station_and_internet_preserved: true,
+                vpn_and_default_routes_unchanged: true,
+                both_foreground_and_approved: true,
+                both_members_and_on_link: true,
+                thermal_and_cellular_ok: true,
+            };
+            let debit: Debit =
+                Box::new(move |session, bytes| session == sender_session && bytes == 4096);
+            let lease = Arc::new(Lease::new(initial, debit).unwrap());
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_renewer = stop.clone();
+            let renew_lease = lease.clone();
+            let renewer = std::thread::spawn(move || {
+                let mut sequence = 1u64;
+                let mut last = initial.oldest;
+                while !stop_renewer.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(40));
+                    let now = Instant::now();
+                    if now <= last {
+                        continue;
+                    }
+                    sequence += 1;
+                    last = now;
+                    let next = Observation {
+                        oldest: now,
+                        android_sequence: sequence,
+                        windows_sequence: sequence,
+                        ..initial
+                    };
+                    if !renew_lease.renew(next) {
+                        break;
+                    }
+                }
+            });
+            let trial = FileTrial {
+                route,
+                session: sender_session,
+                peer_pin: receiver_pin,
+                send: true,
+                path: sender_source,
+                bytes: 4096,
+            };
+            let hooks: Arc<dyn FileHooks + Send + Sync> = Arc::new(SilentHooks);
+            let result = trial.run(sender_identity, lease.as_ref(), hooks);
+            stop.store(true, Ordering::SeqCst);
+            renewer.join().unwrap();
+            result
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(6);
+        loop {
+            assert!(
+                Instant::now() < deadline,
+                "receiver never reached the offer"
+            );
+            sequence += 1;
+            assert_eq!(
+                command(&format!(
+                    "renew {receiver_session} {sequence} {sequence} 20 11111"
+                )),
+                "ok"
+            );
+            let status = command(&format!("status {receiver_session}"));
+            if status.starts_with("offer ") {
+                break;
+            }
+            assert!(!status.starts_with("error "), "receiver error {status}");
+            assert_eq!(
+                command(&format!("timing {receiver_session}")),
+                "error state"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(command(&format!("decline {receiver_session}")), "ok");
+        assert_eq!(
+            command(&format!("status {receiver_session}")),
+            "error declined"
+        );
+        // A failed session never exposes timing, even after an approval hook
+        // was reached, and close never turns it into a verified completion.
+        assert_eq!(
+            command(&format!("timing {receiver_session}")),
+            "error state"
+        );
+        assert_eq!(command(&format!("accept {receiver_session}")), "error state");
+        assert_eq!(
+            command(&format!("timing {receiver_session}")),
+            "error state"
+        );
+        assert_eq!(command(&format!("close {receiver_session}")), "ok");
+        assert_eq!(
+            command(&format!("timing {receiver_session}")),
+            "error session"
+        );
+        assert!(sender_thread.join().unwrap().is_err());
+        assert!(!out_dir.join("direct-test.bin").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
