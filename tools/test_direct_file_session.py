@@ -17,19 +17,36 @@ class Channel:
     def __init__(self):
         self.commands = []
         self.result = None
+        self.close_result = "ok"
 
     def issued_ms(self):
         return 42000
 
     def write(self, request):
         self.commands.append(request)
-        self.result = None
+        self.result = self.close_result if request["op"] == "close" else None
 
     def read(self):
         if self.result is None:
             return None
         req = self.commands[-1]
         return dict(session=req["session"], seq=req["seq"], result=self.result)
+
+
+class StaleChannel(Channel):
+    def read(self):
+        if self.commands and self.commands[-1]["op"] == "close":
+            req = self.commands[-1]
+            return dict(session=req["session"], seq=req["seq"] - 1, result="ok")
+        return super().read()
+
+
+class WrongSessionChannel(Channel):
+    def read(self):
+        if self.commands and self.commands[-1]["op"] == "close":
+            req = self.commands[-1]
+            return dict(session="22"*16, seq=req["seq"], result="ok")
+        return super().read()
 
 
 def signed_fixture(size):
@@ -67,7 +84,13 @@ class Tests(unittest.TestCase):
         self.c = FileConsent("11"*16, "B1-C", "android", 65536, 40201, 60., "peer")
         self.ch = {e: Channel() for e in ENDS}
         self.t = 1.
-        self.s = FileSession(self.c, self.ledger, self.ch, clock=lambda: self.t)
+        self.slept = 0.
+
+        def sleep(seconds):
+            self.slept += seconds
+            self.t += seconds
+
+        self.s = FileSession(self.c, self.ledger, self.ch, clock=lambda: self.t, sleep=sleep)
 
     def sample(self, n, delta=0):
         self.t += .1
@@ -78,6 +101,75 @@ class Tests(unittest.TestCase):
                                  route_check="matched", tx_bytes=1+delta, rx_bytes=2+delta)
         return Pair(self.c.session, self.c.config, self.c.peer_reference, self.t-.02,
                     (n, n+1), evidence, True)
+
+    def reach_done(self):
+        pins, done = signed_fixture(self.c.size)
+        self.s.advance(self.sample(1))
+        for end in ENDS:
+            self.ch[end].result = "pending"
+        self.s.advance(self.sample(2))
+        for end in ENDS:
+            self.ch[end].result = "pin " + pins[end]
+        self.s.advance(self.sample(3))
+        self.ch["windows"].result = "listening"
+        self.s.advance(self.sample(4))
+        self.ch["android"].result = "pending"
+        self.ch["windows"].result = "ok"
+        self.s.advance(self.sample(5))
+        for end in ENDS:
+            self.ch[end].result = done
+        self.s.advance(self.sample(6))
+
+    def assert_close_failed_with_cancel(self):
+        with self.assertRaisesRegex(Stop, "close_failed"):
+            self.s.advance(self.sample(7, self.c.size))
+        for end in ENDS:
+            self.assertEqual(self.ch[end].commands[-2]["op"], "close")
+            self.assertEqual(self.ch[end].commands[-1]["op"], "cancel")
+
+    def test_close_rejects_non_ok_ack(self):
+        self.ch["windows"].close_result = "done not-ok"
+        self.reach_done()
+        self.assert_close_failed_with_cancel()
+        self.assertEqual(self.ledger.totals(), (self.c.size, 0))
+
+    def test_close_rejects_error_ack_without_wait(self):
+        self.ch["android"].close_result = "error busy"
+        self.reach_done()
+        self.assert_close_failed_with_cancel()
+        self.assertEqual(self.slept, 0)
+
+    def test_close_rejects_stale_ack(self):
+        self.ch["android"] = StaleChannel()
+        self.s.channels["android"] = self.ch["android"]
+        self.reach_done()
+        self.assert_close_failed_with_cancel()
+        self.assertGreaterEqual(self.slept, .39)
+        self.assertLessEqual(self.slept, .400001)
+
+    def test_close_rejects_wrong_session_ack(self):
+        self.ch["android"] = WrongSessionChannel()
+        self.s.channels["android"] = self.ch["android"]
+        self.reach_done()
+        self.assert_close_failed_with_cancel()
+        self.assertLessEqual(self.slept, .400001)
+
+    def test_close_missing_ack_is_bounded_total(self):
+        for end in ENDS:
+            self.ch[end].close_result = None
+        self.reach_done()
+        self.assert_close_failed_with_cancel()
+        self.assertGreaterEqual(self.slept, .39)
+        self.assertLessEqual(self.slept, .400001)
+
+    def test_close_rejects_late_final_ack(self):
+        self.reach_done()
+        read = self.ch["windows"].read
+        def delayed():
+            self.t += .41
+            return read()
+        self.ch["windows"].read = delayed
+        self.assert_close_failed_with_cancel()
 
     def test_signed_transfer(self):
         pins, done = signed_fixture(self.c.size)
@@ -179,6 +271,8 @@ class Tests(unittest.TestCase):
         self.ch["android"].result = "error declined"
         with self.assertRaises(Stop):
             self.s.advance(self.sample(3))
+        for channel in self.ch.values():
+            self.assertEqual(channel.commands[-1]["op"], "cancel")
         self.assertEqual(self.ledger.totals(), (0, self.c.size))
 
 

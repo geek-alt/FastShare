@@ -142,11 +142,13 @@ class FileSession:
     The caller owns radio shutdown, independent restoration and final reporting.
     A result here is provisional until both cleanup and restoration pass.
     """
-    def __init__(self, consent, ledger, channels, *, clock=time.monotonic, recheck=None):
+    def __init__(self, consent, ledger, channels, *, clock=time.monotonic, recheck=None,
+                 sleep=time.sleep):
         require(isinstance(consent, FileConsent) and isinstance(ledger, Ledger)
                 and consent.config == ledger.config and set(channels) == set(ENDS), "setup")
         self.c, self.ledger, self.channels, self.clock = consent, ledger, channels, clock
         self.recheck = recheck
+        self.sleep = sleep
         self.sender = consent.sender
         self.receiver = next(e for e in ENDS if e != self.sender)
         self.binding = self.initial = self.previous = None
@@ -261,16 +263,83 @@ class FileSession:
                      f"offer {b'direct-test.bin'.hex()} {self.c.size}"), "unexpected_status")
             self.issue(end, "renew", pair)
 
+    def _close_ack(self, seq, reply):
+        if reply is None:
+            return None
+        if not isinstance(reply, dict) or set(reply) != {"session", "seq", "result"}:
+            return False
+        if reply["session"] != self.c.session:
+            return None  # stale response for another session
+        received = reply["seq"]
+        if type(received) is not int or received <= 0:
+            return False
+        if received < seq:
+            return None  # stale response for an earlier command
+        if received != seq:
+            return False
+        result = reply["result"]
+        return type(result) is str and result == "ok"
+
+    def _await_close_acks(self, expected, deadline, wall_deadline):
+        pending = dict(expected)
+        while pending:
+            for end in list(pending):
+                if self.clock() >= deadline or time.monotonic() >= wall_deadline:
+                    return False
+                try:
+                    reply = self.channels[end].read()
+                except Exception:
+                    return False
+                # A mailbox read can block past the deadline even on a valid reply.
+                if self.clock() >= deadline or time.monotonic() >= wall_deadline:
+                    return False
+                verdict = self._close_ack(pending[end], reply)
+                if verdict is False:
+                    return False
+                if verdict is True:
+                    del pending[end]
+            if not pending:
+                return True
+            now, wall = self.clock(), time.monotonic()
+            if now >= deadline or wall >= wall_deadline:
+                return False
+            try:
+                self.sleep(min(.01, deadline - now, wall_deadline - wall))
+            except Exception:
+                return False
+        return True
+
+    def _cancel(self):
+        for end in ENDS:
+            try:
+                if self.seq[end]:
+                    self.issue(end, "cancel", self.last_pair)
+            except Exception:
+                pass
+
     def stop(self, completed=False):
         if self.closed:
             return
         self.closed = True
-        failures = []
+        if not completed:
+            self._cancel()
+            return
+        started = self.clock()
+        wall_started = time.monotonic()
+        expected, failed = {}, False
         for end in ENDS:
             try:
-                if self.seq[end]:
-                    self.issue(end, "close" if completed else "cancel", self.last_pair)
+                if not self.seq[end]:
+                    failed = True
+                    continue
+                self.issue(end, "close", self.last_pair)
+                expected[end] = self.seq[end]
             except Exception:
-                failures.append(end)
-        if completed and failures:
+                failed = True
+        if not failed:
+            failed = not self._await_close_acks(
+                expected, started + .40, wall_started + .40)
+        if failed:
+            # Fail closed: release both endpoints even when an ack is bad/missing.
+            self._cancel()
             raise Stop("close_failed")
