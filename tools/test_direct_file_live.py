@@ -13,9 +13,10 @@ from test_direct_file_session import Channel, signed_fixture
 
 
 class App(Channel):
-    def __init__(self, end, pins, done):
+    def __init__(self, end, pins, done, *, offer=None):
         super().__init__()
         self.end, self.pins, self.done = end, pins, done
+        self.offer, self.offered = offer, False
 
     def write(self, request):
         super().write(request)
@@ -24,6 +25,9 @@ class App(Channel):
             self.result = "pin " + self.pins[self.end]
         elif op == "start" and not request["send"]:
             self.result = "listening"
+        elif op == "renew" and not request["send"] and self.offer is not None and not self.offered:
+            self.offered = True
+            self.result = self.offer
         elif op in ("renew", "start"):
             self.result = self.done
         elif op == "close":
@@ -67,6 +71,53 @@ class LiveTests(unittest.TestCase):
             self.assertIsNone(bridge.current_path())
             self.assertEqual(run.file.charge, size)
             self.assertNotIn(pins["windows"], json.dumps(result))
+            with self.assertRaises(live.Stop):
+                run.run()
+
+    def test_selected_radio_file_and_restoration(self):
+        harness = fixture.TestFastMonitorSupervisorIntegration()
+        monitor, _, _ = harness.make_fast_manager()
+        bridge, _, _, android, windows = harness.make_supervisor(fast_monitor=monitor)
+        size = 65536
+        name = "Holiday Photo 01.JPG"
+        name_hex = name.encode("ascii").hex()
+        digest = "cd" * 32
+        pins, done = signed_fixture(size, name=name, digest=digest, sender="android")
+        offer = f"offer {name_hex} {size}"
+        apps = {end: App(end, pins, done, offer=offer) for end in live.ENDS}
+        for i, endpoint in enumerate((android, windows)):
+            endpoint.evidence = dict(local_ip=f"192.168.49.{i+1}", peer_ip=f"192.168.49.{2-i}",
+                                     interface_index=i+4, frequency_mhz=5180 if not i else None,
+                                     route_check="matched", group_member=True, tx_bytes=1, rx_bytes=1)
+        def advance(*_args):
+            if any(c["op"] == "start" for c in apps["android"].commands):
+                for ep in (android, windows):
+                    ep.evidence.update(tx_bytes=size+1, rx_bytes=size+1)
+            return fixture._FALLBACK
+        android.transact_hook = advance
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/"budget.sqlite"
+            create(path)
+            run = live.LiveFile.__new__(live.LiveFile)
+            run.consent = live.FileConsent(bridge.session, bridge.config, "android", size,
+                                           45000, time.monotonic()+5, "test-selected-peer",
+                                           name_hex=name_hex, sha256=digest)
+            run.channels, run.bridge = apps, bridge
+            run.file = live.FileSession(run.consent, live.Ledger(path, bridge.config), apps)
+            run.report, run.used, run.done = None, False, threading.Event()
+            result = run.run()
+            self.assertEqual(result["sha256"], digest)
+            self.assertEqual(result["bytes"], size)
+            self.assertTrue(result["signatures_verified"])
+            self.assertTrue(run.report["ok"])
+            self.assertTrue(run.report["bridge"]["cleanup"]["cleanup_verified"])
+            self.assertIsNone(bridge.current_path())
+            self.assertEqual(run.file.charge, size)
+            self.assertTrue(apps["windows"].offered)
+            for app in apps.values():
+                for request in app.commands:
+                    self.assertEqual(request["name_hex"], name_hex)
+                    self.assertEqual(request["sha256"], digest)
             with self.assertRaises(live.Stop):
                 run.run()
 

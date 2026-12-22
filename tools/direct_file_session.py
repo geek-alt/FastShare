@@ -32,6 +32,41 @@ def require(condition, reason):
         raise Stop(reason)
 
 
+GENERATED_NAME = "direct-test.bin"
+GENERATED_NAME_HEX = GENERATED_NAME.encode("ascii").hex()
+PORTABLE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,119}")
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
+_RESERVED_WINDOWS_STEMS = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+
+def validate_selection(name_hex, sha256):
+    """Validate a selected portable basename hex and lowercase digest."""
+    require(isinstance(name_hex, str) and re.fullmatch(r"[0-9a-f]+", name_hex) is not None
+            and len(name_hex) % 2 == 0, "name_hex")
+    try:
+        raw = bytes.fromhex(name_hex)
+    except ValueError:
+        raise Stop("name_hex") from None
+    require(raw.hex() == name_hex, "name_hex")
+    try:
+        name = raw.decode("ascii")
+    except UnicodeDecodeError:
+        raise Stop("name") from None
+    require(PORTABLE_NAME_RE.fullmatch(name) is not None
+            and not name.endswith((" ", ".")), "name")
+    # Windows reserves device names even with a trailing space before the
+    # first extension (for example "CON .txt").
+    stem = name.split(".", 1)[0].strip(" ").upper()
+    require(stem not in _RESERVED_WINDOWS_STEMS, "name_reserved")
+    require(name.lower() != GENERATED_NAME, "name_fixture")
+    require(isinstance(sha256, str) and SHA256_RE.fullmatch(sha256) is not None, "sha256")
+    return name
+
+
 @dataclass(frozen=True)
 class FileConsent:
     session: str
@@ -42,6 +77,9 @@ class FileConsent:
     expires: float
     # Authenticated binding to the explicitly selected endpoint, never a name.
     peer_reference: str
+    # Optional selected single file; both omitted selects the generated fixture.
+    name_hex: str | None = None
+    sha256: str | None = None
 
     def __post_init__(self):
         require(isinstance(self.session, str) and re.fullmatch("[0-9a-f]{32}", self.session)
@@ -51,6 +89,9 @@ class FileConsent:
         require(type(self.port) is int and 1024 <= self.port <= 65535, "port")
         require(type(self.expires) in (float, int) and math.isfinite(self.expires), "expiry")
         require(isinstance(self.peer_reference, str) and self.peer_reference.strip(), "peer")
+        require((self.name_hex is None) == (self.sha256 is None), "selection")
+        if self.name_hex is not None:
+            validate_selection(self.name_hex, self.sha256)
 
 
 @dataclass(frozen=True)
@@ -107,6 +148,18 @@ def fixture_hash(size):
     return h.hexdigest()
 
 
+def expected_selection(consent):
+    """Return the exact filename and digest bound to this consent."""
+    if consent.name_hex is None:
+        return GENERATED_NAME, fixture_hash(consent.size)
+    return validate_selection(consent.name_hex, consent.sha256), consent.sha256
+
+
+def offer_status(consent):
+    name_hex = consent.name_hex if consent.name_hex is not None else GENERATED_NAME_HEX
+    return f"offer {name_hex} {consent.size}"
+
+
 class Receipt:
     """Supply in-memory receipt bytes to the standalone verifier."""
     def __init__(self, data):
@@ -118,7 +171,7 @@ class Receipt:
 
 
 def verify_result(consent, pins, results, before, after):
-    digest = fixture_hash(consent.size)
+    filename, digest = expected_selection(consent)
     receipts, times = [], {}
     for end in ENDS:
         fields = results[end].split(" ")
@@ -130,7 +183,7 @@ def verify_result(consent, pins, results, before, after):
     require(receipts[0] == receipts[1], "receipt_mismatch")
     receiver = "windows" if consent.sender == "android" else "android"
     _, files = verify(Receipt(receipts[0]), pins[consent.sender], pins[receiver])
-    require(files == [("direct-test.bin", consent.size, digest)], "signed_file_mismatch")
+    require(files == [(filename, consent.size, digest)], "signed_file_mismatch")
     deltas = [end-start for start, end in zip(before, after)]
     tx, rx = (0, 3) if consent.sender == "android" else (2, 1)
     require(len(deltas) == 4 and min(deltas) >= 0 and min(deltas[tx], deltas[rx]) >= consent.size,
@@ -183,12 +236,16 @@ class FileSession:
         self.operations[end] = op
         e = pair.evidence[end]
         other = self.receiver if end == self.sender else self.sender
-        self.channels[end].write(dict(
+        request = dict(
             session=c.session, seq=self.seq[end], op=op, send=end == self.sender,
             local_ip=e["local_ip"], peer_ip=e["peer_ip"], port=c.port,
             peer_pin=self.pins.get(other, "") if op != "open" else "",
             bytes=c.size, android_seq=pair.sequences[0], windows_seq=pair.sequences[1],
-            issued_ms=issuing, age_ms=max(0, age), flags="11111"))
+            issued_ms=issuing, age_ms=max(0, age), flags="11111")
+        if c.name_hex is not None:
+            request["name_hex"] = c.name_hex
+            request["sha256"] = c.sha256
+        self.channels[end].write(request)
 
     def read(self, end):
         reply = self.channels[end].read()
@@ -279,8 +336,7 @@ class FileSession:
                 continue
             require(status in ("starting", "pending", "ok") or (status == "listening" and end == self.receiver) or
                     re.fullmatch(r"progress [0-9]+ " + str(self.c.size), status) or
-                    (end == self.receiver and status ==
-                     f"offer {b'direct-test.bin'.hex()} {self.c.size}"), "unexpected_status")
+                    (end == self.receiver and status == offer_status(self.c)), "unexpected_status")
             self.issue(end, "renew", pair)
         if len(self.results) == 2 and self._settle_deadline is None:
             self._settle_deadline = now + SETTLEMENT_WINDOW_S

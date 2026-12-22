@@ -49,25 +49,27 @@ class WrongSessionChannel(Channel):
         return super().read()
 
 
-def signed_fixture(size):
+def signed_fixture(size, *, name="direct-test.bin", digest=None, sender="android"):
     now = dt.datetime.now(dt.timezone.utc)
-    certs, pins, keys = [], {}, []
+    pins, keys, certs = {}, {}, {}
     for end in ENDS:
         key = ec.generate_private_key(ec.SECP256R1())
-        keys.append(key)
-        name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, end)])
-        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+        keys[end] = key
+        common = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, end)])
+        cert = (x509.CertificateBuilder().subject_name(common).issuer_name(common)
                 .serial_number(x509.random_serial_number()).public_key(key.public_key())
                 .not_valid_before(now-dt.timedelta(days=1)).not_valid_after(now+dt.timedelta(days=1))
                 .sign(key, hashes.SHA256()))
-        certs.append(cert.public_bytes(ser.Encoding.DER).hex())
+        certs[end] = cert.public_bytes(ser.Encoding.DER).hex()
         pins[end] = hashlib.sha256(key.public_key().public_bytes(
             ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo)).hexdigest()
-    digest = fixture_hash(size)
-    text = "\n".join(["FastShare signed manifest v1", "ab"*16, *certs, "X25519",
-                      f"{b'direct-test.bin'.hex()} {size} {digest}", ""])
-    for role, key in zip(("sender", "receiver"), keys):
-        sig = key.sign(text.encode(), ec.ECDSA(hashes.SHA256()))
+    receiver = next(end for end in ENDS if end != sender)
+    if digest is None:
+        digest = fixture_hash(size)
+    text = "\n".join(["FastShare signed manifest v1", "ab"*16, certs[sender], certs[receiver],
+                      "X25519", f"{name.encode('ascii').hex()} {size} {digest}", ""])
+    for role, end in (("sender", sender), ("receiver", receiver)):
+        sig = keys[end].sign(text.encode(), ec.ECDSA(hashes.SHA256()))
         text += role + " " + sig.hex() + "\n"
         if role == "sender":
             text += "FastShare verified completion v1\n"
