@@ -85,6 +85,139 @@ def good_qualification():
     }
 
 
+def assert_operator_code_safe(case, code):
+    case.assertIsInstance(code, str)
+    case.assertLessEqual(len(code), 120)
+    case.assertRegex(code, r"^[a-z][a-z0-9_]*(?::[a-z0-9_]+){0,4}$")
+    case.assertLessEqual(len("ERROR " + code), 128)
+
+
+def negative_qualification(failure="sample_stale", pairs=0):
+    report = good_qualification()
+    report["ok"] = False
+    report["qualified"] = False
+    report["failure"] = failure
+    report["failure_reason"] = failure
+    report["failures"] = [failure]
+    report["pairs"] = pairs
+    report["provider_observations"] = pairs
+    if pairs == 0:
+        report["p99_ms"] = None
+        report["max_ms"] = None
+        report["timings"]["pair_age_ms"] = {"p99": None, "max": None}
+    report["counts"].update({
+        "provider_calls": pairs,
+        "provider_observations": pairs,
+        "pairs": pairs,
+        "guard_pairs": pairs,
+        "reconciled": pairs,
+        "android_pairs": pairs,
+        "windows_pairs": pairs,
+        "failures": 1,
+        "poll_iterations": pairs,
+    })
+    return report
+
+
+def real_qualification_observation(frame_seq, *, session_id="session-secret-1"):
+    return {
+        "schema": "direct-live-observation/1",
+        "collector": "synthetic-trial-test",
+        "phase": "during",
+        "passive": True,
+        "read_only": True,
+        "fresh": True,
+        "age_ms": 10,
+        "duration_ms": 10,
+        "monitoring": {
+            "passive": True,
+            "android": {"passive": True, "mode": "passive", "ready": True, "fresh": True},
+            "windows": {"passive": True, "mode": "passive", "ready": True, "fresh": True},
+        },
+        "sta": {
+            "android": {"status": "observed", "ap_id": "ap-a", "channel": 36,
+                        "band": "5ghz", "association_age_s": 0.1},
+            "windows": {"status": "observed", "ap_id": "ap-w", "channel": 36,
+                        "band": "5ghz", "association_age_s": 0.1},
+        },
+        "vpn": {
+            "status": "observed",
+            "default_route_via_vpn": True,
+            "android_app_policy": "established",
+        },
+        "routes": {
+            "status": "observed",
+            "android": {"internet_default_route_present": True,
+                        "default_route_id": "route-a", "gateway_id": "gw-a"},
+            "windows": {"internet_default_route_present": True,
+                        "default_route_id": "route-w", "gateway_id": "gw-w"},
+        },
+        "tcp_sessions": {
+            "status": "observed",
+            "persistent": True,
+            "sessions": [{"id": session_id, "state": "established"}],
+        },
+        "internet": {"status": "passed", "dns": "passed", "external_tcp": "passed"},
+        "mobile": {"status": "observed", "samples": 2, "counter_bytes": 1000},
+        "thermal": {"status": "observed", "level": 0},
+        "foreground": {"status": "observed", "android": "foreground",
+                       "windows": "foreground"},
+        "android_permissions": {"local_network": "granted",
+                                "nearby_wifi_devices": "granted"},
+        "wifi_validation": {"status": "observed", "android": True, "windows": True,
+                            "required": True},
+        "location": {
+            "status": "observed",
+            "android": {"status": "ok", "mode": 3},
+            "windows": {"status": "ok", "mode": "on"},
+        },
+        "android_frame": {
+            "seq": int(frame_seq),
+            "timing_source": "host_before_trigger",
+            "collection_ms": 5,
+            "max_collection_ms": 100,
+        },
+    }
+
+
+def install_real_assess(env, *, seq_plan=None, observation_plan=None):
+    seq_plan = list(seq_plan) if seq_plan is not None else [i + 1 for i in range(102)]
+    observation_plan = observation_plan or (
+        lambda idx: real_qualification_observation(idx + 1)
+    )
+    provider_state = {"index": 0, "calls": 0}
+    for name in ("android", "windows"):
+        guard = env.manager.guards[name]
+        original_report = guard.report
+        guard_state = {"seq": 1, "start": time.monotonic(), "reads": 0}
+
+        def guard_report(_original=original_report):
+            data = _original()
+            data["latency"] = {"collection_ms": {"max": 5.0}}
+            return data
+
+        def current_sample(_guard_state=guard_state):
+            if _guard_state["reads"] % 2 == 0:
+                idx = min(_guard_state["reads"] // 2, len(seq_plan) - 1)
+                _guard_state["seq"] = seq_plan[idx]
+                _guard_state["start"] = time.monotonic()
+            _guard_state["reads"] += 1
+            return (_guard_state["seq"], _guard_state["start"])
+
+        guard.report = guard_report
+        guard.current_sample = current_sample
+
+    def provider_call(_provider, phase):
+        if phase != "during":
+            raise AssertionError("qualification must request during observations")
+        provider_state["calls"] += 1
+        idx = provider_state["index"]
+        provider_state["index"] = min(idx + 1, len(seq_plan) - 1)
+        return observation_plan(idx)
+
+    return provider_call, provider_state
+
+
 class FakeGuard:
     def __init__(self, args):
         self.consumer = SimpleNamespace(args=list(args))
@@ -412,6 +545,128 @@ class QualificationPredicateTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertFalse(trial_mod.qualification_report_ok(report))
 
+    def test_well_formed_negative_report_propagates_allowlisted_code_and_pairs(self):
+        cases = (
+            ("sample_stale", 23, "sample_stale:pairs_23"),
+            ("sample_stale:windows", 23, "sample_stale:windows:pairs_23"),
+            ("preservation:tcp_sessions:tcp_sessions_missing", 1,
+             "preservation:tcp_sessions:tcp_sessions_missing:pairs_1"),
+            ("preservation:sta:sta_changed", 0,
+             "preservation:sta:sta_changed:pairs_0"),
+            ("p99_exceeded", 100, "p99_exceeded:pairs_100"),
+            ("collection_too_slow:windows", 0,
+             "collection_too_slow:windows:pairs_0"),
+            ("timeout_invalid", 0, "timeout_invalid:pairs_0"),
+        )
+        for failure, pairs, expected in cases:
+            with self.subTest(failure=failure):
+                report = negative_qualification(failure, pairs)
+                self.assertFalse(trial_mod.qualification_report_ok(report))
+                self.assertEqual(trial_mod._qualification_failure(report), expected)
+                assert_operator_code_safe(self, "qualification_failed:" + expected)
+
+    def test_manager_and_guard_failure_reasons_require_allowlisted_match(self):
+        manager = SimpleNamespace(failure_reason="windows:sample_unhealthy:tcp_lost")
+        manager_report = negative_qualification("manager_failed", 0)
+        self.assertEqual(
+            trial_mod._qualification_failure(manager_report, manager=manager),
+            "manager_failed:windows:sample_unhealthy:tcp_lost",
+        )
+        assert_operator_code_safe(
+            self,
+            "qualification_failed:manager_failed:windows:sample_unhealthy:tcp_lost",
+        )
+        guard_report = negative_qualification("guard_failed:windows", 0)
+        self.assertEqual(
+            trial_mod._qualification_failure(guard_report, manager=manager),
+            "guard_failed:windows:sample_unhealthy:tcp_lost",
+        )
+        assert_operator_code_safe(
+            self,
+            "qualification_failed:guard_failed:windows:sample_unhealthy:tcp_lost",
+        )
+        android_manager = SimpleNamespace(
+            failure_reason="android:sample_unhealthy:sampling_stale"
+        )
+        self.assertEqual(
+            trial_mod._qualification_failure(guard_report, manager=android_manager),
+            "guard_failed:windows:pairs_0",
+        )
+        for bad in (
+            "windows:sample_unhealthy:/tmp/secret",
+            "windows:sample_unhealthy:tcp_lost:extra",
+            "windows:sample_unhealthy:token_secret",
+            "windows:not_a_real_reason",
+            "windows:sample_unhealthy:tcp_lost\n",
+            None, 123, object(),
+        ):
+            with self.subTest(bad=bad):
+                bad_manager = SimpleNamespace(failure_reason=bad)
+                suffix = trial_mod._qualification_failure(manager_report, manager=bad_manager)
+                self.assertEqual(suffix, "manager_failed:pairs_0")
+                self.assertNotIn("secret", suffix)
+                self.assertNotIn("token", suffix)
+
+    def test_malformed_or_untrusted_negative_reports_use_generic_fallback(self):
+        cases = []
+
+        def add(name, mutate):
+            report = negative_qualification("sample_stale", 23)
+            mutate(report)
+            cases.append((name, report))
+
+        def set_failure(value):
+            def mutate(report):
+                report["failure"] = value
+                report["failure_reason"] = value
+                report["failures"] = [value]
+            return mutate
+
+        for name, value in (
+            ("unknown", "arbitrary_reason"),
+            ("path", "sample_stale:/tmp/secret"),
+            ("address", "sample_stale:10.0.0.1"),
+            ("token", "sample_stale:token_secret"),
+            ("uppercase", "SAMPLE_STALE"),
+            ("watchdog_unknown_check", "preservation:evil:token"),
+            ("watchdog_unknown_reason", "preservation:sta:evil_reason"),
+            ("empty", ""),
+            ("none", None),
+        ):
+            add(name, set_failure(value))
+        add("failure_mismatch",
+            lambda r: r.__setitem__("failure_reason", "p99_exceeded"))
+        add("failures_extra", lambda r: r["failures"].append("sample_stale"))
+        add("failures_empty", lambda r: r.__setitem__("failures", []))
+        add("pairs_negative", lambda r: r.__setitem__("pairs", -1))
+        add("pairs_too_high", lambda r: r.__setitem__("pairs", 101))
+        add("pairs_bool", lambda r: r.__setitem__("pairs", True))
+        add("pairs_string", lambda r: r.__setitem__("pairs", "23"))
+        add("counts_pairs_mismatch",
+            lambda r: r["counts"].__setitem__("pairs", 22))
+        add("counts_failures_mismatch",
+            lambda r: r["counts"].__setitem__("failures", 0))
+        add("counts_extra", lambda r: r["counts"].__setitem__("extra", 0))
+        add("counts_negative", lambda r: r["counts"].__setitem__("timeouts", -1))
+        add("timings_mismatch",
+            lambda r: r["timings"]["pair_age_ms"].__setitem__("p99", 1.0))
+        add("limits_changed", lambda r: r["limits"].__setitem__("pairs", 99))
+        add("collection_mismatch",
+            lambda r: r["collection_ms"].__setitem__("android", 9.5))
+        for name, report in cases:
+            with self.subTest(name=name):
+                self.assertFalse(trial_mod.qualification_report_ok(report))
+                result = trial_mod._qualification_failure(report)
+                self.assertEqual(result, "not_qualified")
+                self.assertNotIn("secret", result)
+                self.assertNotIn("token", result)
+                self.assertNotIn("10.0.0.1", result)
+        self.assertEqual(trial_mod._qualification_failure(None), "report_invalid")
+        self.assertEqual(
+            trial_mod._qualification_failure({"schema": "direct-qualification/1"}),
+            "report_unknown_fields",
+        )
+
 
 class RestorationCollectorTests(unittest.TestCase):
     def test_boundary_once_bounded_and_only_after_cleanup_verified(self):
@@ -589,7 +844,8 @@ class TrialTests(unittest.TestCase):
         RecordingAndroidTransport.instances = []
         RecordingWindowsTransport.instances = []
 
-    def patches(self, assess_return=None, fake_run=None, record_assess=None):
+    def patches(self, assess_return=None, fake_run=None, record_assess=None,
+                patch_assess=True):
         assess_return = good_qualification() if assess_return is None else assess_return
 
         def assess(manager, provider):
@@ -604,9 +860,10 @@ class TrialTests(unittest.TestCase):
         )
         stack.start()
         self.addCleanup(stack.stop)
-        p1 = mock.patch.object(trial_mod.direct_qualification, "assess", side_effect=assess)
-        p1.start()
-        self.addCleanup(p1.stop)
+        if patch_assess:
+            p1 = mock.patch.object(trial_mod.direct_qualification, "assess", side_effect=assess)
+            p1.start()
+            self.addCleanup(p1.stop)
         p2 = mock.patch.object(live_mod, "WindowsChannel", FakeWindowsChannel)
         p2.start()
         self.addCleanup(p2.stop)
@@ -831,6 +1088,103 @@ class TrialTests(unittest.TestCase):
                 trial_mod.run_direct_lab_trial(**self.env.kwargs)
         self.assertEqual(caught.exception.code, "qualification_assess_failed")
         self.assertEqual(record.get("run_calls", 0), 0)
+
+    def test_real_assess_failure_propagates_reason_and_pair_count(self):
+        e = self.fresh_env()
+        seq_plan = [i + 1 for i in range(102)]
+        seq_plan[23] = 22
+        provider_call, _state = install_real_assess(e, seq_plan=seq_plan)
+        record = {}
+        self.patches(patch_assess=False, fake_run=make_fake_run(record))
+        with mock.patch.object(FakeProvider, "__call__", provider_call):
+            with self.assertRaises(trial_mod.LabTrialError) as caught:
+                trial_mod.run_direct_lab_trial(**e.kwargs)
+        code = caught.exception.code
+        self.assertEqual(code, "qualification_failed:seq_regression:android:pairs_23")
+        assert_operator_code_safe(self, code)
+        self.assertEqual(record.get("run_calls", 0), 0)
+        self.assertEqual(e.selection_calls, [])
+        self.assertTrue(e.provider.closed)
+        self.assertTrue(e.manager.closed)
+
+    def test_real_assess_watchdog_failure_redacts_ids_and_paths(self):
+        secret_session = "SESSION-SECRET-12345"
+        secret_route = "ROUTE-SECRET-98765"
+        secret_path = "C:\\Users\\secret\\route.json"
+
+        def observation_plan(idx):
+            obs = real_qualification_observation(idx + 1, session_id=secret_session)
+            obs["routes"]["windows"]["default_route_id"] = secret_route
+            obs["routes"]["android"]["gateway_id"] = secret_path
+            if idx >= 1:
+                obs["tcp_sessions"]["sessions"] = [
+                    {"id": "other-" + secret_session, "state": "established"}
+                ]
+            return obs
+
+        e = self.fresh_env()
+        provider_call, _state = install_real_assess(e, observation_plan=observation_plan)
+        record = {}
+        self.patches(patch_assess=False, fake_run=make_fake_run(record))
+        with mock.patch.object(FakeProvider, "__call__", provider_call):
+            with self.assertRaises(trial_mod.LabTrialError) as caught:
+                trial_mod.run_direct_lab_trial(**e.kwargs)
+        code = caught.exception.code
+        self.assertEqual(
+            code,
+            "qualification_failed:preservation:tcp_sessions:"
+            "tcp_sessions_missing:pairs_1",
+        )
+        assert_operator_code_safe(self, code)
+        for secret in (secret_session, secret_route, secret_path, "other-"):
+            self.assertNotIn(secret, code)
+        self.assertEqual(record.get("run_calls", 0), 0)
+        self.assertEqual(e.selection_calls, [])
+
+    def test_manager_failed_propagates_only_trustworthy_allowlisted_reason(self):
+        e = self.fresh_env()
+        e.manager._failure_reason = "windows:sample_unhealthy:tcp_lost"
+        calls = []
+        self.patches(record_assess=calls)
+        with self.assertRaises(trial_mod.LabTrialError) as caught:
+            trial_mod.run_direct_lab_trial(**e.kwargs)
+        code = caught.exception.code
+        self.assertEqual(code, "manager_failed:windows:sample_unhealthy:tcp_lost")
+        assert_operator_code_safe(self, code)
+        self.assertEqual(calls, [])
+        for bad in (
+            "windows:sample_unhealthy:/tmp/secret",
+            "windows:sample_unhealthy:tcp_lost:extra",
+            "windows:sample_unhealthy:token_secret",
+            "windows:not_a_real_reason",
+            "windows:sample_unhealthy:tcp_lost\n",
+            "android:fault",
+            7, object(),
+        ):
+            with self.subTest(bad=bad):
+                env = self.fresh_env()
+                env.manager._failure_reason = bad
+                self.fail_with(env, lambda _env: None, "manager_failed")
+
+    def test_guard_failed_propagates_only_trustworthy_allowlisted_reason(self):
+        e = self.fresh_env()
+        guard = e.manager.guards["windows"]
+        original = guard.report
+        guard.report = lambda: dict(
+            original(), failure_reason="sample_unhealthy:tcp_lost", faulted=True,
+        )
+        self.fail_with(
+            e, lambda _env: None,
+            "guard_failed:windows:sample_unhealthy:tcp_lost",
+        )
+
+        e2 = self.fresh_env()
+        guard2 = e2.manager.guards["windows"]
+        original2 = guard2.report
+        guard2.report = lambda: dict(
+            original2(), failure_reason="sample_unhealthy:/tmp/secret", faulted=True,
+        )
+        self.fail_with(e2, lambda _env: None, "guard_failed:windows")
 
     def test_missing_or_unbound_observers_rejected_before_assessment(self):
         cases = []

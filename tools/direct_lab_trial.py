@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import threading
 import time
 from collections.abc import Mapping
@@ -113,6 +114,165 @@ _QUALIFICATION_LIMITS = {
     "provider_age_max_ms_exclusive": 500,
 }
 
+# Fixed, non-sensitive operator error vocabulary.  The final code must match
+# direct_lab_run's _SAFE_CODE_RE and 120-character bound and direct_desktop's
+# 128-character "ERROR " line bound.
+_TRIAL_CODE_RE = re.compile(r"[a-z][a-z0-9_]*(?::[a-z0-9_]+){0,4}")
+_MAX_TRIAL_CODE_LEN = 120
+_QUALIFICATION_ERROR_PREFIX = "qualification_failed:"
+_ENDPOINTS = ("android", "windows")
+
+# Every failure token direct_qualification.assess can emit (before the optional
+# endpoint suffix and the bounded "pairs_N" suffix added by the launcher).
+_QUALIFICATION_BARE_FAILURES = frozenset({
+    "timeout_invalid",
+    "manager_closed", "manager_invalid", "manager_not_started", "manager_failed",
+    "manager_unhealthy", "manager_not_ready",
+    "provider_invalid", "provider_not_started", "provider_closed", "provider_not_warmed",
+    "guard_report_invalid",
+    "wifi_validation_unavailable", "wifi_validation_invalid", "wifi_not_validated",
+    "location_off_or_unknown",
+    "observation_invalid", "observation_not_fresh", "observation_age_invalid",
+    "observation_stale",
+    "android_frame_invalid", "android_frame_seq_invalid", "android_frame_duplicate",
+    "android_frame_seq_regression", "android_frame_collection_invalid",
+    "collection_too_slow:provider",
+    "preservation_checks_invalid", "baseline_invalid",
+    "sample_missing", "sample_time_inconsistent", "sample_stale",
+    "deadline_exceeded", "provider_timeout", "provider_error", "p99_exceeded",
+    "internal_error",
+})
+_QUALIFICATION_ENDPOINT_FAILURES = frozenset({
+    "guard_closed", "guard_not_started", "guard_invalid", "guard_failed",
+    "guard_unhealthy", "guard_not_ready", "monitor_not_calibrated",
+    "collection_unavailable", "collection_invalid", "collection_too_slow",
+    "guard_sample_error", "sample_missing", "sample_invalid", "seq_invalid",
+    "sample_time_invalid", "sample_time_inconsistent", "sample_stale",
+    "seq_regression", "seq_not_advancing", "sample_time_regressed",
+})
+# direct_qualification reduces watchdog reasons to preservation:<check>:<base>.
+_WATCHDOG_PRESERVATION_CHECKS = frozenset({
+    "observation_fresh", "monitoring", "sta", "vpn", "routes", "tcp_sessions",
+    "internet", "mobile", "thermal", "foreground", "android_permissions",
+    "authorization", "direct_residuals", "trial_pairings", "unknown",
+})
+_WATCHDOG_PRESERVATION_REASONS = frozenset({
+    "observation_not_fresh", "observation_age_invalid", "observation_stale",
+    "monitoring_unknown", "monitoring_not_passive", "monitoring_not_ready",
+    "monitoring_not_fresh",
+    "sta_unknown", "sta_incomplete", "sta_changed",
+    "vpn_unknown", "vpn_default_route_not_preserved",
+    "vpn_android_app_policy_not_established",
+    "routes_unknown", "routes_incomplete", "routes_default_route_absent",
+    "routes_changed",
+    "tcp_sessions_unknown", "tcp_sessions_not_persistent", "tcp_sessions_invalid",
+    "tcp_sessions_empty", "tcp_sessions_not_established", "tcp_sessions_missing",
+    "internet_unknown", "internet_failed",
+    "mobile_unknown", "mobile_insufficient_samples", "mobile_counter_invalid",
+    "mobile_growth_detected",
+    "thermal_unknown", "thermal_limit_exceeded",
+    "foreground_unknown", "foreground_not_foreground",
+    "android_permissions_unknown", "android_permission_bypass_rejected",
+    "android_permission_not_granted",
+    "authorization_id_missing", "authorization_mismatch",
+    "direct_residuals_unknown", "trial_direct_residual",
+    "trial_pairings_unknown", "trial_pairing_residual",
+    "unknown",
+})
+_QUALIFICATION_FAILURES = frozenset(
+    _QUALIFICATION_BARE_FAILURES
+    | {
+        code + ":" + endpoint
+        for code in _QUALIFICATION_ENDPOINT_FAILURES
+        for endpoint in _ENDPOINTS
+    }
+    | {
+        "preservation:" + check + ":" + reason
+        for check in _WATCHDOG_PRESERVATION_CHECKS
+        for reason in _WATCHDOG_PRESERVATION_REASONS
+    }
+)
+
+# Fixed fast-monitor guard fault vocabulary.  A manager failure_reason is
+# "<endpoint>:<detail>"; only exact known details are ever propagated.
+_FAST_SAMPLE_REASONS = {
+    "android": frozenset({
+        "sampling_missing", "sampling_stale", "collector_stalled", "guard_stalled",
+        "host_lost", "evidence_timeout", "p2p_evidence_lost", "p2p_evidence_stale",
+        "wifi_unknown", "wifi_failed", "vpn_unknown", "vpn_failed",
+        "routes_unknown", "routes_failed", "foreground_unknown", "foreground_lost",
+        "thermal_unknown", "thermal_exceeded", "mobile_unknown", "mobile_changed",
+        "association_unknown", "association_changed",
+    }),
+    "windows": frozenset({
+        "wifi_unavailable", "wifi_disconnected", "wifi_unknown", "wifi_error",
+        "vpn_inactive", "vpn_unknown", "vpn_error", "routes_missing",
+        "routes_changed", "routes_unknown", "routes_error", "foreground_lost",
+        "foreground_unknown", "association_lost", "association_unknown",
+        "association_changed", "permission_missing", "permission_unknown",
+        "thermal_high", "thermal_unknown", "mobile_growth", "mobile_unknown",
+        "tcp_lost", "tcp_unknown", "probe_failed", "probe_timeout",
+        "unsupported", "internal_error",
+    }),
+}
+_FAST_CHECK_KEYS = {
+    "android": frozenset({
+        "wifi", "vpn", "routes", "foreground", "association", "thermal", "mobile",
+    }),
+    "windows": frozenset({
+        "wifi", "vpn", "routes", "foreground", "association", "tcp",
+    }),
+}
+_FAST_SAMPLE_ERROR_CODES = frozenset({
+    "endpoint_invalid", "sample_not_object", "sample_keys_invalid",
+    "version_invalid", "endpoint_mismatch", "seq_invalid", "sampled_ms_invalid",
+    "elapsed_ms_invalid", "healthy_invalid", "reason_invalid", "checks_invalid",
+    "checks_keys_invalid",
+})
+_FAST_SIMPLE_FAULT_DETAILS = frozenset({
+    "sample_time_invalid", "sample_stale", "collection_too_slow",
+    "replay_seq_regression", "replay_same_seq_mismatch",
+    "sampled_ms_not_monotonic", "sample_time_inconsistent",
+    "startup_timeout", "sample_timeout", "healthy_reason_invalid:ok",
+    "start_failed:RuntimeError", "start_failed:OSError", "start_failed:ValueError",
+    "start_failed:TypeError", "start_failed:TimeoutError",
+    "start_failed:FileNotFoundError", "start_failed:PermissionError",
+    "start_failed:Exception",
+})
+_ALL_CHECK_KEYS = frozenset().union(*_FAST_CHECK_KEYS.values())
+_FAST_FAULT_DETAILS = {
+    endpoint: frozenset(
+        _FAST_SIMPLE_FAULT_DETAILS
+        | {
+            "sample_unhealthy:" + reason
+            for reason in _FAST_SAMPLE_REASONS[endpoint]
+        }
+        | {
+            "healthy_reason_invalid:" + reason
+            for reason in _FAST_SAMPLE_REASONS[endpoint]
+        }
+        | {
+            "check_failed:" + key for key in _FAST_CHECK_KEYS[endpoint]
+        }
+        | {
+            "check_unknown:" + key for key in _FAST_CHECK_KEYS[endpoint]
+        }
+        | {
+            "schema_invalid:" + code for code in _FAST_SAMPLE_ERROR_CODES
+        }
+        | {
+            "schema_invalid:check_value_invalid:" + key
+            for key in _ALL_CHECK_KEYS
+        }
+    )
+    for endpoint in _ENDPOINTS
+}
+_MANAGER_FAILURE_REASONS = frozenset(
+    endpoint + ":" + detail
+    for endpoint in _ENDPOINTS
+    for detail in _FAST_FAULT_DETAILS[endpoint]
+)
+
 
 class LabTrialError(RuntimeError):
     """Fail-closed trial precondition/verification error with a fixed code."""
@@ -154,7 +314,215 @@ def _mapping_exact(value: Any, keys: frozenset[str]) -> bool:
     return isinstance(value, Mapping) and set(value.keys()) == keys
 
 
-def _qualification_failure(report: Any) -> str | None:
+def _safe_trial_code(code: Any) -> bool:
+    return (
+        type(code) is str
+        and len(code) <= _MAX_TRIAL_CODE_LEN
+        and _TRIAL_CODE_RE.fullmatch(code) is not None
+    )
+
+
+def _safe_manager_failure_reason(manager: Any, endpoint: str | None = None) -> str | None:
+    try:
+        reason = getattr(manager, "failure_reason", None)
+    except Exception:
+        return None
+    if type(reason) is not str or reason not in _MANAGER_FAILURE_REASONS:
+        return None
+    if endpoint is not None and not reason.startswith(endpoint + ":"):
+        return None
+    return reason
+
+
+def _safe_guard_failure_detail(endpoint: str, value: Any) -> str | None:
+    if type(value) is not str or value not in _FAST_FAULT_DETAILS[endpoint]:
+        return None
+    return value
+
+
+def _matching_guard_detail(
+    manager: Any, endpoint: str, guard_reason: Any = None, *, probe_report: bool = True
+) -> str | None:
+    observed = guard_reason
+    if observed is None and probe_report:
+        try:
+            guards = getattr(manager, "guards", None)
+            guard = guards.get(endpoint) if isinstance(guards, Mapping) else None
+            report_fn = getattr(guard, "report", None)
+            report = report_fn() if callable(report_fn) else None
+            if isinstance(report, Mapping):
+                observed = report.get("failure_reason")
+        except Exception:
+            observed = None
+    reason = _safe_manager_failure_reason(manager, endpoint)
+    if reason is not None:
+        detail = reason.split(":", 1)[1]
+        if observed is not None and (type(observed) is not str or observed != detail):
+            return None
+        return detail
+    if observed is not None:
+        return _safe_guard_failure_detail(endpoint, observed)
+    return None
+
+
+def _validation_failure_code(
+    code: str,
+    manager: Any,
+    *,
+    endpoint: str | None = None,
+    guard_reason: Any = None,
+) -> str:
+    candidate = code
+    if code == "manager_failed":
+        reason = _safe_manager_failure_reason(manager)
+        if reason is not None:
+            candidate = code + ":" + reason
+    elif code.startswith("guard_failed") and endpoint in _ENDPOINTS:
+        detail = _matching_guard_detail(
+            manager, endpoint, guard_reason, probe_report=False
+        )
+        if detail is not None:
+            candidate = code + ":" + detail
+    if _safe_trial_code(candidate):
+        return candidate
+    return code
+
+
+def _compose_qualification_failure(
+    base: str, *, manager: Any = None, pairs: int | None = None
+) -> str:
+    if base not in _QUALIFICATION_FAILURES:
+        return "not_qualified"
+    enriched = base
+    if manager is not None:
+        if base == "manager_failed":
+            reason = _safe_manager_failure_reason(manager)
+            if reason is not None:
+                enriched = base + ":" + reason
+        elif base.startswith("guard_"):
+            parts = base.split(":")
+            endpoint = (
+                parts[1]
+                if len(parts) == 2 and parts[1] in _ENDPOINTS
+                else None
+            )
+            if endpoint is not None:
+                detail = _matching_guard_detail(manager, endpoint)
+                if detail is not None:
+                    enriched = base + ":" + detail
+            else:
+                reason = _safe_manager_failure_reason(manager)
+                if reason is not None:
+                    enriched = base + ":" + reason
+    pair_token = None if pairs is None else "pairs_" + str(pairs)
+    candidates: list[str] = []
+    if pair_token is not None:
+        candidates.append(enriched + ":" + pair_token)
+    candidates.append(enriched)
+    if enriched != base:
+        if pair_token is not None:
+            candidates.append(base + ":" + pair_token)
+        candidates.append(base)
+    for candidate in candidates:
+        if _safe_trial_code(_QUALIFICATION_ERROR_PREFIX + candidate):
+            return candidate
+    return "not_qualified"
+
+
+def _negative_qualification_details(report: Mapping[str, Any]) -> tuple[str, int] | None:
+    """Validate a well-formed failed assess() report and return its fixed code."""
+    try:
+        failure = report.get("failure")
+        if type(failure) is not str or failure not in _QUALIFICATION_FAILURES:
+            return None
+        if report.get("failure_reason") != failure:
+            return None
+        failures = report.get("failures")
+        if type(failures) is not list or len(failures) != 1 or failures[0] != failure:
+            return None
+        pairs = report.get("pairs")
+        observations = report.get("provider_observations")
+        if not _is_int(pairs) or not 0 <= pairs <= 100:
+            return None
+        if not _is_int(observations) or not 0 <= observations <= 100:
+            return None
+
+        collection = report.get("collection_ms")
+        if not _mapping_exact(collection, frozenset({"android", "windows"})):
+            return None
+        for name in _ENDPOINTS:
+            value = collection.get(name)
+            if value is not None and (not _is_number(value) or float(value) < 0.0):
+                return None
+        present = [
+            collection.get(name)
+            for name in _ENDPOINTS
+            if _is_number(collection.get(name))
+        ]
+        expected_max_collection = max(float(value) for value in present) if present else None
+        max_collection = report.get("max_collection_ms")
+        if expected_max_collection is None:
+            if max_collection is not None:
+                return None
+        elif (not _is_number(max_collection)
+              or float(max_collection) != expected_max_collection):
+            return None
+
+        p99 = report.get("p99_ms")
+        maximum = report.get("max_ms")
+        if pairs == 0:
+            if p99 is not None or maximum is not None:
+                return None
+        elif (not _is_number(p99) or not _is_number(maximum)
+              or float(p99) < 0.0 or float(maximum) < 0.0):
+            return None
+
+        counts = report.get("counts")
+        if not _mapping_exact(counts, _QUALIFICATION_COUNT_KEYS):
+            return None
+        if not all(_is_int(value) and value >= 0 for value in counts.values()):
+            return None
+        if counts.get("required_pairs") != 100:
+            return None
+        for key in (
+            "pairs", "guard_pairs", "reconciled", "android_pairs", "windows_pairs",
+        ):
+            if counts.get(key) != pairs:
+                return None
+        if counts.get("provider_observations") != observations:
+            return None
+        if counts.get("failures") != len(failures):
+            return None
+        if counts.get("provider_calls", 0) < observations:
+            return None
+
+        timings = report.get("timings")
+        if not _mapping_exact(timings, frozenset({"pair_age_ms", "collection_ms"})):
+            return None
+        pair_age = timings.get("pair_age_ms")
+        if not _mapping_exact(pair_age, frozenset({"p99", "max"})):
+            return None
+        if pair_age.get("p99") != p99 or pair_age.get("max") != maximum:
+            return None
+        timing_collection = timings.get("collection_ms")
+        if not _mapping_exact(timing_collection, frozenset({"android", "windows"})):
+            return None
+        for name in _ENDPOINTS:
+            if timing_collection.get(name) != collection.get(name):
+                return None
+
+        limits = report.get("limits")
+        if not _mapping_exact(limits, frozenset(_QUALIFICATION_LIMITS)):
+            return None
+        for key, expected in _QUALIFICATION_LIMITS.items():
+            if not _is_int(limits.get(key)) or limits.get(key) != expected:
+                return None
+        return failure, pairs
+    except Exception:
+        return None
+
+
+def _qualification_failure(report: Any, manager: Any = None) -> str | None:
     """Explicit strict success predicate for the non-final assess() API."""
     try:
         if not isinstance(report, Mapping):
@@ -163,7 +531,15 @@ def _qualification_failure(report: Any) -> str | None:
             return "report_unknown_fields"
         if report.get("schema") != "direct-qualification/1":
             return "schema_unknown"
-        if report.get("ok") is not True or report.get("qualified") is not True:
+        ok = report.get("ok")
+        qualified = report.get("qualified")
+        if ok is False and qualified is False:
+            details = _negative_qualification_details(report)
+            if details is None:
+                return "not_qualified"
+            failure, pairs = details
+            return _compose_qualification_failure(failure, manager=manager, pairs=pairs)
+        if ok is not True or qualified is not True:
             return "not_qualified"
         if report.get("failure") is not None or report.get("failure_reason") is not None:
             return "failure_present"
@@ -538,7 +914,10 @@ class DirectLabTrial:
     def _validate_manager(self) -> None:
         manager = self.manager
         _require(manager.started is True and manager.closed is False, "manager_not_running")
-        _require(manager.failure_reason is None, "manager_failed")
+        _require(
+            manager.failure_reason is None,
+            _validation_failure_code("manager_failed", manager),
+        )
         _require(manager.healthy is True and manager.ready is True, "manager_unhealthy")
         guards = manager.guards
         _require(isinstance(guards, Mapping)
@@ -553,8 +932,14 @@ class DirectLabTrial:
             _require(isinstance(report, Mapping), "guard_report_invalid:" + name)
             _require(report.get("started") is True and report.get("closed") is False,
                      "guard_not_running:" + name)
+            guard_failure = _validation_failure_code(
+                "guard_failed:" + name,
+                manager,
+                endpoint=name,
+                guard_reason=report.get("failure_reason"),
+            )
             _require(report.get("failure_reason") is None and report.get("faulted") is not True,
-                     "guard_failed:" + name)
+                     guard_failure)
             _require(report.get("healthy") is True and report.get("ready") is True,
                      "guard_unhealthy:" + name)
             _require(_is_int(report.get("clock_offset_ms")), "guard_not_calibrated:" + name)
@@ -745,8 +1130,8 @@ class DirectLabTrial:
             report = direct_qualification.assess(self.manager, self.provider)
         except Exception:
             raise LabTrialError("qualification_assess_failed") from None
-        failure = _qualification_failure(report)
-        _require(failure is None, "qualification_failed:" + str(failure))
+        failure = _qualification_failure(report, manager=self.manager)
+        _require(failure is None, _QUALIFICATION_ERROR_PREFIX + str(failure))
         self._qualification = report
 
     def _start_restoration(self) -> None:
