@@ -127,12 +127,20 @@ class UidProviderFixture(unittest.TestCase):
     def start(self, **overrides):
         provider = self.make(**overrides)
         self.provider = provider
+        # Advance simulated time only between completed warmup observations.
+        # Advancing it from a wall-clock timer can turn a valid reader call
+        # into a spurious 250 ms collection timeout on a busy build machine.
+        cycle = provider._run_cycle
+
+        def warmup_cycle():
+            if provider._snapshot and not provider._snapshot.get("tcp_frozen"):
+                self.clock.advance(0.25)
+            cycle()
+
+        provider._run_cycle = warmup_cycle
         provider.start()
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline:
-            if provider.wait_ready(0.02):
-                return provider
-            self.clock.advance(0.25)
+        if provider.wait_ready(2.0):
+            return provider
         self.fail(provider.report())
 
     def close_provider(self):
