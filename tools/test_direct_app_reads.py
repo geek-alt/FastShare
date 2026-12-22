@@ -3,6 +3,7 @@ import json
 import re
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from collections import deque
@@ -579,7 +580,19 @@ class AppStreamsIntegrationTests(AppStreamsFixture):
                 patch.object(subprocess, "Popen", side_effect=controller.popen):
             with reads.AppStreams(ADB, SERIAL, make_policy()) as streams:
                 one = streams()["_platform"]
-                two = streams()["_platform"]
+                # Shell completion depends on processing the duplicate in parallel.
+                advanced = threading.Event()
+                receive, read = streams._receive_platform, streams._read
+                def next_platform(deadline):
+                    result = receive(deadline)
+                    advanced.set()
+                    return result
+                def blocked_shell(process):
+                    self.assertTrue(advanced.wait(.1))
+                    return read(process)
+                with patch.object(streams, "_receive_platform", next_platform), patch.object(
+                        streams, "_read", blocked_shell):
+                    two = streams()["_platform"]
                 self.assertEqual(one["seq"], 1)
                 self.assertEqual(two["seq"], 2)
                 self.assertGreater(two["start_ms"], one["start_ms"])

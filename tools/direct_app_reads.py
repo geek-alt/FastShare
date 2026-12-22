@@ -351,15 +351,22 @@ class AppStreams(PreservationStreams):
                     stream.stdin.write("\n")
                     stream.stdin.flush()
                 self._platform_send()
+                # Let duplicate platform frames advance while the six shell
+                # streams drain. All reads share the original host deadline.
+                jobs = {k: self.pool.submit(self._read, p) for k, p in self.streams.items()}
+                platform, raw = self._receive_platform(wait_deadline)
                 remaining = hard_deadline - time.perf_counter()
-                if remaining <= 0:
+                if remaining <= 0 or wait(jobs.values(), timeout=remaining).not_done:
                     raise TimeoutError("android_stream_timeout")
-                frame = self._gather(self._read, remaining)
+                frame = {k: job.result() for k, job in jobs.items()}
+                if set(frame) != set(self.reads):
+                    raise RuntimeError("android_stream_unavailable")
                 start = min(v[0] for v in frame.values())
                 end = max(v[1] for v in frame.values())
                 if start <= self.last or end - start > .100001:
                     raise RuntimeError("android_collection_too_slow")
-                platform, raw = self._receive_platform(wait_deadline)
+                if time.monotonic() - platform["start_host"] >= MAX_PLATFORM_AGE_MS / 1000:
+                    raise RuntimeError("android_platform_stale")
                 if time.perf_counter() - begin > _HOST_COLLECTION_LIMIT_S:
                     raise RuntimeError("android_collection_too_slow")
                 self.last = start
