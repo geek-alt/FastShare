@@ -1,5 +1,6 @@
 # Build output
 /target/
+/tools/wifi_direct_windows/bin/
 apps/windows/bin*/
 apps/windows/ready/
 apps/android/.gradle/
