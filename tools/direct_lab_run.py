@@ -360,9 +360,12 @@ def _execute(input_fn=None, output_fn=None, *, selected=False):
     ).strip()
     _require(radio_ok == RADIO_CONFIRM_TOKEN, "radio_not_confirmed")
 
-    sender = _ask_required(
-        ask, "Generated file sender (android or windows): ", "sender_invalid"
+    sender_prompt = (
+        "Selected file sender (android or windows): "
+        if selected
+        else "Generated file sender (android or windows): "
     )
+    sender = _ask_required(ask, sender_prompt, "sender_invalid")
     _require(sender in ("android", "windows"), "sender_invalid")
     port = _ask_port(ask)
     selected_file = None

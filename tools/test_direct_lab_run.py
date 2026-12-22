@@ -954,6 +954,10 @@ class OperatorConsoleTests(unittest.TestCase):
         self.assertEqual(self.script.answers, [])
         self.assertEqual(len(self.script.prompts), 14)
         self.assertEqual(self.focus_calls, [(PID, 20.0, 14)])
+        self.assertEqual(
+            self.script.prompts[9],
+            "Selected file sender (android or windows): ",
+        )
         prompt = self.script.prompts[11]
         self.assertTrue(
             prompt.startswith(
@@ -1031,6 +1035,10 @@ class OperatorConsoleTests(unittest.TestCase):
         for argv, timeout in calls:
             self.assertEqual(argv, expected)
             self.assertEqual(timeout, direct_selected.READ_TIMEOUT_S)
+        self.assertEqual(
+            self.script.prompts[9],
+            "Selected file sender (android or windows): ",
+        )
         consent = self.trial_calls[0]["consent"]
         self.assertEqual(consent.size, 777)
         self.assertEqual(consent.sender, "android")
@@ -1270,6 +1278,10 @@ class OperatorConsoleTests(unittest.TestCase):
         rc = self._main(make_answers(self.ledger_path))
         self.assertEqual(rc, 1)
         self.assertEqual(self.outputs[-1], "ERROR foreground_not_observed")
+        self.assertEqual(
+            self.script.prompts[9],
+            "Generated file sender (android or windows): ",
+        )
         self.assertEqual(
             self.script.prompts[11],
             "Type FILE-65536 to consent to one generated 65536-byte "
