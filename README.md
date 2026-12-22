@@ -141,7 +141,7 @@ These are the measured numbers on the development pair: **OnePlus 12** and a **W
 |:--|:--|
 | **80 MB/s sustained speed** | The best verified single-stream result is 61.15 MB/s. |
 | **Two physical Android phones** | Camera scanning and real-world Android-to-Android Wi-Fi behavior have only been verified with emulators and a desktop JVM peer so far. |
-| **Concurrent Wi-Fi Direct** | A second direct radio link alongside an existing Wi-Fi/internet connection is not implemented. Normal sharing uses the existing Wi-Fi LAN. |
+| **Concurrent Wi-Fi Direct** | The [experimental lab](docs/DIRECT-CONTROL.md) supports a guarded generated-file test. Physical Direct transfer and throughput remain unverified. Normal sharing uses the existing Wi-Fi LAN. |
 | **Emulator discovery** | Find nearby returned no Android peer over the emulator virtual network's mDNS/NSD. The UI transfer used the saved port-9440 address. Physical Android-to-Android discovery needs a device test. |
 | **Production signing** | Android uses a development certificate; Windows binaries are unsigned. |
 

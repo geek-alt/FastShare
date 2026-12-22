@@ -29,10 +29,14 @@ def smoke(path):
         try:
             if not send("invalid " + session).startswith("error "):
                 raise RuntimeError("invalid operation accepted")
+            if send("timing " + session) != "error state":
+                raise RuntimeError("unverified session timing was not rejected")
             pins.add(pin)
         finally:
-            if send("close " + session).startswith("error "):
+            if send("close " + session) != "ok":
                 raise RuntimeError("close failed")
+        if send("timing " + session) != "error session":
+            raise RuntimeError("closed session still visible")
     if len(pins) != 2:
         raise RuntimeError("identity reused")
     print("PASS: Windows DLL temporary identities and command validation")

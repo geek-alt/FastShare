@@ -76,3 +76,33 @@ The installed side-by-side APK loaded the ARM64 JNI engine, created two distinct
 One paired idle run exceeded the Windows 100 ms collection bound and was stopped. After overlapping independent checks, two new 100-pair idle runs reached 194 ms and 167 ms at the 99th percentile for the age of the older native sample. In the latter run, maximum collection times were 28 ms on Android and 43 ms on Windows. The app-private Android monitor verified a validated active VPN with the same network handle and route set, no process network binding, and the foreground lab UID. These observations cover idle native monitoring. They exclude the full platform collector, file command processing and radio setup.
 
 The lab still requires independently authenticated OS peer selection, continuous full preservation checks, independent internet liveness and restoration evidence. Direct payload in these runs: **0 bytes**. There is no Direct throughput result.
+
+## Lab build and measurement
+
+Use a Windows checkout with the Rust toolchain, Android SDK/NDK, `cargo-ndk`, Windows SDK, .NET SDK and Python with `cryptography`. From the repository root:
+
+```powershell
+cargo build --locked --release -p ftx-cli
+cargo ndk -t arm64-v8a -t x86_64 -o apps/android/app/src/main/jniLibs build --locked --release -p ftx-jni
+powershell -NoProfile -File apps/windows/run-tests.ps1 -OutDir bin-direct-file
+powershell -NoProfile -File tools/wifi_direct_windows/run-tests.ps1
+python -B -m unittest discover -s tools -p 'test_direct_*.py'
+Push-Location apps/android
+.\gradlew.bat -PdirectLab :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+Pop-Location
+```
+
+The `directLab` debug application uses a separate package and private directory. Verify the package is `com.fastshare.app.directlab` before installing an APK. Leave the normal app, device keys and paired records intact. Handle permission prompts on the phone. Keep the two lab apps in front and the screen unlocked during a test. `python tools/direct_idle_pair.py SERIAL PID` checks 100 distinct native sample pairs with the exact foreground `bin-direct-file/FastShare.exe` process. This diagnostic cannot create a group, approve a transfer or qualify the full preservation checks.
+
+The file test requires the user to arm the Windows panel, confirm the selected session on the devices and review the incoming offer. USB carries control messages and observations. A generated file can travel only through the guarded FTX connection. A failed trial keeps its budget charge. The controller checks both signed receipts and Direct interface counters, then requires `ok` for the exact close command on each device before it can count radio cleanup and restoration.
+
+### Reading a short test
+
+The verified receiver can query `timing SESSION` before closing. Both durations start when the receiver approves the offer.
+
+| Interval | End point |
+| --- | --- |
+| Payload | Last chunk checked, written and synced, with the durable checkpoint complete |
+| Verified | Full-file SHA-256, publication, independent re-read, signed receipt verification and final native checks complete |
+
+For each interval, decimal MB/s = `bytes × 1000 / nanoseconds`. The original `done` duration also includes setup and the wait for approval. A missing timing result leaves the verified receipt intact. At the 80 MB/s target, the entire 10,000,000-byte configuration allowance lasts 125 ms. A short test cannot establish sustained speed.
