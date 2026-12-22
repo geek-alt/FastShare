@@ -260,10 +260,27 @@ namespace FastShare.Windows
             internal StackPanel ProgressPanel;
             internal ProgressBar Progress;
             internal TextBox ReceiptBox;
+            internal Button PickFileButton;
+            internal Button PickFolderButton;
+            internal Button ClearSelectionButton;
+            internal TextBlock SelectionText;
+            internal StackPanel SavePanel;
+            internal Button SaveAsButton;
+            internal TextBlock SaveAsText;
         }
         private readonly DirectLabUi _directLabUi;
         private DirectLabBridge _directLab;
         private long _directLabOfferToken;
+        private DirectLabLocalSelection _directLabSelection;
+        private string _directLabSelectionError;
+        private string _directLabSavedPath;
+        private string _directLabSaveMessage;
+        private string _directLabSaveSessionId;
+
+        // Test seams for the native pickers. Null uses the real Windows dialogs.
+        internal Func<string[]> DirectLabFilePickerOverride { get; set; }
+        internal Func<string> DirectLabFolderPickerOverride { get; set; }
+        internal Func<string, string> DirectLabSavePickerOverride { get; set; }
 
         // Services and state
         private readonly DeviceStore _deviceStore;
@@ -689,9 +706,24 @@ namespace FastShare.Windows
                 ResultPanel = Find<Border>("DirectLabResultPanel"),
                 ProgressPanel = Find<StackPanel>("DirectLabProgressPanel"),
                 Progress = Find<ProgressBar>("DirectLabProgress"),
-                ReceiptBox = Find<TextBox>("DirectLabReceiptBox")
+                ReceiptBox = Find<TextBox>("DirectLabReceiptBox"),
+                PickFileButton = Find<Button>("DirectLabPickFileButton"),
+                PickFolderButton = Find<Button>("DirectLabPickFolderButton"),
+                ClearSelectionButton = Find<Button>("DirectLabClearSelectionButton"),
+                SelectionText = Find<TextBlock>("DirectLabSelectionText"),
+                SavePanel = Find<StackPanel>("DirectLabSavePanel"),
+                SaveAsButton = Find<Button>("DirectLabSaveAsButton"),
+                SaveAsText = Find<TextBlock>("DirectLabSaveAsText")
             };
+            // A selection published by a previous process is never valid after a restart.
+            DirectLabSelectionStore.Invalidate(_paths.AppDataRoot);
+            _directLabUi.PickFileButton.Click += OnDirectLabPickFileClick;
+            _directLabUi.PickFolderButton.Click += OnDirectLabPickFolderClick;
+            _directLabUi.ClearSelectionButton.Click += OnDirectLabClearSelectionClick;
+            _directLabUi.SaveAsButton.Click += OnDirectLabSaveAsClick;
             _directLabUi.ArmButton.Click += OnDirectLabArmClick;
+            UpdateDirectLabSelectionUi(null);
+            UpdateDirectLabSaveUi(null);
             _directLabUi.ConfirmButton.Click += delegate { if (_directLab != null) _directLab.ConfirmSession(); };
             _directLabUi.DenyButton.Click += delegate { if (_directLab != null) _directLab.DenySession(); };
             _directLabUi.AcceptButton.Click += delegate { if (_directLab != null) _directLab.AcceptOffer(_directLabOfferToken); };
@@ -6029,7 +6061,266 @@ namespace FastShare.Windows
             if (!_closing && CanInteractWithForm()) _pairPhoneButton.Focus();
         }
 
-        // ---- Direct lab (debug-only supervised generated-file test) ---------------------
+        // ---- Direct lab (debug-only supervised generated/selected test) ---------------------
+
+        private bool CanPickDirectLabSelection()
+        {
+            return !_closing && _directLab == null;
+        }
+
+        private void OnDirectLabPickFileClick(object sender, RoutedEventArgs e)
+        {
+            if (!CanPickDirectLabSelection()) return;
+            string[] picked = null;
+            try
+            {
+                Func<string[]> picker = DirectLabFilePickerOverride;
+                if (picker != null)
+                {
+                    picked = picker();
+                }
+                else
+                {
+                    OpenFileDialog dialog = new OpenFileDialog();
+                    dialog.Title = "Choose a file for a selected Direct lab send";
+                    dialog.CheckFileExists = true;
+                    dialog.CheckPathExists = true;
+                    dialog.Multiselect = true;
+                    dialog.ValidateNames = true;
+                    dialog.RestoreDirectory = true;
+                    dialog.Filter = "All files (*.*)|*.*";
+                    picked = dialog.ShowDialog(this) == true ? dialog.FileNames : null;
+                }
+            }
+            catch (Exception)
+            {
+                _directLabSelectionError = "file_picker_failed";
+                UpdateDirectLabSelectionUi(null);
+                return;
+            }
+            if (picked == null || picked.Length == 0) return;
+            ApplyDirectLabSelection(picked);
+        }
+
+        private void OnDirectLabPickFolderClick(object sender, RoutedEventArgs e)
+        {
+            if (!CanPickDirectLabSelection()) return;
+            string picked = null;
+            try
+            {
+                Func<string> picker = DirectLabFolderPickerOverride;
+                if (picker != null)
+                {
+                    picked = picker();
+                }
+                else
+                {
+                    using (System.Windows.Forms.FolderBrowserDialog dialog = new System.Windows.Forms.FolderBrowserDialog())
+                    {
+                        dialog.Description = "Choose a folder to pack into a bounded ZIP snapshot for a selected Direct lab send";
+                        dialog.ShowNewFolderButton = false;
+                        IntPtr owner = new WindowInteropHelper(this).Handle;
+                        System.Windows.Forms.DialogResult result = owner != IntPtr.Zero
+                            ? dialog.ShowDialog(new Win32Window(owner))
+                            : dialog.ShowDialog();
+                        if (result == System.Windows.Forms.DialogResult.OK) picked = dialog.SelectedPath;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                _directLabSelectionError = "folder_picker_failed";
+                UpdateDirectLabSelectionUi(null);
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(picked)) return;
+            ApplyDirectLabSelection(new string[] { picked });
+        }
+
+        private void OnDirectLabClearSelectionClick(object sender, RoutedEventArgs e)
+        {
+            if (!CanPickDirectLabSelection()) return;
+            DirectLabSelectionStore.Invalidate(_paths.AppDataRoot);
+            _directLabSelection = null;
+            _directLabSelectionError = null;
+            _directLabSavedPath = null;
+            _directLabSaveMessage = null;
+            _directLabSaveSessionId = null;
+            UpdateDirectLabSelectionUi(null);
+        }
+
+        // Stages a private snapshot with the original basename and hash, then publishes
+        // selection.json atomically. Only called for an explicit local user selection.
+        internal void ApplyDirectLabSelection(string[] paths)
+        {
+            // The local selection is fixed from arming until disarming; nothing changes while armed.
+            if (!CanPickDirectLabSelection()) return;
+            DirectLabLocalSelection selection;
+            string error;
+            bool staged = DirectLabSelectionStore.TryStage(_paths.AppDataRoot, paths, out selection, out error);
+            if (staged && !DirectLabSelectionStore.TryPublish(_paths.AppDataRoot, selection, out error))
+            {
+                staged = false;
+                selection = null;
+            }
+            if (!staged)
+            {
+                // A failed selection never leaves a reusable selection.json or snapshot.
+                DirectLabSelectionStore.Invalidate(_paths.AppDataRoot);
+                _directLabSelection = null;
+                _directLabSelectionError = error ?? "selection_failed";
+                _directLabSavedPath = null;
+                _directLabSaveMessage = null;
+                _directLabSaveSessionId = null;
+                UpdateDirectLabSelectionUi(null);
+                return;
+            }
+            _directLabSelection = selection;
+            _directLabSelectionError = null;
+            _directLabSavedPath = null;
+            _directLabSaveMessage = null;
+            _directLabSaveSessionId = null;
+            UpdateDirectLabSelectionUi(null);
+        }
+
+        private void UpdateDirectLabSelectionUi(DirectLabSnapshot s)
+        {
+            DirectLabUi ui = _directLabUi;
+            if (ui == null) return;
+            if (s != null && s.LocalSelectionConsumed && _directLabSelection != null)
+            {
+                // The bridge consumed the published selection when it accepted the selected send.
+                _directLabSelection = null;
+            }
+            bool canPick = CanPickDirectLabSelection();
+            ui.PickFileButton.IsEnabled = canPick;
+            ui.PickFolderButton.IsEnabled = canPick;
+            ui.ClearSelectionButton.IsEnabled = canPick && _directLabSelection != null;
+            if (_directLabSelection != null)
+            {
+                DirectLabLocalSelection sel = _directLabSelection;
+                ui.SelectionText.Text = "Local snapshot ready: " + sel.Name + " \u00B7 "
+                    + sel.Bytes.ToString("N0", CultureInfo.InvariantCulture) + " bytes \u00B7 SHA-256 " + sel.Sha256
+                    + ". Published atomically in direct-bridge\\selection.json without paths; the first matching send session consumes it once.";
+            }
+            else if (s != null && s.LocalSelectionConsumed)
+            {
+                ui.SelectionText.Text = "Local selection used by this session: " + s.SelectionName + " \u00B7 "
+                    + s.Bytes.ToString("N0", CultureInfo.InvariantCulture) + " bytes \u00B7 SHA-256 " + s.SelectionSha256
+                    + ". It was consumed once and cannot be reused; choose a new local file after disarming.";
+            }
+            else if (!string.IsNullOrEmpty(_directLabSelectionError))
+            {
+                ui.SelectionText.Text = "No local file selected. The last selection was rejected (" + _directLabSelectionError + "); nothing was published.";
+            }
+            else
+            {
+                ui.SelectionText.Text = "No local file selected. Choose one file (or a folder / several files for a bounded ZIP) before arming to allow a selected send.";
+            }
+        }
+
+        private void UpdateDirectLabSaveUi(DirectLabSnapshot s)
+        {
+            DirectLabUi ui = _directLabUi;
+            if (ui == null) return;
+            bool verifiedReceive = s != null && s.Armed && s.Phase == DirectLabPhase.Verified && s.Verified && s.Selected && !s.Send;
+            ui.SavePanel.Visibility = verifiedReceive ? Visibility.Visible : Visibility.Collapsed;
+            if (!verifiedReceive)
+            {
+                ui.SaveAsText.Visibility = Visibility.Collapsed;
+                ui.SaveAsText.Text = string.Empty;
+                return;
+            }
+            bool closeAcknowledged = s.CloseAcknowledged;
+            ui.SaveAsButton.IsEnabled = closeAcknowledged;
+            ui.SaveAsButton.Content = "Save As\u2026";
+            ui.SaveAsText.Visibility = Visibility.Visible;
+            if (!closeAcknowledged)
+            {
+                // The verified private receipt is not offered for saving until the supervisor
+                // has completed cleanup and the matching close request was acknowledged "ok".
+                ui.SaveAsText.Text = "Wait for supervisor cleanup and the successful close acknowledgement (status ok) before choosing Save As. The verified private receipt stays in the app; no save dialog opens yet.";
+                return;
+            }
+            bool sameSession = _directLabSaveSessionId == s.SessionId;
+            if (sameSession && !string.IsNullOrEmpty(_directLabSavedPath))
+            {
+                ui.SaveAsText.Text = "Saved a verified copy to " + _directLabSavedPath + ". The private receipt remains in the app's direct-files folder.";
+            }
+            else if (sameSession && !string.IsNullOrEmpty(_directLabSaveMessage))
+            {
+                ui.SaveAsText.Text = _directLabSaveMessage;
+            }
+            else
+            {
+                ui.SaveAsText.Text = "Close acknowledged. Verified file: " + s.SelectionName + ". Once the supervisor confirms cleanup, choose Save As to keep a copy.";
+            }
+        }
+
+        private void OnDirectLabSaveAsClick(object sender, RoutedEventArgs e)
+        {
+            DirectLabBridge bridge = _directLab;
+            if (_closing || bridge == null) return;
+            DirectLabSnapshot s = bridge.Snapshot;
+            if (!s.Armed || s.Phase != DirectLabPhase.Verified || !s.Verified || !s.Selected || s.Send) return;
+            // Saving is gated until supervisor cleanup completed with a successful close acknowledgement.
+            if (!s.CloseAcknowledged) return;
+            _directLabSaveSessionId = s.SessionId;
+            _directLabSavedPath = null;
+            _directLabSaveMessage = null;
+            string privatePath = !string.IsNullOrEmpty(s.ArtifactPath) && !string.IsNullOrEmpty(s.SelectionName)
+                ? Path.Combine(s.ArtifactPath, s.SelectionName) : null;
+            string verifyError = null;
+            if (privatePath == null || !DirectLabSelectionStore.TryVerifyVerifiedReceipt(privatePath, s.SelectionName, s.Bytes, s.SelectionSha256, out verifyError))
+            {
+                _directLabSaveMessage = "Cannot save: the private receipt did not verify (" + (verifyError ?? "missing") + ").";
+                ApplyDirectLabSnapshot(s);
+                return;
+            }
+            string destination = null;
+            try
+            {
+                Func<string, string> picker = DirectLabSavePickerOverride;
+                if (picker != null)
+                {
+                    destination = picker(s.SelectionName);
+                }
+                else
+                {
+                    SaveFileDialog dialog = new SaveFileDialog();
+                    dialog.Title = "Save verified Direct lab file";
+                    dialog.FileName = s.SelectionName;
+                    dialog.Filter = "All files (*.*)|*.*";
+                    dialog.AddExtension = false;
+                    dialog.OverwritePrompt = true;
+                    dialog.RestoreDirectory = true;
+                    destination = dialog.ShowDialog(this) == true ? dialog.FileName : null;
+                }
+            }
+            catch (Exception)
+            {
+                _directLabSaveMessage = "Save failed: the save dialog could not open. The private receipt was kept.";
+                ApplyDirectLabSnapshot(s);
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(destination))
+            {
+                _directLabSaveMessage = "Save cancelled. The verified private receipt remains in the app.";
+                ApplyDirectLabSnapshot(s);
+                return;
+            }
+            string saveError;
+            if (DirectLabSelectionStore.TrySaveVerifiedCopy(privatePath, destination, s.SelectionName, s.Bytes, s.SelectionSha256, out saveError))
+            {
+                _directLabSavedPath = destination;
+                _directLabSaveMessage = null;
+            }
+            else
+            {
+                _directLabSaveMessage = "Save failed (" + (saveError ?? "copy_failed") + "). The verified private receipt was kept.";
+            }
+            ApplyDirectLabSnapshot(s);
+        }
 
         private void OnDirectLabArmClick(object sender, RoutedEventArgs e)
         {
@@ -6077,6 +6368,13 @@ namespace FastShare.Windows
             ui.ResultPanel.Visibility = Visibility.Collapsed;
             ui.TimingText.Text = string.Empty;
             ui.TimingText.Visibility = Visibility.Collapsed;
+            ui.SavePanel.Visibility = Visibility.Collapsed;
+            ui.SaveAsText.Text = string.Empty;
+            ui.SaveAsText.Visibility = Visibility.Collapsed;
+            _directLabSavedPath = null;
+            _directLabSaveMessage = null;
+            _directLabSaveSessionId = null;
+            UpdateDirectLabSelectionUi(null);
         }
 
         private void OnDirectLabChanged(DirectLabBridge source, DirectLabSnapshot snapshot)
@@ -6110,19 +6408,21 @@ namespace FastShare.Windows
                 case DirectLabPhase.Confirmed:
                     return "Session confirmed. Pin ready for the supervisor; waiting for start. Pin: " + s.LocalPin;
                 case DirectLabPhase.Starting:
-                    return "Starting the generated-file Direct test\u2026";
+                    return s.Selected ? "Starting the locally selected-file Direct transfer\u2026" : "Starting the generated-file Direct test\u2026";
                 case DirectLabPhase.Listening:
-                    return "Listening for the direct-test.bin offer\u2026";
+                    return s.Selected ? "Listening for the " + s.SelectionName + " offer\u2026" : "Listening for the direct-test.bin offer\u2026";
                 case DirectLabPhase.OfferPending:
-                    return "Incoming direct-test.bin needs your approval below.";
+                    return s.Selected ? "Incoming " + s.SelectionName + " needs your approval below." : "Incoming direct-test.bin needs your approval below.";
                 case DirectLabPhase.Accepted:
                     return "Accepted. Waiting for progress\u2026";
                 case DirectLabPhase.Transferring:
-                    return "Transferring direct-test.bin\u2026";
+                    return s.Selected ? "Transferring " + s.SelectionName + "\u2026" : "Transferring direct-test.bin\u2026";
                 case DirectLabPhase.Declining:
                     return "Declining the offer\u2026";
                 case DirectLabPhase.Verified:
-                    return "Verified. The generated test file matched the native SHA-256 and receipt.";
+                    return s.Selected
+                        ? "Verified. " + s.SelectionName + " matched the bound SHA-256 and native receipt."
+                        : "Verified. The generated test file matched the native SHA-256 and receipt.";
                 case DirectLabPhase.Declined:
                     return "The test was declined or denied. Nothing was transferred.";
                 case DirectLabPhase.Cancelled:
@@ -6148,6 +6448,7 @@ namespace FastShare.Windows
             ui.ArmButton.Content = s.Armed ? "Disarm Direct lab" : "Arm Direct lab";
             ui.StateText.Text = DescribeDirectLabPhase(s);
             ui.EvidenceText.Visibility = s.Armed ? Visibility.Visible : Visibility.Collapsed;
+            UpdateDirectLabSelectionUi(s);
             if (s.Armed)
             {
                 string evidence;
@@ -6161,16 +6462,20 @@ namespace FastShare.Windows
                 ui.EvidenceText.Text = evidence;
             }
 
+            string displayName = s.Selected ? (s.SelectionName ?? string.Empty) : DirectLabGeneratedFile.FileName;
             bool awaiting = s.Armed && s.Phase == DirectLabPhase.AwaitingConfirmation;
             ui.ConfirmPanel.Visibility = awaiting ? Visibility.Visible : Visibility.Collapsed;
             if (awaiting)
             {
                 ui.ConfirmDetails.Text = "Session: " + s.SessionId
-                    + "\nRole: " + (s.Send ? "Send " : "Receive ") + DirectLabGeneratedFile.FileName
+                    + "\nRole: " + (s.Send ? "Send " : "Receive ") + displayName
                     + " (" + s.Bytes.ToString("N0", CultureInfo.InvariantCulture) + " bytes)"
+                    + (s.Selected ? "\nSHA-256: " + s.SelectionSha256 : string.Empty)
                     + "\nRoute: " + s.LocalIp + " \u2192 " + s.PeerIp + " : " + s.Port.ToString(CultureInfo.InvariantCulture)
                     + "\nLocal pin: " + s.LocalPin
-                    + "\nOnly this generated file is used. No network settings are changed.";
+                    + (s.Selected
+                        ? "\nOnly this locally selected file is used. Its name, size and SHA-256 are bound to the session. No network settings are changed."
+                        : "\nOnly this generated file is used. No network settings are changed.");
             }
 
             bool offer = s.Armed && s.Phase == DirectLabPhase.OfferPending && s.OfferToken != 0;
@@ -6180,7 +6485,8 @@ namespace FastShare.Windows
                 _directLabOfferToken = s.OfferToken;
                 ui.OfferText.Text = "File: " + DirectLabText.SanitizeForDisplay(s.OfferName, 120) + " \u00B7 "
                     + s.OfferBytes.ToString("N0", CultureInfo.InvariantCulture)
-                    + " bytes. Nothing is accepted until you choose Accept file.";
+                    + " bytes" + (s.Selected ? " \u00B7 bound SHA-256 " + s.SelectionSha256 : string.Empty)
+                    + ". Nothing is accepted until you choose Accept file.";
             }
             else
             {
@@ -6202,7 +6508,7 @@ namespace FastShare.Windows
                 ui.ProgressText.Text = done.ToString("N0", CultureInfo.InvariantCulture) + " / "
                     + s.Bytes.ToString("N0", CultureInfo.InvariantCulture) + " bytes ("
                     + percent.ToString("0", CultureInfo.InvariantCulture) + "%) \u00B7 "
-                    + (s.Send ? "Sending " : "Receiving ") + DirectLabGeneratedFile.FileName;
+                    + (s.Send ? "Sending " : "Receiving ") + displayName;
             }
             ui.CancelButton.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
 
@@ -6214,7 +6520,8 @@ namespace FastShare.Windows
                 {
                     ui.ResultTitle.Text = "Verified";
                     double seconds = s.ElapsedNs / 1000000000.0;
-                    ui.ResultDetail.Text = s.ResultBytes.ToString("N0", CultureInfo.InvariantCulture) + " bytes \u00B7 "
+                    ui.ResultDetail.Text = (s.Selected ? displayName + " \u00B7 " : string.Empty)
+                        + s.ResultBytes.ToString("N0", CultureInfo.InvariantCulture) + " bytes \u00B7 "
                         + seconds.ToString("0.000", CultureInfo.InvariantCulture) + " s \u00B7 SHA-256 " + s.Sha256 + " \u00B7 "
                         + (s.Send ? "sent" : "received") + " and independently verified.";
                     ui.ReceiptBox.Text = s.ReceiptText ?? string.Empty;
@@ -6252,10 +6559,7 @@ namespace FastShare.Windows
                     ui.TimingText.Visibility = Visibility.Collapsed;
                 }
             }
-            else
-            {
-                ui.ResultPanel.Visibility = Visibility.Collapsed;
-            }
+            UpdateDirectLabSaveUi(s);
         }
 
         protected override void OnClosing(CancelEventArgs e)
@@ -6276,6 +6580,9 @@ namespace FastShare.Windows
                 // Bounded: cancels and closes any active Direct lab session, then stops the worker.
                 try { directLab.Dispose(); } catch (Exception) { }
             }
+            // Leaving the app invalidates any staged local selection; a restart never reuses one.
+            _directLabSelection = null;
+            try { DirectLabSelectionStore.Invalidate(_paths.AppDataRoot); } catch (Exception) { }
             if (startInFlight && startCompletion != null)
             {
                 // The worker owns the just-started child when close races with Process.Start; give it a bounded

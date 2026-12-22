@@ -82,6 +82,16 @@ namespace FastShare.Windows
         internal double TimingVerifiedMBps;
         internal string WriteError;
 
+        // Selected-file mode snapshot fields. Generated mode leaves Selected false
+        // and the selection fields null.
+        internal bool Selected;
+        internal string SelectionName;
+        internal string SelectionSha256;
+        internal bool LocalSelectionConsumed;
+        // True only after the supervisor's matching terminal close was acknowledged
+        // "ok" following a verified native close. Selected receive Save As waits for this.
+        internal bool CloseAcknowledged;
+
         internal bool HasSession { get { return !string.IsNullOrEmpty(SessionId); } }
 
         internal bool IsTerminal
@@ -131,6 +141,11 @@ namespace FastShare.Windows
             internal string Id;
             internal long Seq;
             internal bool Send;
+            internal bool Selected;
+            internal string NameHex;
+            internal string OriginalName;
+            internal string Sha256;
+            internal string StagedSnapshotPath;
             internal string LocalIp;
             internal string PeerIp;
             internal int Port;
@@ -465,10 +480,15 @@ namespace FastShare.Windows
 
         private static bool ImmutableMatches(Session s, DirectLabRequest r)
         {
+            // The mode and the full selection binding are immutable for the whole session:
+            // a selected session can never be continued as the generated fixture and vice versa.
             return string.Equals(r.Session, s.Id, StringComparison.Ordinal) && r.Send == s.Send
                 && string.Equals(r.LocalIp, s.LocalIp, StringComparison.Ordinal)
                 && string.Equals(r.PeerIp, s.PeerIp, StringComparison.Ordinal)
-                && r.Port == s.Port && r.Bytes == s.Bytes;
+                && r.Port == s.Port && r.Bytes == s.Bytes
+                && r.Selected == s.Selected
+                && string.Equals(r.NameHex, s.NameHex, StringComparison.Ordinal)
+                && string.Equals(r.Sha256, s.Sha256, StringComparison.Ordinal);
         }
 
         private static long EffectiveAge(DirectLabRequest r, long nowMs)
@@ -491,6 +511,10 @@ namespace FastShare.Windows
                 PeerIp = r.PeerIp,
                 Port = r.Port,
                 Bytes = r.Bytes,
+                Selected = r.Selected,
+                NameHex = r.NameHex,
+                OriginalName = r.OriginalName,
+                Sha256 = r.Sha256,
                 LocalPin = localPin ?? string.Empty,
                 LastAndroidSeq = r.AndroidSeq,
                 LastWindowsSeq = r.WindowsSeq,
@@ -521,11 +545,31 @@ namespace FastShare.Windows
             if (_retiredSessions.Contains(request.Session)) { Ignore("session_retired"); return; }
             if (DirectLabGeneratedFile.SessionDirectoryExists(_appDataRoot, request.Session)) { Ignore("session_directory_exists"); return; }
 
+            // A selected send requires a locally staged, hash-verified snapshot that matches
+            // the IPC binding exactly. The selection is consumed once here; the staged snapshot
+            // remains private until the user confirms and the session artifact is created.
+            string stagedSnapshot = null;
+            if (request.Selected && request.Send)
+            {
+                string selectionError;
+                if (!DirectLabSelectionStore.TryConsumeForSend(_appDataRoot, request.NameHex, request.Sha256, request.Bytes, out stagedSnapshot, out selectionError))
+                {
+                    Ignore(selectionError ?? "selection_required");
+                    return;
+                }
+            }
+
             string command, error;
-            if (!DirectLabCommands.TryOpen(request.Session, out command, out error)) { Ignore("command_" + error); return; }
+            if (!DirectLabCommands.TryOpen(request.Session, out command, out error))
+            {
+                CleanupConsumedSelection(stagedSnapshot);
+                Ignore("command_" + error);
+                return;
+            }
             string response;
             if (!Execute(command, out response, out error))
             {
+                CleanupConsumedSelection(stagedSnapshot);
                 Session failed = CreateSession(request, null);
                 failed.Terminal = true;
                 failed.Phase = DirectLabPhase.Error;
@@ -546,6 +590,7 @@ namespace FastShare.Windows
                 failed.Result = "error open_failed";
                 failed.ErrorDetail = "open_bad_pin";
                 failed.NativeError = "bad_open_response";
+                CleanupConsumedSelection(stagedSnapshot);
                 TryNativeClose(failed);
                 _retiredSessions.Add(request.Session);
                 _session = failed;
@@ -553,6 +598,7 @@ namespace FastShare.Windows
                 return;
             }
             Session session = CreateSession(request, pin);
+            session.StagedSnapshotPath = stagedSnapshot;
             session.Result = "pending";
             _session = session;
             WriteStatus(session, "pending");
@@ -587,7 +633,7 @@ namespace FastShare.Windows
             if (age < 0 || age >= DirectLabText.RequestMaxAgeMs || request.IssuedMs > nowMs) { Ignore("stale_request"); return; }
 
             string artifact = s.Send
-                ? DirectLabGeneratedFile.SendFilePath(_appDataRoot, s.Id)
+                ? (s.Selected ? DirectLabSelectionPaths.SessionSendPath(_appDataRoot, s.Id, s.OriginalName) : DirectLabGeneratedFile.SendFilePath(_appDataRoot, s.Id))
                 : DirectLabGeneratedFile.ReceiveDirectoryPath(_appDataRoot, s.Id);
             if (!ArtifactReady(s, artifact))
             {
@@ -598,7 +644,8 @@ namespace FastShare.Windows
 
             string command, error, response;
             if (!DirectLabCommands.TryStart(s.Id, s.Send, s.LocalIp, s.PeerIp, s.Port, request.PeerPin, s.Bytes, artifact,
-                request.AndroidSeq, request.WindowsSeq, age, request.Flags, out command, out error))
+                request.AndroidSeq, request.WindowsSeq, age, request.Flags, s.Selected ? s.NameHex : null, s.Selected ? s.Sha256 : null,
+                out command, out error))
             {
                 s.Seq = request.Seq;
                 FailActive("start_rejected");
@@ -637,7 +684,13 @@ namespace FastShare.Windows
                 if (s.Send)
                 {
                     if (!File.Exists(artifact)) return false;
-                    return new FileInfo(artifact).Length == s.Bytes;
+                    if (new FileInfo(artifact).Length != s.Bytes) return false;
+                    if (s.Selected)
+                    {
+                        string verifyError;
+                        if (!DirectLabSelectionStore.TryVerifyFile(artifact, s.Bytes, s.Sha256, out verifyError)) return false;
+                    }
+                    return true;
                 }
                 if (!Directory.Exists(artifact)) return false;
                 return Directory.GetFileSystemEntries(artifact).Length == 0;
@@ -768,6 +821,7 @@ namespace FastShare.Windows
             s.Phase = DirectLabPhase.Closed;
             s.Result = "idle";
             _retiredSessions.Add(s.Id);
+            CleanupSessionStaging(s);
             WriteStatus(s, s.Result);
         }
 
@@ -805,9 +859,24 @@ namespace FastShare.Windows
                 bool ok;
                 if (s.Send)
                 {
-                    ok = DirectLabGeneratedFile.TryWriteSendArtifact(_appDataRoot, s.Id, s.Bytes, out path, out sha, out error);
-                    s.ArtifactPath = path;
-                    s.GeneratedSha256 = sha;
+                    if (s.Selected)
+                    {
+                        ok = DirectLabSelectionStore.TryCreateSendArtifactFromSnapshot(_appDataRoot, s.Id, s.OriginalName, s.Bytes, s.Sha256,
+                            s.StagedSnapshotPath, out path, out sha, out error);
+                        s.ArtifactPath = path;
+                        s.GeneratedSha256 = sha;
+                        if (ok && s.StagedSnapshotPath != null)
+                        {
+                            DirectLabSelectionStore.DeleteStagedSnapshot(_appDataRoot, s.StagedSnapshotPath);
+                            s.StagedSnapshotPath = null;
+                        }
+                    }
+                    else
+                    {
+                        ok = DirectLabGeneratedFile.TryWriteSendArtifact(_appDataRoot, s.Id, s.Bytes, out path, out sha, out error);
+                        s.ArtifactPath = path;
+                        s.GeneratedSha256 = sha;
+                    }
                 }
                 else
                 {
@@ -958,6 +1027,7 @@ namespace FastShare.Windows
                     s.Result = "idle";
                     s.ErrorDetail = s.DeclineInProgress ? "declined" : "session_lost";
                     _retiredSessions.Add(s.Id);
+                    CleanupSessionStaging(s);
                     TryNativeClose(s);
                     WriteStatus(s, s.Result);
                     return;
@@ -976,7 +1046,10 @@ namespace FastShare.Windows
                 case DirectLabNativeStatusKind.Offer:
                     {
                         string signature = status.OfferName + "|" + status.OfferBytes.ToString(CultureInfo.InvariantCulture);
-                        if (s.Send || !string.Equals(status.OfferName, DirectLabGeneratedFile.FileName, StringComparison.Ordinal) || status.OfferBytes != s.Bytes)
+                        // Selected mode requires the exact original basename that was bound at open;
+                        // generated mode keeps the direct-test.bin fixture offer.
+                        string expectedOfferName = s.Selected ? s.OriginalName : DirectLabGeneratedFile.FileName;
+                        if (s.Send || !string.Equals(status.OfferName, expectedOfferName, StringComparison.Ordinal) || status.OfferBytes != s.Bytes)
                         {
                             // A mismatched offer is never shown for approval and is never accepted
                             // or declined on the user's behalf; it is cancelled and closed.
@@ -1027,10 +1100,28 @@ namespace FastShare.Windows
                             FailActive("verification_failed");
                             return;
                         }
+                        if (s.Selected && !string.Equals(status.Sha256Hex, s.Sha256, StringComparison.Ordinal))
+                        {
+                            // Selected mode verifies against the SHA-256 bound at open, never
+                            // against whatever hash the native done status happens to carry.
+                            s.NativeError = "done_hash_mismatch";
+                            FailActive("verification_failed");
+                            return;
+                        }
                         string verifyError;
-                        bool ok = s.Send
-                            ? DirectLabGeneratedFile.TryVerifySendArtifact(_appDataRoot, s.Id, s.Bytes, status.Sha256Hex, out verifyError)
-                            : DirectLabGeneratedFile.TryVerifyReceivedArtifact(_appDataRoot, s.Id, s.Bytes, status.Sha256Hex, out verifyError);
+                        bool ok;
+                        if (s.Selected)
+                        {
+                            ok = s.Send
+                                ? DirectLabSelectionStore.TryVerifySendArtifact(_appDataRoot, s.Id, s.OriginalName, s.Bytes, s.Sha256, out verifyError)
+                                : DirectLabSelectionStore.TryVerifyReceivedArtifact(_appDataRoot, s.Id, s.OriginalName, s.Bytes, s.Sha256, out verifyError);
+                        }
+                        else
+                        {
+                            ok = s.Send
+                                ? DirectLabGeneratedFile.TryVerifySendArtifact(_appDataRoot, s.Id, s.Bytes, status.Sha256Hex, out verifyError)
+                                : DirectLabGeneratedFile.TryVerifyReceivedArtifact(_appDataRoot, s.Id, s.Bytes, status.Sha256Hex, out verifyError);
+                        }
                         if (!ok)
                         {
                             s.NativeError = verifyError;
@@ -1065,6 +1156,7 @@ namespace FastShare.Windows
                             }
                         }
                         _retiredSessions.Add(s.Id);
+                        CleanupSessionStaging(s);
                         TryNativeClose(s);
                         WriteStatus(s, s.Result);
                         return;
@@ -1077,6 +1169,7 @@ namespace FastShare.Windows
                     s.Result = status.Raw;
                     s.ErrorDetail = status.ErrorCode;
                     _retiredSessions.Add(s.Id);
+                    CleanupSessionStaging(s);
                     TryNativeClose(s);
                     WriteStatus(s, s.Result);
                     return;
@@ -1095,6 +1188,7 @@ namespace FastShare.Windows
             if (reason == "cancelled" || reason == "user_cancelled") s.Phase = DirectLabPhase.Cancelled;
             else if (reason == "declined" || reason == "denied") s.Phase = DirectLabPhase.Declined;
             else s.Phase = DirectLabPhase.Error;
+            CleanupSessionStaging(s);
             if (s.Started)
             {
                 string command, error, response;
@@ -1103,6 +1197,19 @@ namespace FastShare.Windows
             TryNativeClose(s);
             _retiredSessions.Add(s.Id);
             WriteStatus(s, s.Result);
+        }
+
+        private void CleanupSessionStaging(Session s)
+        {
+            if (s == null || s.StagedSnapshotPath == null) return;
+            DirectLabSelectionStore.DeleteStagedSnapshot(_appDataRoot, s.StagedSnapshotPath);
+            s.StagedSnapshotPath = null;
+        }
+
+        private void CleanupConsumedSelection(string stagedSnapshot)
+        {
+            if (stagedSnapshot == null) return;
+            DirectLabSelectionStore.DeleteStagedSnapshot(_appDataRoot, stagedSnapshot);
         }
 
         private void CloseSessionNative(Session s)
@@ -1232,6 +1339,11 @@ namespace FastShare.Windows
                 snapshot.PeerIp = s.PeerIp;
                 snapshot.Port = s.Port;
                 snapshot.Bytes = s.Bytes;
+                snapshot.Selected = s.Selected;
+                snapshot.SelectionName = s.Selected ? s.OriginalName : null;
+                snapshot.SelectionSha256 = s.Selected ? s.Sha256 : null;
+                snapshot.LocalSelectionConsumed = s.Selected && s.Send;
+                snapshot.CloseAcknowledged = s.Terminal && s.NativeClosed && string.Equals(s.Result, "ok", StringComparison.Ordinal);
                 snapshot.LocalPin = s.LocalPin;
                 snapshot.PeerPin = s.PeerPin;
                 snapshot.Confirmed = s.Confirmed;
@@ -1291,7 +1403,9 @@ namespace FastShare.Windows
                 .Append('|').Append(s.NativeCloseError).Append('|').Append(s.NativeClosed ? '1' : '0')
                 .Append('|').Append(s.TimingAvailable ? '1' : '0').Append('|').Append(s.TimingPayloadNs)
                 .Append('|').Append(s.TimingVerifiedNs).Append('|').Append(s.TimingPayloadMBps.ToString("R", CultureInfo.InvariantCulture))
-                .Append('|').Append(s.TimingVerifiedMBps.ToString("R", CultureInfo.InvariantCulture)).Append('|').Append(s.WriteError);
+                .Append('|').Append(s.TimingVerifiedMBps.ToString("R", CultureInfo.InvariantCulture)).Append('|').Append(s.WriteError)
+                .Append('|').Append(s.Selected ? '1' : '0').Append('|').Append(s.SelectionName).Append('|').Append(s.SelectionSha256)
+                .Append('|').Append(s.LocalSelectionConsumed ? '1' : '0').Append('|').Append(s.CloseAcknowledged ? '1' : '0');
             return builder.ToString();
         }
 

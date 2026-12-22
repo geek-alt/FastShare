@@ -185,6 +185,12 @@ namespace FastShare.Windows
         internal long AgeMs;
         internal string Flags;
 
+        // Selected-file mode carries both extra keys; generated mode carries neither.
+        internal bool Selected;
+        internal string NameHex;
+        internal string OriginalName;
+        internal string Sha256;
+
         internal long ElapsedSinceIssuedMs;
         internal long EffectiveAgeMs;
         internal bool FutureIssued;
@@ -195,7 +201,7 @@ namespace FastShare.Windows
     {
         internal const int MaxRequestBytes = 4096;
         private const int MaxKeyLength = 32;
-        private const int MaxStringLength = 128;
+        private const int MaxStringLength = 512;
 
         private static readonly string[] RequiredKeys = new string[]
         {
@@ -232,7 +238,11 @@ namespace FastShare.Windows
             {
                 if (!values.ContainsKey(RequiredKeys[i])) { error = "missing_key"; return false; }
             }
-            if (values.Count != RequiredKeys.Length) { error = "unexpected_key"; return false; }
+            bool hasNameHex = values.ContainsKey("name_hex");
+            bool hasSha256 = values.ContainsKey("sha256");
+            if (hasNameHex != hasSha256) { error = "incomplete_selection_binding"; return false; }
+            int expectedKeys = RequiredKeys.Length + (hasNameHex ? 2 : 0);
+            if (values.Count != expectedKeys) { error = "unexpected_key"; return false; }
 
             DirectLabRequest r = new DirectLabRequest();
             if (!ReadString(values, "session", out r.Session, out error)) return false;
@@ -312,6 +322,15 @@ namespace FastShare.Windows
 
             if (!ReadString(values, "flags", out r.Flags, out error)) return false;
             if (!string.Equals(r.Flags, DirectLabText.Flags, StringComparison.Ordinal)) { error = "invalid_flags"; return false; }
+
+            if (hasNameHex)
+            {
+                if (!ReadString(values, "name_hex", out r.NameHex, out error)) return false;
+                if (!DirectLabSelectionName.TryDecodeHexName(r.NameHex, out r.OriginalName, out error)) return false;
+                if (!ReadString(values, "sha256", out r.Sha256, out error)) return false;
+                if (!DirectLabText.IsLowerHex(r.Sha256, DirectLabText.Sha256HexLength)) { error = "invalid_sha256"; return false; }
+                r.Selected = true;
+            }
 
             r.FutureIssued = r.IssuedMs > nowMs;
             r.ElapsedSinceIssuedMs = r.FutureIssued ? 0 : nowMs - r.IssuedMs;
@@ -489,6 +508,15 @@ namespace FastShare.Windows
         internal static bool TryStart(string session, bool send, string localIp, string peerIp, int port, string peerPin,
             int bytes, string path, long androidSeq, long windowsSeq, long ageMs, string flags, out string command, out string error)
         {
+            return TryStart(session, send, localIp, peerIp, port, peerPin, bytes, path, androidSeq, windowsSeq, ageMs, flags, null, null, out command, out error);
+        }
+
+        // Selected-file mode appends exactly two final tokens (NAME_HEX SHA256) to the
+        // normal start command. Generated mode passes null for both and is unchanged.
+        internal static bool TryStart(string session, bool send, string localIp, string peerIp, int port, string peerPin,
+            int bytes, string path, long androidSeq, long windowsSeq, long ageMs, string flags, string selectionNameHex,
+            string selectionSha256, out string command, out string error)
+        {
             command = null;
             error = null;
             if (!ValidateSession(session, out error)) return false;
@@ -505,10 +533,19 @@ namespace FastShare.Windows
             if (!string.Equals(flags, DirectLabText.Flags, StringComparison.Ordinal)) { error = "invalid_flags"; return false; }
             string pathHex;
             if (!TryEncodePath(path, out pathHex, out error)) return false;
+            bool selected = selectionNameHex != null || selectionSha256 != null;
+            if (selected)
+            {
+                if (selectionNameHex == null || selectionSha256 == null) { error = "incomplete_selection_binding"; return false; }
+                string decodedName;
+                if (!DirectLabSelectionName.TryDecodeHexName(selectionNameHex, out decodedName, out error)) return false;
+                if (!DirectLabText.IsLowerHex(selectionSha256, DirectLabText.Sha256HexLength)) { error = "invalid_sha256"; return false; }
+            }
             command = "start " + session + " " + (send ? "send" : "receive") + " " + localIp + " " + peerIp + " "
                 + port.ToString(CultureInfo.InvariantCulture) + " " + peerPin + " " + bytes.ToString(CultureInfo.InvariantCulture)
                 + " " + pathHex + " " + androidSeq.ToString(CultureInfo.InvariantCulture) + " " + windowsSeq.ToString(CultureInfo.InvariantCulture)
                 + " " + ageMs.ToString(CultureInfo.InvariantCulture) + " " + flags;
+            if (selected) command += " " + selectionNameHex + " " + selectionSha256;
             return true;
         }
 
