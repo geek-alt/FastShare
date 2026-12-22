@@ -733,6 +733,16 @@ class FastMonitorGuard:
                     return False
                 self._cond.wait(timeout=min(remaining, 0.05))
 
+    def wait_for_next_sample(self, sequence, timeout_s):
+        """Wait only for a duplicate to advance; never wait through a fault."""
+        with self._cond:
+            def changed():
+                current = self.current_sample()
+                return current is None or current[0] != sequence
+            if not self._cond.wait_for(changed, timeout=timeout_s):
+                return None
+            return self.current_sample()
+
     def current_sample(self):
         """Native sequence and conservative host-monotonic collection start."""
         with self._cond:

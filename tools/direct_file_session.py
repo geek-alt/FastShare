@@ -17,6 +17,10 @@ from verify_receipt import verify
 
 ENDS = ("android", "windows")
 PRIVATE = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
+# After both endpoints report done, verification may wait this long (on fresh
+# paired observations only) for asynchronous direct-interface counters to
+# reflect the completed transfer.
+SETTLEMENT_WINDOW_S = 0.5
 
 
 class Stop(RuntimeError):
@@ -141,6 +145,11 @@ class FileSession:
 
     The caller owns radio shutdown, independent restoration and final reporting.
     A result here is provisional until both cleanup and restoration pass.
+
+    After both endpoints report done, verification is attempted only on each
+    subsequent fresh paired observation, for at most SETTLEMENT_WINDOW_S while
+    direct-interface counters catch up. Invalid results, stale/replayed pairs,
+    changed paths and counter regressions still fail immediately.
     """
     def __init__(self, consent, ledger, channels, *, clock=time.monotonic, recheck=None,
                  sleep=time.sleep):
@@ -158,6 +167,7 @@ class FileSession:
         self.closed = False
         self.last_pair = None
         self.charge = None
+        self._settle_deadline = None
 
     def issue(self, end, op, pair):
         c = self.c
@@ -206,6 +216,18 @@ class FileSession:
             self.stop()
             raise
 
+    def _verify_or_settle(self, counters, now):
+        require(self._settle_deadline is not None and now < self._settle_deadline,
+                "insufficient_direct_counters")
+        try:
+            result = verify_result(self.c, self.pins, self.results, self.initial, counters)
+        except Stop as exc:
+            if exc.args != ("insufficient_direct_counters",):
+                raise
+            return None
+        self.stop(completed=True)
+        return result
+
     def _step(self, pair):
         now = self.clock()
         binding, counters = validate(pair, self.c, now)
@@ -221,9 +243,7 @@ class FileSession:
                 and pair.oldest > self.last_pair.oldest, "sample_replay")
         self.previous, self.last_pair = counters, pair
         if len(self.results) == 2:
-            result = verify_result(self.c, self.pins, self.results, self.initial, counters)
-            self.stop(completed=True)
-            return result
+            return self._verify_or_settle(counters, now)
         observed = {e: self.read(e) for e in ENDS if e not in self.results}
         if len(self.pins) != 2:
             for end, status in observed.items():
@@ -262,6 +282,8 @@ class FileSession:
                     (end == self.receiver and status ==
                      f"offer {b'direct-test.bin'.hex()} {self.c.size}"), "unexpected_status")
             self.issue(end, "renew", pair)
+        if len(self.results) == 2 and self._settle_deadline is None:
+            self._settle_deadline = now + SETTLEMENT_WINDOW_S
 
     def _close_ack(self, seq, reply):
         if reply is None:

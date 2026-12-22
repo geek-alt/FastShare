@@ -219,6 +219,7 @@ class LabVpnPolicyTests(unittest.TestCase):
         guard = SimpleNamespace(
             consumer=consumer, _clock_offset_ms=0.0, healthy=True,
             current_sample=lambda: tuple(sample),
+            wait_for_next_sample=lambda seq, timeout: None,
         )
         manager = SimpleNamespace(guards={"android": guard})
 
@@ -249,6 +250,12 @@ class LabVpnPolicyTests(unittest.TestCase):
         self.assertEqual(second["status"], "observed")
         self.assertEqual(second["verified_at"], sample[1])
         self.assertGreater(second["verified_at"], proof["verified_at"])
+        fresh = time.monotonic()
+        guard.wait_for_next_sample = lambda seq, timeout: (seq + 1, fresh)
+        self.assertEqual(policy({"platform": "android"})["verified_at"], fresh)
+        sample[:] = [12, fresh]
+        guard.wait_for_next_sample = lambda seq, timeout: (seq + 1, fresh - .3)
+        self.assertEqual(policy({"platform": "android"})["status"], "unknown")
 
 
 class UidReconciliationTests(UidProviderFixture):

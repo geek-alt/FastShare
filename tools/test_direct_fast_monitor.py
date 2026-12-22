@@ -635,6 +635,17 @@ class TestGuardPolicyAndConstruction(OfflineTestBase):
 
 
 class TestGuardSampleProcessing(OfflineTestBase):
+    def test_wait_for_next_sample_never_reuses_previous_proof(self):
+        h = GuardHarness("android", host_clock_ms=lambda: 1100)
+        try:
+            h.healthy(elapsed_ms=5)
+            self.assertIsNone(h.guard.wait_for_next_sample(1, 0))
+            h.healthy(elapsed_ms=5)
+            self.assertEqual(h.guard.wait_for_next_sample(1, .06)[0], 2)
+        finally:
+            h.guard.close()
+        self.assertIsNone(h.guard.wait_for_next_sample(1, .06))
+
     def test_accepts_healthy_samples_and_reports_exact_latency_percentiles(self):
         h = GuardHarness("android")
         self.assertFalse(h.guard.ready)

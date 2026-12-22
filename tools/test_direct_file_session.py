@@ -102,8 +102,10 @@ class Tests(unittest.TestCase):
         return Pair(self.c.session, self.c.config, self.c.peer_reference, self.t-.02,
                     (n, n+1), evidence, True)
 
-    def reach_done(self):
+    def reach_done(self, done_override=None):
         pins, done = signed_fixture(self.c.size)
+        if done_override is not None:
+            done = done_override
         self.s.advance(self.sample(1))
         for end in ENDS:
             self.ch[end].result = "pending"
@@ -201,6 +203,84 @@ class Tests(unittest.TestCase):
             self.assertEqual(self.ch[end].commands[-1]["op"], "close")
         with self.assertRaises(sqlite3.IntegrityError):
             self.ledger.reserve_file(bytes.fromhex(self.c.session), "windows_to_android", 1)
+
+    def test_done_counters_settle_on_later_fresh_pairs(self):
+        self.reach_done()
+        before = {end: len(self.ch[end].commands) for end in ENDS}
+        self.assertIsNone(self.s.advance(self.sample(7)))
+        self.assertIsNone(self.s.advance(self.sample(8, 1)))
+        self.assertFalse(self.s.closed)
+        for end in ENDS:
+            self.assertEqual(len(self.ch[end].commands), before[end])
+            self.assertNotIn(self.ch[end].commands[-1]["op"], ("close", "cancel"))
+        result = self.s.advance(self.sample(9, self.c.size))
+        self.assertTrue(result["signatures_verified"])
+        self.assertTrue(result["direct_counters_verified"])
+        for end in ENDS:
+            self.assertEqual(self.ch[end].commands[-1]["op"], "close")
+        self.assertEqual(self.ledger.totals(), (self.c.size, 0))
+
+    def test_counter_growth_after_deadline_cannot_rescue_transfer(self):
+        self.reach_done()
+        for n in range(7, 11):
+            self.assertIsNone(self.s.advance(self.sample(n)))
+        self.t += .01
+        with self.assertRaisesRegex(Stop, "insufficient_direct_counters"):
+            self.s.advance(self.sample(11, self.c.size))
+        self.assertTrue(self.s.closed)
+
+    def test_done_settlement_is_bounded(self):
+        self.reach_done()
+        for n in range(7, 11):
+            self.assertIsNone(self.s.advance(self.sample(n)))
+            self.assertFalse(self.s.closed)
+        with self.assertRaisesRegex(Stop, "insufficient_direct_counters"):
+            self.s.advance(self.sample(11))
+        self.assertTrue(self.s.closed)
+        for end in ENDS:
+            ops = [item["op"] for item in self.ch[end].commands]
+            self.assertEqual(ops[-1], "cancel")
+            self.assertNotIn("close", ops)
+        self.assertEqual(self.ledger.totals(), (self.c.size, 0))
+
+    def test_done_settlement_rejects_replay_immediately(self):
+        self.reach_done()
+        self.assertIsNone(self.s.advance(self.sample(7)))
+        with self.assertRaisesRegex(Stop, "sample_replay"):
+            self.s.advance(self.sample(7))
+        self.assertTrue(self.s.closed)
+        for end in ENDS:
+            self.assertEqual(self.ch[end].commands[-1]["op"], "cancel")
+
+    def test_done_settlement_keeps_freshness_deadline(self):
+        self.reach_done()
+        self.assertIsNone(self.s.advance(self.sample(7)))
+        stale = self.sample(8)
+        stale = replace(stale, oldest=stale.oldest - .6)
+        with self.assertRaisesRegex(Stop, "guard_expired"):
+            self.s.advance(stale)
+        self.assertTrue(self.s.closed)
+        for end in ENDS:
+            self.assertEqual(self.ch[end].commands[-1]["op"], "cancel")
+
+    def test_done_settlement_rejects_counter_regression_immediately(self):
+        self.reach_done()
+        self.assertIsNone(self.s.advance(self.sample(7, 10)))
+        with self.assertRaisesRegex(Stop, "counter_reset"):
+            self.s.advance(self.sample(8, 5))
+        self.assertTrue(self.s.closed)
+        for end in ENDS:
+            self.assertEqual(self.ch[end].commands[-1]["op"], "cancel")
+
+    def test_done_settlement_rejects_invalid_done_immediately(self):
+        self.reach_done("done malformed")
+        with self.assertRaisesRegex(Stop, "result"):
+            self.s.advance(self.sample(7))
+        self.assertTrue(self.s.closed)
+        for end in ENDS:
+            ops = [item["op"] for item in self.ch[end].commands]
+            self.assertEqual(ops[-1], "cancel")
+            self.assertNotIn("close", ops)
 
     def test_no_membership_no_open(self):
         p = self.sample(1)

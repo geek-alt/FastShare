@@ -76,8 +76,13 @@ class LabVpnPolicy:
         self.last = 0
 
     def __call__(self, context):
+        if context.get("platform") != "android":
+            return {"status": "unknown"}
         sample = self.guard.current_sample()
-        if (context.get("platform") != "android" or not sample or not self.guard.healthy
+        if (sample and sample[0] == self.last and self.guard.healthy
+                and 0 <= time.monotonic()-sample[1] < .25):
+            sample = self.guard.wait_for_next_sample(self.last, .060)
+        if (not sample or not self.guard.healthy
                 or sample[0] <= self.last or not 0 <= time.monotonic()-sample[1] < .25):
             return {"status": "unknown"}
         self.last = sample[0]
