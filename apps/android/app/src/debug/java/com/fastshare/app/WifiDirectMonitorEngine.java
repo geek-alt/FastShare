@@ -308,8 +308,16 @@ final class WifiDirectMonitorEngine {
      */
     boolean onSample(long now, long generation, long collectedAtMs, long elapsed,
             Checks sampleChecks, BridgeState bridge) {
+        return onSample(() -> now, generation, collectedAtMs, elapsed, sampleChecks, bridge);
+    }
+
+    boolean onSample(WifiDirectBridgeCore.Clock clock, long generation, long collectedAtMs,
+            long elapsed, Checks sampleChecks, BridgeState bridge) {
         boolean accepted = false;
         synchronized (this) {
+            // A guard tick can run during platform.json publication. Evaluate
+            // under the same lock as the tick, retaining the original sample age.
+            long now = clock.elapsedRealtimeMs();
             if (generation <= lastSampleGeneration) {
                 // Duplicate or out-of-order generation: fully ignored.
             } else {

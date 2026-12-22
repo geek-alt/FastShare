@@ -141,6 +141,22 @@ public class WifiDirectPreservationMonitorTest {
     // ------------------------------------------------------------------ monitor.json / baseline
 
     @Test
+    public void guardTickDuringPlatformWriteDoesNotBackdateEvaluation() throws Exception {
+        EngineHarness h = new EngineHarness();
+        h.seedBaselineHealthy(1000L);
+        WifiDirectMonitorEngine.BridgeState idle = WifiDirectMonitorEngine.BridgeState.none();
+        h.engine.onGuardTick(1108L, idle);
+        assertTrue(h.engine.onSample(() -> 1110L, 2L, 1100L, 5L,
+                WifiDirectMonitorEngine.Checks.allTrue(), idle));
+        JsonObject sample = parseStrict(h.engine.pollPublishJson(1110L));
+        assertTrue(sample.get("healthy").getAsBoolean());
+        assertEquals(1100L, sample.get("sampled_ms").getAsLong());
+        assertEquals(5L, sample.get("elapsed_ms").getAsLong());
+        assertFalse(h.engine.onSample(() -> 1701L, 3L, 1200L, 5L,
+                WifiDirectMonitorEngine.Checks.allTrue(), idle));
+    }
+
+    @Test
     public void monitorJsonSchemaNullableChecksAndPublishRateLimit() throws Exception {
         EngineHarness h = new EngineHarness();
         h.engine.resetForNewMonitoring();

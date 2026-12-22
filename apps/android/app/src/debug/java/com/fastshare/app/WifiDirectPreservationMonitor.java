@@ -511,7 +511,7 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
         long end = clock.elapsedRealtimeMs();
         publishPlatform(platform);
         long generation = ++sampleGeneration;
-        engine.onSample(end, generation, start, Math.max(0L, end - start), checks,
+        engine.onSample(clock, generation, start, Math.max(0L, end - start), checks,
                 currentBridgeState());
         Handler handler = collectorHandler;
         if (running && handler != null) {
