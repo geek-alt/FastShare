@@ -1,0 +1,269 @@
+"""One supervised generated file. Separate consent from radio formation.
+
+No CLI or socket creation. A trusted controller supplies a live, authorized
+pair of endpoints, current preservation samples and a pre-provisioned ledger.
+The endpoints themselves enforce local user consent, role and application route.
+"""
+from dataclasses import dataclass
+import hashlib
+import io
+import ipaddress
+import math
+import re
+import time
+
+from direct_ledger import CAP, CONFIGS, Ledger
+from verify_receipt import verify
+
+ENDS = ("android", "windows")
+PRIVATE = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
+
+
+class Stop(RuntimeError):
+    pass
+
+
+def require(condition, reason):
+    if not condition:
+        raise Stop(reason)
+
+
+@dataclass(frozen=True)
+class FileConsent:
+    session: str
+    config: str
+    sender: str
+    size: int
+    port: int
+    expires: float
+    # Authenticated binding to the explicitly selected endpoint, never a name.
+    peer_reference: str
+
+    def __post_init__(self):
+        require(isinstance(self.session, str) and re.fullmatch("[0-9a-f]{32}", self.session)
+                and int(self.session, 16), "session")
+        require(self.config in CONFIGS and self.sender in ENDS, "role")
+        require(type(self.size) is int and 0 < self.size <= CAP, "size")
+        require(type(self.port) is int and 1024 <= self.port <= 65535, "port")
+        require(type(self.expires) in (float, int) and math.isfinite(self.expires), "expiry")
+        require(isinstance(self.peer_reference, str) and self.peer_reference.strip(), "peer")
+
+
+@dataclass(frozen=True)
+class Pair:
+    session: str
+    config: str
+    peer_reference: str
+    # Earliest trustworthy collection time (host monotonic seconds), including
+    # clock and IPC uncertainty. Never substitute the time of a status poll.
+    oldest: float
+    sequences: tuple
+    evidence: dict
+    preservation: bool
+
+
+def validate(pair, consent, now):
+    require(now < consent.expires, "approval_expired")
+    require(pair.session == consent.session and pair.config == consent.config
+            and pair.peer_reference == consent.peer_reference, "peer_or_session_changed")
+    require(pair.preservation is True and 0 <= now - pair.oldest < .5, "guard_expired")
+    require(len(pair.sequences) == 2 and all(type(n) is int and n > 0 for n in pair.sequences),
+            "sequence")
+    binding, counters = [], []
+    for end in ENDS:
+        e = pair.evidence[end]
+        require(e["group_member"] is True, "membership")
+        if end == "windows":
+            require(e.get("route_check") == "matched", "route")
+        else:
+            f = e.get("frequency_mhz")
+            require(type(f) is int and (2400 <= f <= 2500 or 4900 <= f <= 5895
+                    or 5925 <= f <= 7125), "unknown_radio")
+            if consent.config in ("B1-A", "B1-B"):
+                require(4900 <= f <= 5895, "wrong_band")
+        local, peer = e["local_ip"], e["peer_ip"]
+        for ip in (local, peer):
+            require(type(ip) is str and any(ipaddress.IPv4Address(ip) in net for net in PRIVATE),
+                    "address")
+        require(local != peer and type(e["interface_index"]) is int and e["interface_index"] > 0,
+                "interface")
+        binding.append((local, peer, e["interface_index"], e.get("frequency_mhz")))
+        for key in ("tx_bytes", "rx_bytes"):
+            require(type(e[key]) is int and e[key] >= 0, "counter_missing")
+            counters.append(e[key])
+    require(binding[0][:2] == binding[1][1::-1], "endpoint_mismatch")
+    return tuple(binding), tuple(counters)
+
+
+def fixture_hash(size):
+    block = bytes(range(251)) * 1024
+    h = hashlib.sha256()
+    for offset in range(0, size, len(block)):
+        h.update(block[:size-offset])
+    return h.hexdigest()
+
+
+class Receipt:
+    """Supply in-memory receipt bytes to the standalone verifier."""
+    def __init__(self, data):
+        self.data = data
+
+    def open(self, mode):
+        require(mode == "rb", "receipt_mode")
+        return io.BytesIO(self.data)
+
+
+def verify_result(consent, pins, results, before, after):
+    digest = fixture_hash(consent.size)
+    receipts, times = [], {}
+    for end in ENDS:
+        fields = results[end].split(" ")
+        require(len(fields) == 5 and fields[0] == "done" and fields[1] == str(consent.size)
+                and re.fullmatch(r"[1-9][0-9]{0,18}", fields[2])
+                and fields[3] == digest and re.fullmatch("[0-9a-f]{2,65536}", fields[4]), "result")
+        times[end] = int(fields[2])
+        receipts.append(bytes.fromhex(fields[4]))
+    require(receipts[0] == receipts[1], "receipt_mismatch")
+    receiver = "windows" if consent.sender == "android" else "android"
+    _, files = verify(Receipt(receipts[0]), pins[consent.sender], pins[receiver])
+    require(files == [("direct-test.bin", consent.size, digest)], "signed_file_mismatch")
+    deltas = [end-start for start, end in zip(before, after)]
+    tx, rx = (0, 3) if consent.sender == "android" else (2, 1)
+    require(len(deltas) == 4 and min(deltas) >= 0 and min(deltas[tx], deltas[rx]) >= consent.size,
+            "insufficient_direct_counters")
+    return {"bytes": consent.size, "sender": consent.sender, "sha256": digest,
+            "signatures_verified": True, "direct_counters_verified": True,
+            "endpoint_elapsed_ns": times, "sustained_benchmark": False}
+
+
+class FileSession:
+    """Advance only on fresh paired observations. Endpoints support issue and read.
+
+    The caller owns radio shutdown, independent restoration and final reporting.
+    A result here is provisional until both cleanup and restoration pass.
+    """
+    def __init__(self, consent, ledger, channels, *, clock=time.monotonic, recheck=None):
+        require(isinstance(consent, FileConsent) and isinstance(ledger, Ledger)
+                and consent.config == ledger.config and set(channels) == set(ENDS), "setup")
+        self.c, self.ledger, self.channels, self.clock = consent, ledger, channels, clock
+        self.recheck = recheck
+        self.sender = consent.sender
+        self.receiver = next(e for e in ENDS if e != self.sender)
+        self.binding = self.initial = self.previous = None
+        self.seq = dict.fromkeys(ENDS, 0)
+        self.pins, self.results, self.started = {}, {}, set()
+        self.closed = False
+        self.last_pair = None
+        self.charge = None
+
+    def issue(self, end, op, pair):
+        c = self.c
+        issuing = self.channels[end].issued_ms()
+        age = math.ceil((self.clock() - pair.oldest) * 1000)
+        if op not in ("close", "cancel"):
+            if self.recheck is not None:
+                require(self.recheck(pair) is True, "guard_revoked_before_dispatch")
+            now = self.clock()
+            require(now < c.expires and 0 <= now - pair.oldest < .5 and 0 <= age < 500,
+                    "expired_before_dispatch")
+        self.seq[end] += 1
+        e = pair.evidence[end]
+        other = self.receiver if end == self.sender else self.sender
+        self.channels[end].write(dict(
+            session=c.session, seq=self.seq[end], op=op, send=end == self.sender,
+            local_ip=e["local_ip"], peer_ip=e["peer_ip"], port=c.port,
+            peer_pin=self.pins.get(other, "") if op != "open" else "",
+            bytes=c.size, android_seq=pair.sequences[0], windows_seq=pair.sequences[1],
+            issued_ms=issuing, age_ms=max(0, age), flags="11111"))
+
+    def read(self, end):
+        reply = self.channels[end].read()
+        if reply is None or reply.get("session") != self.c.session:
+            return None
+        require(set(reply) == {"session", "seq", "result"} and type(reply["seq"]) is int
+                and 0 < reply["seq"] <= self.seq[end], "invalid_response")
+        value = reply["result"]
+        require(type(value) is str and len(value) <= 66000 and not value.startswith("error"),
+                "endpoint_refused")
+        if reply["seq"] != self.seq[end]:
+            return None
+        return value
+
+    def advance(self, pair):
+        require(not self.closed, "session_closed")
+        try:
+            return self._step(pair)
+        except BaseException:
+            self.stop()
+            raise
+
+    def _step(self, pair):
+        now = self.clock()
+        binding, counters = validate(pair, self.c, now)
+        if self.last_pair is None:
+            self.binding, self.previous, self.last_pair = binding, counters, pair
+            for end in ENDS:
+                self.issue(end, "open", pair)
+            return
+        require(now - self.last_pair.oldest < .5, "sample_gap")
+        require(binding == self.binding, "path_changed")
+        require(all(a >= b for a, b in zip(counters, self.previous)), "counter_reset")
+        require(all(a > b for a, b in zip(pair.sequences, self.last_pair.sequences))
+                and pair.oldest > self.last_pair.oldest, "sample_replay")
+        self.previous, self.last_pair = counters, pair
+        if len(self.results) == 2:
+            result = verify_result(self.c, self.pins, self.results, self.initial, counters)
+            self.stop(completed=True)
+            return result
+        observed = {e: self.read(e) for e in ENDS if e not in self.results}
+        if len(self.pins) != 2:
+            for end, status in observed.items():
+                if status in (None, "pending"):
+                    continue
+                require(re.fullmatch("pin [0-9a-f]{64}", status) and int(status[4:], 16), "pin")
+                require(self.pins.get(end, status[4:]) == status[4:], "pin_changed")
+                self.pins[end] = status[4:]
+            if len(self.pins) != 2:
+                return
+            require(self.pins["android"] != self.pins["windows"], "identical_pins")
+            self.charge = self.ledger.reserve_file(bytes.fromhex(self.c.session),
+                                                  self.sender + "_to_" + self.receiver, self.c.size)
+            self.initial = counters
+            self.issue(self.receiver, "start", pair)
+            self.started.add(self.receiver)
+            return
+        for end in (self.receiver, self.sender):
+            if end in self.results:
+                continue
+            status = observed[end]
+            if end not in self.started:
+                require(status in (None, "pin " + self.pins[end]), "pin_changed")
+                if observed.get(self.receiver) == "listening":
+                    self.issue(end, "start", pair)
+                    self.started.add(end)
+                continue
+            if status is None:
+                continue  # no overwrite of a pending command and no stale renewal
+            if status.startswith("done "):
+                require(len(self.started) == 2, "premature_completion")
+                self.results[end] = status
+                continue
+            require(status == "starting" or (status == "listening" and end == self.receiver) or
+                    re.fullmatch(r"progress [0-9]+ " + str(self.c.size), status) or
+                    (end == self.receiver and status ==
+                     f"offer {b'direct-test.bin'.hex()} {self.c.size}"), "unexpected_status")
+            self.issue(end, "renew", pair)
+
+    def stop(self, completed=False):
+        if self.closed:
+            return
+        self.closed = True
+        failures = []
+        for end in ENDS:
+            try:
+                if self.seq[end]:
+                    self.issue(end, "close" if completed else "cancel", self.last_pair)
+            except Exception:
+                failures.append(end)
+        if completed and failures:
+            raise Stop("close_failed")

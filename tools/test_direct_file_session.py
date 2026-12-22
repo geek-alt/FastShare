@@ -1,0 +1,182 @@
+import datetime as dt
+import hashlib
+import sqlite3
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization as ser
+from cryptography.hazmat.primitives.asymmetric import ec
+from direct_ledger import Ledger, create
+from direct_file_session import ENDS, FileConsent, FileSession, Pair, Stop, fixture_hash, verify_result
+
+
+class Channel:
+    def __init__(self):
+        self.commands = []
+        self.result = None
+
+    def issued_ms(self):
+        return 42000
+
+    def write(self, request):
+        self.commands.append(request)
+        self.result = None
+
+    def read(self):
+        if self.result is None:
+            return None
+        req = self.commands[-1]
+        return dict(session=req["session"], seq=req["seq"], result=self.result)
+
+
+def signed_fixture(size):
+    now = dt.datetime.now(dt.timezone.utc)
+    certs, pins, keys = [], {}, []
+    for end in ENDS:
+        key = ec.generate_private_key(ec.SECP256R1())
+        keys.append(key)
+        name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, end)])
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+                .serial_number(x509.random_serial_number()).public_key(key.public_key())
+                .not_valid_before(now-dt.timedelta(days=1)).not_valid_after(now+dt.timedelta(days=1))
+                .sign(key, hashes.SHA256()))
+        certs.append(cert.public_bytes(ser.Encoding.DER).hex())
+        pins[end] = hashlib.sha256(key.public_key().public_bytes(
+            ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo)).hexdigest()
+    digest = fixture_hash(size)
+    text = "\n".join(["FastShare signed manifest v1", "ab"*16, *certs, "X25519",
+                      f"{b'direct-test.bin'.hex()} {size} {digest}", ""])
+    for role, key in zip(("sender", "receiver"), keys):
+        sig = key.sign(text.encode(), ec.ECDSA(hashes.SHA256()))
+        text += role + " " + sig.hex() + "\n"
+        if role == "sender":
+            text += "FastShare verified completion v1\n"
+    return pins, f"done {size} 12345678 {digest} {text.encode().hex()}"
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "direct.sqlite"
+        create(path)
+        self.ledger = Ledger(path, "B1-C")
+        self.c = FileConsent("11"*16, "B1-C", "android", 65536, 40201, 60., "peer")
+        self.ch = {e: Channel() for e in ENDS}
+        self.t = 1.
+        self.s = FileSession(self.c, self.ledger, self.ch, clock=lambda: self.t)
+
+    def sample(self, n, delta=0):
+        self.t += .1
+        evidence = {}
+        for i, end in enumerate(ENDS):
+            evidence[end] = dict(local_ip=f"192.168.49.{i+1}", peer_ip=f"192.168.49.{2-i}",
+                                 interface_index=3+i, group_member=True, frequency_mhz=5180 if not i else None,
+                                 route_check="matched", tx_bytes=1+delta, rx_bytes=2+delta)
+        return Pair(self.c.session, self.c.config, self.c.peer_reference, self.t-.02,
+                    (n, n+1), evidence, True)
+
+    def test_signed_transfer(self):
+        pins, done = signed_fixture(self.c.size)
+        self.s.advance(self.sample(1))
+        for end in ENDS:
+            self.ch[end].result = "pending"
+        self.s.advance(self.sample(2))
+        self.assertEqual(self.ledger.totals(), (0, 0))
+        for end in ENDS:
+            self.ch[end].result = "pin " + pins[end]
+        self.s.advance(self.sample(3))
+        self.assertEqual(self.ledger.totals(), (self.c.size, 0))
+        self.assertEqual(self.ch["windows"].commands[-1]["op"], "start")
+        self.assertEqual(self.ch["android"].commands[-1]["op"], "open")
+        self.ch["windows"].result = "listening"
+        self.s.advance(self.sample(4))
+        self.assertEqual(self.ch["android"].commands[-1]["peer_pin"], pins["windows"])
+        for end in ENDS:
+            self.ch[end].result = done
+        self.s.advance(self.sample(5))
+        result = self.s.advance(self.sample(6, self.c.size))
+        self.assertTrue(result["signatures_verified"])
+        self.assertFalse(result["sustained_benchmark"])
+        for end in ENDS:
+            self.assertEqual(self.ch[end].commands[-1]["op"], "close")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.ledger.reserve_file(bytes.fromhex(self.c.session), "windows_to_android", 1)
+
+    def test_no_membership_no_open(self):
+        p = self.sample(1)
+        p.evidence["windows"]["group_member"] = None
+        with self.assertRaises(Stop):
+            self.s.advance(p)
+        self.assertFalse(self.ch["android"].commands)
+
+    def test_replay_revokes_both(self):
+        self.s.advance(self.sample(1))
+        with self.assertRaises(Stop):
+            self.s.advance(self.sample(1))
+        for ch in self.ch.values():
+            self.assertEqual(ch.commands[-1]["op"], "cancel")
+        with self.assertRaises(Stop):
+            self.s.advance(self.sample(2))
+
+    def test_stale_guard_never_recovers(self):
+        self.s.advance(self.sample(1))
+        self.t += .5
+        with self.assertRaises(Stop):
+            self.s.advance(self.sample(2))
+
+    def test_pin_change_or_failed_approval(self):
+        self.s.advance(self.sample(1))
+        self.ch["android"].result = "pin " + "ab"*32
+        self.s.advance(self.sample(2))
+        self.ch["android"].result = "pin " + "ac"*32
+        with self.assertRaises(Stop):
+            self.s.advance(self.sample(3))
+        self.assertEqual(self.ledger.totals(), (0, 0))
+
+    def test_fault_after_durable_reservation_blocks_dispatch(self):
+        self.s.recheck = lambda pair: self.ledger.totals() == (0, 0)
+        self.s.advance(self.sample(1))
+        for i, end in enumerate(ENDS):
+            self.ch[end].result = "pin " + str(i+1)*64
+        with self.assertRaisesRegex(Stop, "guard_revoked_before_dispatch"):
+            self.s.advance(self.sample(2))
+        self.assertEqual(self.ledger.totals(), (self.c.size, 0))
+        for channel in self.ch.values():
+            self.assertEqual([x["op"] for x in channel.commands], ["open", "cancel"])
+
+    def test_changed_route(self):
+        self.s.advance(self.sample(1))
+        p = self.sample(2)
+        p.evidence["android"]["interface_index"] += 1
+        with self.assertRaises(Stop):
+            self.s.advance(p)
+
+    def test_inadequate_counters_and_mismatched_results(self):
+        pins, done = signed_fixture(self.c.size)
+        with self.assertRaises(Stop):
+            verify_result(self.c, pins, dict.fromkeys(ENDS, done), (0,)*4, (1,)*4)
+        with self.assertRaises(Stop):
+            verify_result(self.c, pins, dict(android=done, windows=done[:-2]+"00"), (0,)*4, (99999,)*4)
+
+    def test_peer_mismatch(self):
+        with self.assertRaises(Stop):
+            self.s.advance(replace(self.sample(1), peer_reference="other"))
+
+    def test_reverse_direction_and_no_refund(self):
+        self.s = FileSession(replace(self.c, sender="windows"), self.ledger, self.ch, clock=lambda: self.t)
+        self.s.advance(self.sample(1))
+        self.ch["android"].result = "pin " + "01"*32
+        self.ch["windows"].result = "pin " + "02"*32
+        self.s.advance(self.sample(2))
+        self.ch["android"].result = "error declined"
+        with self.assertRaises(Stop):
+            self.s.advance(self.sample(3))
+        self.assertEqual(self.ledger.totals(), (0, self.c.size))
+
+
+if __name__ == "__main__":
+    unittest.main()

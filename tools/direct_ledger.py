@@ -74,13 +74,21 @@ class Ledger:
             raise ValueError("invalid session")
         return self._reserve(EACH, EACH, sha256(session).digest())
 
+    def reserve_file(self, session, direction, size):
+        if type(session) is not bytes or len(session) != 16 or not any(session):
+            raise ValueError("invalid session")
+        return self._send(direction, size, sha256(session).digest())
+
     def reserve_send(self, direction, size):
+        return self._send(direction, size, None)
+
+    def _send(self, direction, size, token):
         if type(size) is not int or size <= 0:
             raise ValueError("invalid size")
         if direction == "android_to_windows":
-            return self._reserve(size, 0)
+            return self._reserve(size, 0, token)
         if direction == "windows_to_android":
-            return self._reserve(0, size)
+            return self._reserve(0, size, token)
         raise ValueError("invalid direction")
 
     def _reserve(self, aw, wa, token=None):
