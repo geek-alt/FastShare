@@ -51,6 +51,7 @@ $script:ErrorMessages = @{
     'ledger_invalid' = 'The ledger file is empty or is not an existing SQLite ledger.'
     'ledger_unreadable' = 'The existing ledger file could not be read.'
     'input_closed' = 'Interactive input closed before an answer was received.'
+    'operator_not_ready' = 'The readiness pause was not confirmed with READY. tools/direct_desktop.py was not started.'
     'usb_serial_required' = 'An exact connected USB serial must be entered.'
     'usb_serial_invalid' = 'The USB serial has an invalid format or is a wireless/emulator target.'
     'usb_serial_not_connected' = 'The entered serial is not a connected USB device in the device state.'
@@ -818,11 +819,24 @@ function Show-LabOperatorInstructions {
     if ($Generated) {
         & $Emit '  2. Generated mode (--generated) uses direct-test.bin; no manual file selection is required. Do not use the ordinary Send screen.'
     } else {
-        & $Emit '  2. For a Windows-to-Android selected send, select the file with "Choose file..." (or a folder with "Choose folder...") in the Direct lab panel before arming. For an Android-to-Windows send, select the file in the Android Direct lab activity. Do not use the ordinary Send screen.'
+        & $Emit '  2. For a Windows-to-Android selected send, select the file with "Choose file..." in the Direct lab panel before arming. For an Android-to-Windows send, select the file in the Android Direct lab activity. Do not use the ordinary Send screen.'
     }
     & $Emit '  3. Click Arm Direct lab and leave Windows FastShare in front.'
     & $Emit '  4. Keep the Android FastShare Wi-Fi Direct bridge open, unlocked, and in front. Approve or deny each prompt on the phone yourself.'
-    & $Emit '  5. In the wrapper dialogs, choose the paired device, transfer direction and each permission yourself. The launcher never selects peers, grants permissions, or approves transfers.'
+    & $Emit '  5. Return to this console and type READY to open the approval dialogs. Any other response cancels.'
+    & $Emit '  6. Choose the paired device, transfer direction and each permission yourself. The launcher never selects peers, grants permissions, or approves transfers.'
+}
+
+function Read-LabReadyResponse {
+    param([string]$PromptText)
+    return (Read-Host $PromptText)
+}
+
+function Assert-LabOperatorReady {
+    $answer = Read-LabReadyResponse -PromptText 'Type READY when the file is selected (or generated mode is ready) and Direct lab is armed; any other response cancels: '
+    if ($null -eq $answer) { New-LabFailure 'operator_not_ready' }
+    if (([string]$answer).Trim() -cne 'READY') { New-LabFailure 'operator_not_ready' }
+    return $true
 }
 
 function Invoke-DirectLabLauncher {
@@ -887,6 +901,7 @@ function Invoke-DirectLabLauncher {
     [void](Start-LabAndroidActivity -AdbPath $adb -Serial $chosenSerial -TimeoutSeconds $timeout)
     Write-Host 'Android lab activity start requested.'
     Show-LabOperatorInstructions -ProcessId $wpfPid -Generated:$Generated
+    [void](Assert-LabOperatorReady)
     $wrapperArgs = @(New-WrapperArguments -AdbPath $adb -Serial $chosenSerial -ApkPath $apkPath -ProcessId $wpfPid -LedgerPath $ledger -Generated:$Generated)
     Write-Host 'Handing off to tools/direct_desktop.py. All later decisions require manual approval.'
     $exitCode = Invoke-DirectDesktopWrapper -PythonPath $python -WrapperPath $paths.Wrapper -WrapperArgs $wrapperArgs -WorkingDirectory $paths.Root

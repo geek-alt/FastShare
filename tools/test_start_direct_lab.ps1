@@ -448,6 +448,7 @@ function Initialize-OrchestrationMock {
     $script:T_WpfLaunches = New-Object System.Collections.ArrayList
     $script:T_WrapperCalls = New-Object System.Collections.ArrayList
     $script:T_WrapperExit = 0
+    $script:T_ReadyResponse = 'READY'
     $script:T_AdbResponder = {
         param([string[]]$Arguments)
         $joined = (@($Arguments) -join ' ')
@@ -489,6 +490,11 @@ function Initialize-OrchestrationMock {
         [void]$script:T_Events.Add('wrapper')
         return [int]$script:T_WrapperExit
     }
+    Set-TestOverride 'Read-LabReadyResponse' {
+        param([string]$PromptText)
+        [void]$script:T_Events.Add('ready-prompt')
+        return [string]$script:T_ReadyResponse
+    }
 }
 
 function Invoke-MockedLauncher {
@@ -523,6 +529,7 @@ Invoke-TestCase 'orchestration checks Android state before launching, then hands
         ('adb:-d -s ' + $script:T_Serial + ' shell dumpsys wifip2p'),
         'wpf-launch',
         ('adb:-d -s ' + $script:T_Serial + ' shell am start -n ' + $script:T_Component),
+        'ready-prompt',
         'wrapper'
     )
     Check-Sequence $expectedEvents @($script:T_Events) 'full event order'
@@ -538,8 +545,10 @@ Invoke-TestCase 'orchestration checks Android state before launching, then hands
     Check-Sequence @('--adb', $script:T_FakeAdb, '--serial', $script:T_Serial, '--apk', $script:T_Apk, '--pid', '4321', '--ledger', $script:T_TestLedger) @($wc.WrapperArgs) 'wrapper argv'
     $hostText = ($script:T_HostLines.ToArray() -join "`n")
     Check-True ($hostText -match 'Choose file') 'operator file selection instructions shown'
+    Check-True ($hostText -notmatch 'Choose folder') 'no folder support assumed in instructions'
     Check-True ($hostText -match 'Direct lab \(debug\)') 'operator Direct lab navigation shown'
     Check-True ($hostText -match 'Arm Direct lab') 'operator arm instructions shown'
+    Check-True ($hostText -match 'READY') 'operator readiness instruction shown'
     Check-True ($hostText -notmatch '192\.0\.2\.77') 'no wireless address printed'
     Check-True ($hostText -notmatch 'SECRET') 'no secret printed'
     Check-True ($hostText -notmatch '--generated') 'generated not mentioned in base run'
@@ -564,6 +573,22 @@ Invoke-TestCase 'orchestration reuses exact running WPF process and propagates w
     $hostText = ($script:T_HostLines.ToArray() -join "`n")
     Check-True ($hostText -match 'Reusing exact Windows FastShare process') 'reuse message'
     Check-True ($hostText -match '--generated') 'generated note shown'
+}
+
+Invoke-TestCase 'any response other than READY cancels before invoking the Python wrapper' {
+    $root = New-TestFixture -Name 'orch-cancel'
+    foreach ($response in @('', 'ready', 'YES', 'READY NOW', 'READY!', '  ')) {
+        Initialize-OrchestrationMock -Root $root
+        $script:T_ReadyResponse = $response
+        Check-LabFailure { Invoke-MockedLauncher -Root $root 6>$null } 'operator_not_ready' ('cancel response [' + $response + ']')
+        Check-Equal 0 $script:T_WrapperCalls.Count ('no wrapper call for [' + $response + ']')
+        $events = @($script:T_Events)
+        Check-True ($events.Count -gt 0) 'events recorded before cancel'
+        Check-Equal 'ready-prompt' ([string]$events[-1]) 'pause is the last step before cancel'
+        Check-True ($events -notcontains 'wrapper') 'no wrapper event on cancel'
+        Check-True (@($events | Where-Object { $_ -match ' am start ' }).Count -eq 1) 'lab activity was started before the readiness pause'
+        Restore-TestOverrides
+    }
 }
 
 Invoke-TestCase 'locked display stops before WPF, Android lab activity and wrapper' {
@@ -747,7 +772,7 @@ Invoke-TestCase 'end-to-end mock adb, reused dummy WPF process and mock wrapper'
         Check-True (-not $dummy.HasExited) 'dummy exact-path process is running'
 
         $childArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $fixtureLauncher, '-AdbPath', $mockAdbCmd, '-Serial', $script:T_Serial, '-LedgerPath', $ledger, '-PythonPath', $pythonExe)
-        $output1 = (& $powershellExe @childArgs 2>&1 | Out-String)
+        $output1 = ('READY' | & $powershellExe @childArgs 2>&1 | Out-String)
         $code1 = $LASTEXITCODE
         Check-Equal 0 $code1 ('first child exit code; output: ' + $output1)
         Check-True (Test-Path -LiteralPath $wrapperLog -PathType Leaf) 'mock wrapper ran'
@@ -771,30 +796,41 @@ Invoke-TestCase 'end-to-end mock adb, reused dummy WPF process and mock wrapper'
         Assert-AllowedAdbCalls -Calls @($adbCalls) -Serial $script:T_Serial
         Check-True ($output1 -match 'Reusing exact Windows FastShare process') 'end-to-end reuse message'
         Check-True ($output1 -match 'Choose file') 'end-to-end file selection instructions'
+        Check-True ($output1 -notmatch 'Choose folder') 'end-to-end no folder support assumed'
         Check-True ($output1 -match 'Arm Direct lab') 'end-to-end arm instructions'
+        Check-True ($output1 -match 'READY') 'end-to-end readiness instruction'
         Check-True ($output1 -notmatch '192\.0\.2\.88') 'end-to-end no wireless address printed'
         Check-True ($output1 -notmatch 'SECRET-E2E') 'end-to-end no secret printed'
         $ledgerHashAfter1 = (Get-FileHash -LiteralPath $ledger -Algorithm SHA256).Hash
         Check-Equal $ledgerHashBefore $ledgerHashAfter1 'ledger unchanged after first child run'
 
-        # Second child run: --generated and nonzero wrapper exit code propagation.
+        # Second child run: non-READY response exits without launching the wrapper.
         Remove-Item -LiteralPath $adbLog -Force
         Remove-Item -LiteralPath $wrapperLog -Force
+        $outputCancel = ('NO' | & $powershellExe @childArgs 2>&1 | Out-String)
+        $codeCancel = $LASTEXITCODE
+        Check-Equal 1 $codeCancel ('cancel child exit code; output: ' + $outputCancel)
+        Check-True ($outputCancel -match 'operator_not_ready') 'cancel child reports operator_not_ready'
+        Check-True (-not (Test-Path -LiteralPath $wrapperLog)) 'wrapper did not run after non-READY response'
+
+        # Third child run: --generated and nonzero wrapper exit code propagation.
+        Remove-Item -LiteralPath $adbLog -Force
+        Remove-Item -LiteralPath $wrapperLog -Force -ErrorAction SilentlyContinue
         $env:MOCK_WRAPPER_EXIT = '7'
         $childArgs2 = $childArgs + @('-Generated')
-        $output2 = (& $powershellExe @childArgs2 2>&1 | Out-String)
+        $output2 = ('READY' | & $powershellExe @childArgs2 2>&1 | Out-String)
         $code2 = $LASTEXITCODE
         Check-Equal 7 $code2 ('second child exit code; output: ' + $output2)
         $wrapper2 = Get-Content -LiteralPath $wrapperLog -Raw | ConvertFrom-Json
         Check-Sequence (@($expectedWrapper1) + @('--generated')) @($wrapper2.argv) 'end-to-end generated wrapper argv'
         Check-True ($output2 -match '--generated') 'end-to-end generated note'
 
-        # Third child run: locked display stops before WPF/activity/wrapper.
+        # Fourth child run: locked display stops before WPF/activity/wrapper.
         Remove-Item -LiteralPath $adbLog -Force
         Remove-Item -LiteralPath $wrapperLog -Force -ErrorAction SilentlyContinue
         $env:MOCK_POLICY = $lockedPolicyPath
         $env:MOCK_WRAPPER_EXIT = '0'
-        $output3 = (& $powershellExe @childArgs 2>&1 | Out-String)
+        $output3 = ('READY' | & $powershellExe @childArgs 2>&1 | Out-String)
         $code3 = $LASTEXITCODE
         Check-Equal 1 $code3 ('locked child exit code; output: ' + $output3)
         Check-True ($output3 -match 'display_locked') 'locked child reports display_locked'
