@@ -18,6 +18,11 @@ mints authorization.  It only reads current guard samples/reports and consumes
 Qualification requires all of the following, performed as one consecutive
 100-pair run with a hard deadline:
   * both guards advance their sequence for every pair;
+  * a pair is captured before each provider observation and must still be
+    younger than 500 ms when the provider returns; the latest native pair is
+    re-read at provider return (and must remain monotonic, distinct and
+    verifiable with its original collection timestamp) to provide the
+    contemporaneous pair age;
   * pair ages (host monotonic time minus the oldest collected sample start)
     have nearest-rank p99 <= 250 ms and every age < 500 ms;
   * each guard report's maximum accepted collection time is <= 100 ms;
@@ -132,6 +137,11 @@ def _build_report(
     max_age = max(ages) if ages else None
     p99_out = None if p99 is None else round(p99, 3)
     max_out = None if max_age is None else round(float(max_age), 3)
+    if (max_out is not None and max_age is not None
+            and max_out >= MAX_PAIR_AGE_MS and float(max_age) < MAX_PAIR_AGE_MS):
+        # Never let display rounding turn a valid <500 ms age into 500 ms,
+        # which direct_lab_trial's strict report predicate rejects.
+        max_out = math.floor(float(max_age) * 1000.0) / 1000.0
 
     android_collection = collection_ms.get("android")
     windows_collection = collection_ms.get("windows")
@@ -440,6 +450,32 @@ def _extract_baseline_without_authorization(obs: Mapping[str, Any]) -> dict[str,
         return None
 
 
+def _read_guard_sample(
+    guard: Any, name: str
+) -> tuple[str | None, str | None, tuple[int, float, float] | None]:
+    try:
+        sample = guard.current_sample()
+    except Exception:
+        return "guard_sample_error:" + name, "invalid_samples", None
+    if sample is None:
+        return "sample_missing:" + name, "invalid_samples", None
+    if not isinstance(sample, (tuple, list)) or len(sample) != 2:
+        return "sample_invalid:" + name, "invalid_samples", None
+    seq, start = sample
+    if not _is_int(seq) or seq <= 0:
+        return "seq_invalid:" + name, "invalid_samples", None
+    if not _is_number(start) or float(start) < 0:
+        return "sample_time_invalid:" + name, "invalid_samples", None
+    start_f = float(start)
+    now_read = time.monotonic()
+    age_now = (now_read - start_f) * 1000.0
+    if age_now < 0:
+        return "sample_time_inconsistent:" + name, "invalid_samples", None
+    if age_now >= MAX_PAIR_AGE_MS:
+        return "sample_stale:" + name, "stale_samples", None
+    return None, None, (seq, start_f, age_now)
+
+
 def _bounded_provider_call(
     provider: Any, timeout_s: float
 ) -> tuple[str, Any]:
@@ -539,27 +575,11 @@ def assess(manager: Any, provider: Any, *, timeout_s: float | None = None) -> di
 
             readings: dict[str, tuple[int, float, float]] = {}
             for name in ("android", "windows"):
-                guard = guards[name]
-                try:
-                    sample = guard.current_sample()
-                except Exception:
-                    return fail("guard_sample_error:" + name, "invalid_samples")
-                if sample is None:
-                    return fail("sample_missing:" + name, "invalid_samples")
-                if not isinstance(sample, (tuple, list)) or len(sample) != 2:
-                    return fail("sample_invalid:" + name, "invalid_samples")
-                seq, start = sample
-                if not _is_int(seq) or seq <= 0:
-                    return fail("seq_invalid:" + name, "invalid_samples")
-                if not _is_number(start) or float(start) < 0:
-                    return fail("sample_time_invalid:" + name, "invalid_samples")
-                start_f = float(start)
-                now_read = time.monotonic()
-                age_now = (now_read - start_f) * 1000.0
-                if age_now < 0:
-                    return fail("sample_time_inconsistent:" + name, "invalid_samples")
-                if age_now >= MAX_PAIR_AGE_MS:
-                    return fail("sample_stale:" + name, "stale_samples")
+                code, kind, reading = _read_guard_sample(guards[name], name)
+                if code is not None:
+                    return fail(code, kind)
+                assert reading is not None
+                seq, start_f, age_now = reading
 
                 last_seq, last_start = previous_poll[name]
                 if last_seq is not None:
@@ -601,18 +621,60 @@ def assess(manager: Any, provider: Any, *, timeout_s: float | None = None) -> di
             if outcome == "error":
                 return fail("provider_error", "invalid_samples")
 
-            # The pair and the provider observation must be contemporaneous.
-            now_pair = time.monotonic()
-            pair_age = max((now_pair - readings[name][1]) * 1000.0 for name in ("android", "windows"))
-            if pair_age < 0:
+            # The captured pair and the provider observation must be
+            # contemporaneous.  First require the original pair to still be
+            # within the absolute freshness lifetime at provider return.
+            now_return = time.monotonic()
+            initial_pair_age = max(
+                (now_return - readings[name][1]) * 1000.0
+                for name in ("android", "windows")
+            )
+            if initial_pair_age < 0:
                 return fail("sample_time_inconsistent", "invalid_samples")
-            if pair_age >= MAX_PAIR_AGE_MS:
+            if initial_pair_age >= MAX_PAIR_AGE_MS:
                 return fail("sample_stale", "stale_samples")
+
+            # The native guards may have produced newer samples while the
+            # provider observation was blocking.  Re-read the latest pair at
+            # provider return for contemporaneous evidence.  Updated samples
+            # must remain distinct, monotonic and verifiable; their original
+            # collection timestamps are never refreshed.  Any bad sample fails
+            # closed rather than falling back to the earlier pair.
+            state_code = _check_monitor_state(manager, guards)
+            update_failure: tuple[str, str | None] | None = None
+            if state_code is not None:
+                update_failure = (state_code, None)
+            latest: dict[str, tuple[int, float, float]] = {}
+            if update_failure is None:
+                for name in ("android", "windows"):
+                    code, kind, reading = _read_guard_sample(guards[name], name)
+                    if code is not None:
+                        update_failure = (code, kind)
+                        break
+                    assert reading is not None
+                    seq, start_f, _age_now = reading
+                    initial_seq, initial_start, _initial_age = readings[name]
+                    if seq < initial_seq:
+                        update_failure = ("seq_regression:" + name, "duplicate_samples")
+                        break
+                    if seq == initial_seq:
+                        if start_f != initial_start:
+                            update_failure = ("seq_not_advancing:" + name, "duplicate_samples")
+                            break
+                    elif start_f < initial_start:
+                        update_failure = ("sample_time_regressed:" + name, "invalid_samples")
+                        break
+                    latest[name] = reading
+            now_evidence = time.monotonic()
 
             code, kind = _validate_provider_observation(
                 observation, baseline, previous_frame_seq
             )
             if code is not None:
+                return fail(code, kind)
+
+            if update_failure is not None:
+                code, kind = update_failure
                 return fail(code, kind)
 
             if baseline is None:
@@ -621,10 +683,31 @@ def assess(manager: Any, provider: Any, *, timeout_s: float | None = None) -> di
                     return fail("baseline_invalid", "watchdog_failures")
                 baseline = extracted
 
+            for name in ("android", "windows"):
+                code, kind, maximum = _guard_collection_max(guards[name], manager, name)
+                if maximum is not None:
+                    collection_ms[name] = maximum if collection_ms[name] is None else max(
+                        float(collection_ms[name]), maximum
+                    )
+                if code is not None:
+                    return fail(code, kind)
+
+            if len(latest) != 2:
+                return fail("sample_missing", "invalid_samples")
+            pair_age = max(
+                (now_evidence - latest[name][1]) * 1000.0
+                for name in ("android", "windows")
+            )
+            if pair_age < 0:
+                return fail("sample_time_inconsistent", "invalid_samples")
+            if pair_age >= MAX_PAIR_AGE_MS:
+                return fail("sample_stale", "stale_samples")
+
             counts["provider_observations"] += 1
             previous_frame_seq = observation["android_frame"]["seq"]
             for name in ("android", "windows"):
-                previous_seq[name] = readings[name][0]
+                previous_seq[name] = latest[name][0]
+                previous_poll[name] = (latest[name][0], latest[name][1])
             ages.append(pair_age)
 
         if time.monotonic() >= deadline:

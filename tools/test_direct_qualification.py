@@ -102,10 +102,23 @@ class FakeGuard:
         self.missing = False
         self.collection_ms = 5.0
         self.calibrated = True
+        self._reads = 0
+
+    def load_plan_sample(self, idx: int):
+        idx = min(int(idx), len(self.fixture.seq_plan) - 1)
+        self.seq = self.fixture.seq_plan[idx]
+        age_s = float(self.fixture.age_plan[idx]) / 1000.0
+        self.start = self.fixture.sample_clock(idx) - age_s
 
     def current_sample(self):
         if self.missing:
             return None
+        # Each pair reads the pre-call sample, then re-reads it at provider
+        # return.  The next pair advances to a new native sample.  A realistic
+        # provider hook may replace seq/start during the observation call.
+        if self._reads % 2 == 0:
+            self.load_plan_sample(self._reads // 2)
+        self._reads += 1
         return (self.seq, self.start)
 
     def report(self):
@@ -197,7 +210,9 @@ class FakeProvider:
         fixture = self.fixture
         idx = fixture.index
         observation = fixture.observation_for(idx)
-        fixture.set_index(idx + 1)
+        fixture.index = min(idx + 1, len(fixture.seq_plan) - 1)
+        if fixture.provider_hook is not None:
+            fixture.provider_hook(idx, fixture)
         return observation
 
 
@@ -207,9 +222,20 @@ class Fixture:
         self.seq_plan = [i + 1 for i in range(102)]
         self.age_plan = [0.0 for _ in range(102)]
         self.observation_plan = None
+        self.provider_hook = None
+        self._plan_clock: dict[int, float] = {}
+        self._last_plan_clock: float | None = None
         self.manager = FakeManager(self)
         self.provider = FakeProvider(self)
-        self._last_index_clock: float | None = None
+
+    def sample_clock(self, idx: int) -> float:
+        if idx not in self._plan_clock:
+            now = time.monotonic()
+            if self._last_plan_clock is not None and now <= self._last_plan_clock:
+                now = self._last_plan_clock - 0.000001
+            self._last_plan_clock = now
+            self._plan_clock[idx] = now
+        return self._plan_clock[idx]
 
     def observation_for(self, idx: int) -> dict:
         if self.observation_plan is not None:
@@ -218,15 +244,68 @@ class Fixture:
 
     def set_index(self, idx: int) -> None:
         self.index = min(int(idx), len(self.seq_plan) - 1)
-        now = time.monotonic()
-        if self._last_index_clock is not None and now <= self._last_index_clock:
-            now = self._last_index_clock - 0.000001
-        self._last_index_clock = now
-        seq = self.seq_plan[self.index]
-        age_s = float(self.age_plan[self.index]) / 1000.0
         for guard in self.manager.guards.values():
-            guard.seq = seq
-            guard.start = now - age_s
+            guard._reads = 2 * self.index
+            guard.load_plan_sample(self.index)
+
+
+class VirtualClock:
+    """Deterministic host-monotonic clock for qualifying the blocking call path."""
+
+    def __init__(self, now: float = 1000.0):
+        self.now = float(now)
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += float(seconds)
+
+
+class VirtualFixture(Fixture):
+    """Realistic offline native-provider model with time advancing in calls.
+
+    Each provider observation blocks the caller while the native guards keep
+    producing strictly newer samples.  Original sample timestamps are fixed at
+    collection time; the final native sample is collected before the provider
+    returns and is still fresh, while the pre-call pair ages during the full
+    observation.
+    """
+
+    def __init__(
+        self,
+        *,
+        initial_age_ms: float = 50.0,
+        observation_s: float = 0.22,
+        update_offsets: tuple[float, ...] = (0.05, 0.10, 0.15),
+        observation_age_ms: int = 220,
+        update_hook=None,
+    ):
+        super().__init__()
+        self.clock = VirtualClock(1000.0)
+        self.seq_plan = [i * 10 + 1 for i in range(102)]
+        self.age_plan = [float(initial_age_ms) for _ in range(102)]
+        self.observation_s = float(observation_s)
+        self.update_offsets = tuple(float(offset) for offset in update_offsets)
+        self.custom_update_hook = update_hook
+        self.observation_plan = lambda idx: valid_observation(
+            idx + 1, age_ms=observation_age_ms
+        )
+        self.provider_hook = self._during_provider
+
+    def sample_clock(self, idx: int) -> float:
+        return self.clock.now
+
+    def _during_provider(self, idx: int, fixture: "VirtualFixture") -> None:
+        started = self.clock.now
+        for offset in self.update_offsets:
+            self.clock.now = started + offset
+            for guard in self.manager.guards.values():
+                guard.seq += 1
+                guard.start = self.clock.now
+        if self.custom_update_hook is not None:
+            self.custom_update_hook(idx, self, started)
+        self.clock.now = started + self.observation_s
 
 
 class QualificationTests(unittest.TestCase):
@@ -544,6 +623,124 @@ class QualificationTests(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertEqual(report["failure"], "manager_failed")
         self.assertNotIn("collection_too_slow", json.dumps(report["failures"]))
+
+    def test_native_updates_during_full_observation_supply_return_pair(self):
+        fixture = VirtualFixture()
+        with patch.object(dq, "time", fixture.clock):
+            report = dq.assess(fixture.manager, fixture.provider)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["pairs"], 100)
+        self.assertEqual(report["provider_observations"], 100)
+        self.assertEqual(fixture.provider.calls, 100)
+        # Every pre-call pair is 270 ms old when the 220 ms provider observation
+        # returns; the latest native pair collected during that observation is
+        # 70 ms old and supplies the contemporaneous age.
+        self.assertGreaterEqual(report["p99_ms"], 69.0)
+        self.assertLessEqual(report["p99_ms"], 71.0)
+        self.assertLess(report["max_ms"], 100.0)
+        import direct_lab_trial
+        self.assertTrue(direct_lab_trial.qualification_report_ok(report))
+
+    def test_initial_pair_must_stay_fresh_at_provider_return(self):
+        fixture = VirtualFixture(
+            initial_age_ms=300.0,
+            observation_s=0.25,
+            update_offsets=(0.10, 0.20, 0.24),
+            observation_age_ms=200,
+        )
+        with patch.object(dq, "time", fixture.clock):
+            report = dq.assess(fixture.manager, fixture.provider)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["failure"], "sample_stale")
+        self.assertEqual(report["pairs"], 0)
+        self.assertEqual(report["provider_observations"], 0)
+        self.assertEqual(report["counts"]["stale_samples"], 1)
+        self.assertEqual(fixture.provider.calls, 1)
+
+    def test_stale_updated_pair_is_rejected_not_discarded(self):
+        def stale_update(idx, fixture, started):
+            for guard in fixture.manager.guards.values():
+                guard.seq = fixture.seq_plan[idx] + 1
+                guard.start = started - 0.45
+
+        fixture = VirtualFixture(
+            initial_age_ms=10.0,
+            observation_s=0.22,
+            update_offsets=(),
+            observation_age_ms=100,
+            update_hook=stale_update,
+        )
+        with patch.object(dq, "time", fixture.clock):
+            report = dq.assess(fixture.manager, fixture.provider)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["failure"], "sample_stale:android")
+        self.assertEqual(report["pairs"], 0)
+        self.assertEqual(report["provider_observations"], 0)
+        self.assertEqual(report["counts"]["stale_samples"], 1)
+
+    def test_updated_pair_monotonicity_and_validation_fail_closed(self):
+        cases = (
+            ("seq_rollback", "seq_regression:android", "duplicate_samples"),
+            ("same_seq_new_time", "seq_not_advancing:android", "duplicate_samples"),
+            ("timestamp_regression", "sample_time_regressed:android", "invalid_samples"),
+            ("malformed_sample", "sample_invalid:android", "invalid_samples"),
+            ("fault_during_observation", "manager_failed", None),
+        )
+        for case, expected, counter in cases:
+            with self.subTest(case=case):
+                def hook(idx, fixture, started, _case=case):
+                    guards = fixture.manager.guards
+                    if _case == "seq_rollback":
+                        for guard in guards.values():
+                            guard.seq = fixture.seq_plan[idx] - 1
+                            guard.start = started + 0.10
+                    elif _case == "same_seq_new_time":
+                        for guard in guards.values():
+                            guard.seq = fixture.seq_plan[idx]
+                            guard.start = started + 0.10
+                    elif _case == "timestamp_regression":
+                        for guard in guards.values():
+                            guard.seq = fixture.seq_plan[idx] + 1
+                            guard.start = started - 0.06
+                    elif _case == "malformed_sample":
+                        guards["android"].current_sample = lambda: (123,)
+                    else:
+                        fixture.manager.failure_reason = "windows:collection_too_slow"
+
+                fixture = VirtualFixture(
+                    initial_age_ms=50.0,
+                    observation_s=0.22,
+                    update_offsets=(),
+                    update_hook=hook,
+                )
+                if case == "seq_rollback":
+                    fixture.seq_plan = [i * 10 + 10 for i in range(102)]
+                with patch.object(dq, "time", fixture.clock):
+                    report = dq.assess(fixture.manager, fixture.provider)
+                self.assertFalse(report["ok"])
+                self.assertEqual(report["failure"], expected)
+                self.assertEqual(report["pairs"], 0)
+                self.assertEqual(report["provider_observations"], 0)
+                self.assertEqual(fixture.provider.calls, 1)
+                if counter is not None:
+                    self.assertEqual(report["counts"][counter], 1)
+
+    def test_report_max_rounding_stays_compatible_with_trial_predicate(self):
+        counts = {
+            "required_pairs": 100, "provider_calls": 100, "provider_observations": 100,
+            "invalid_samples": 0, "stale_samples": 0, "duplicate_samples": 0,
+            "collection_exceeded": 0, "watchdog_failures": 0,
+            "wifi_validation_failures": 0, "location_failures": 0, "timeouts": 0,
+            "poll_iterations": 100,
+        }
+        ages = [200.0] * 99 + [499.9997]
+        report = dq._build_report(
+            True, [], counts, ages, {"android": 5.0, "windows": 5.0}
+        )
+        self.assertTrue(report["ok"])
+        self.assertLess(report["max_ms"], 500.0)
+        import direct_lab_trial
+        self.assertTrue(direct_lab_trial.qualification_report_ok(report))
 
 
 if __name__ == "__main__":
