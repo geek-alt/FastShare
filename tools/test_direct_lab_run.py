@@ -278,6 +278,7 @@ class FakeProvider:
             "started": self.started,
             "closed": self.closed,
             "snapshot_fresh": True,
+            "prior_snapshot_passive_fresh": True,
             "tcp_controls": {"status": "frozen"},
             "warmup_elapsed_ms": 2500,
             "min_warmup_s": 2.0,
@@ -422,6 +423,80 @@ class GatedProbeTests(unittest.TestCase):
 
         broken = SimpleNamespace(started=True, closed=False, report=raising)
         self.assertFalse(direct_lab_run.passive_readiness_ok(manager, broken))
+
+    def test_live_gate_uses_prior_passive_freshness_while_prearm_keeps_full_freshness(self):
+        manager = SimpleNamespace(
+            started=True, closed=False, failure_reason=None, healthy=True, ready=True
+        )
+        report = {
+            "started": True,
+            "closed": False,
+            "snapshot_fresh": False,
+            "prior_snapshot_passive_fresh": True,
+            "tcp_controls": {"status": "frozen"},
+            "warmup_elapsed_ms": 2500,
+            "min_warmup_s": 2.0,
+            "callbacks": {"restoration_configured": True},
+        }
+        provider = SimpleNamespace(
+            started=True, closed=False, report=lambda: dict(report)
+        )
+        calls = []
+        gate = direct_lab_run.GatedLivenessProbe(
+            None, lambda: direct_lab_run.live_passive_readiness_ok(manager, provider)
+        )
+        gate.arm(lambda context: calls.append(context) or {"status": "passed"})
+        # Cached liveness timestamp can make full snapshot_fresh false while
+        # passive evidence is still fresh: pre-arm must block, live gate may pass.
+        self.assertFalse(direct_lab_run.passive_readiness_ok(manager, provider))
+        self.assertTrue(direct_lab_run.live_passive_readiness_ok(manager, provider))
+        self.assertEqual(gate({"phase": "during"})["status"], "passed")
+        self.assertEqual(gate.blocked_calls, 0)
+        self.assertEqual(gate.forwarded_calls, 1)
+        self.assertEqual(calls, [{"phase": "during"}])
+
+        # Full freshness alone is not enough for the passive-only live gate.
+        report["snapshot_fresh"] = True
+        report["prior_snapshot_passive_fresh"] = False
+        self.assertTrue(direct_lab_run.passive_readiness_ok(manager, provider))
+        self.assertFalse(direct_lab_run.live_passive_readiness_ok(manager, provider))
+        blocked = gate({"phase": "during"})
+        self.assertEqual(blocked["status"], "unknown")
+        self.assertEqual(blocked["reason"], "passive_not_ready")
+        self.assertEqual(gate.blocked_calls, 1)
+        self.assertEqual(gate.forwarded_calls, 1)
+        self.assertEqual(calls, [{"phase": "during"}])
+
+        report["prior_snapshot_passive_fresh"] = True
+        for key, value in (
+            ("tcp_controls", {"status": "warming"}),
+            ("warmup_elapsed_ms", 100),
+            ("callbacks", {"restoration_configured": False}),
+            ("started", False),
+            ("prior_snapshot_passive_fresh", 1),
+            ("prior_snapshot_passive_fresh", None),
+        ):
+            original = report[key]
+            report[key] = value
+            self.assertFalse(direct_lab_run.live_passive_readiness_ok(manager, provider))
+            report[key] = original
+        provider.started = False
+        self.assertFalse(direct_lab_run.live_passive_readiness_ok(manager, provider))
+        provider.started = True
+        for attr, value in (("started", False), ("closed", True),
+                            ("failure_reason", "fault"), ("healthy", False), ("ready", False)):
+            original = getattr(manager, attr)
+            setattr(manager, attr, value)
+            self.assertFalse(direct_lab_run.live_passive_readiness_ok(manager, provider))
+            setattr(manager, attr, original)
+        self.assertFalse(direct_lab_run.live_passive_readiness_ok(manager, None))
+        self.assertFalse(direct_lab_run.live_passive_readiness_ok(None, provider))
+
+        def raising():
+            raise RuntimeError("report failed")
+
+        broken = SimpleNamespace(started=True, closed=False, report=raising)
+        self.assertFalse(direct_lab_run.live_passive_readiness_ok(manager, broken))
 
 
 class OperatorConsoleTests(unittest.TestCase):

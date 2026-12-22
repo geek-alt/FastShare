@@ -2,14 +2,18 @@ import copy
 import json
 import socket
 import sys
+import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import direct_bounded_probe as dbp
+import direct_lab_run as dlr
 import direct_preservation_live as dpl
 import direct_watchdog as dw
 
@@ -1110,6 +1114,390 @@ class OfflineSourceContractTests(unittest.TestCase):
             source.close()
         self.assertTrue(holder["process"].terminated)
         self.assertIsNotNone(holder["process"].waited)
+
+
+class CrossCycleLivenessGateTests(ProviderFixtureBase):
+    """Deterministic real-provider cross-cycle tests with fake clock/network."""
+
+    def setUp(self):
+        super().setUp()
+        self.wall = FakeClock(7000.0)
+        self.tempdir = tempfile.TemporaryDirectory(prefix="cross-cycle-probe-")
+        self.addCleanup(self.tempdir.cleanup)
+        self.network_calls = {"resolver": 0, "socket": 0, "connect": 0}
+
+        def resolver(host, port, *args, **kwargs):
+            self.network_calls["resolver"] += 1
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.10", port))]
+
+        def socket_factory(*args, **kwargs):
+            self.network_calls["socket"] += 1
+            calls = self.network_calls
+
+            class FakeSocket:
+                def settimeout(self, value):
+                    pass
+
+                def connect_ex(self, sockaddr):
+                    calls["connect"] += 1
+                    return 0
+
+                def close(self):
+                    pass
+
+            return FakeSocket()
+
+        self._resolver = resolver
+        self._socket_factory = socket_factory
+        self._net_patches = [
+            patch.object(socket, "getaddrinfo", side_effect=AssertionError("real DNS forbidden")),
+            patch.object(socket, "socket", side_effect=AssertionError("real socket forbidden")),
+        ]
+        for patcher in self._net_patches:
+            patcher.start()
+        self.addCleanup(lambda: [p.stop() for p in reversed(self._net_patches)])
+
+    def _advance(self, seconds):
+        self.clock.advance(seconds)
+        self.wall.advance(seconds)
+
+    def _make_gated(self, fast_monitor=None):
+        holder = {"provider": None}
+        manager = SimpleNamespace(
+            started=True, closed=False, failure_reason=None, healthy=True, ready=True
+        )
+        gate = dlr.GatedLivenessProbe(
+            None, lambda: dlr.live_passive_readiness_ok(manager, holder["provider"])
+        )
+        probe = dbp.AuthorizedBoundedProbe(
+            dbp.ProbeAuthorization(
+                approval_reference="cross-cycle-approval", operator_approved=True
+            ),
+            state_dir=self.tempdir.name,
+            callback_timeout_s=0.15,
+            clock=self.clock.monotonic,
+            wall_clock=self.wall.monotonic,
+            platform="win32",
+            resolver=self._resolver,
+            socket_factory=self._socket_factory,
+        )
+        kwargs = dict(
+            liveness_probe=gate,
+            liveness_authorization=None,
+            clock=self.clock.monotonic,
+            max_age_ms=450,
+            tcp_warmup_s=2.0,
+            tcp_warmup_samples=3,
+            sample_interval_s=0.01,
+        )
+        if fast_monitor is not None:
+            kwargs["fast_monitor"] = fast_monitor
+        provider = self.make(**kwargs)
+        self.provider = provider
+        holder["provider"] = provider
+        # Manual deterministic sampler cycles: mark started without a background thread.
+        provider._started = True
+        gate.arm(probe)
+        return provider, probe, gate, manager
+
+    def _prime(self, provider, probe, gate):
+        # t=100, t=101: TCP warming; no liveness callback or probe debit.
+        provider._run_cycle()
+        self.assertEqual(probe.usage()["checks"], 0)
+        self._advance(1.0)
+        provider._run_cycle()
+        self.assertEqual(probe.usage()["checks"], 0)
+        # t=102: current TCP freezes; previous snapshot's passive readiness was
+        # false (TCP warming), so the live gate blocks once without a debit.
+        self._advance(1.0)
+        provider._run_cycle()
+        self.assertEqual(probe.usage()["checks"], 0)
+        self.assertEqual(gate.blocked_calls, 1)
+        report = provider.report()
+        self.assertEqual(report["tcp_controls"]["status"], "frozen")
+        self.assertTrue(report["prior_snapshot_passive_fresh"])
+        self.assertEqual(provider._snapshot["fields"]["internet"]["status"], "unknown")
+        # Next cycle: previous passive snapshot is ready -> real probe check #1.
+        provider._run_cycle()
+        usage = probe.usage()
+        self.assertEqual((usage["checks"], usage["reused"], usage["passed"]), (1, 0, 1))
+        self.assertEqual(gate.blocked_calls, 1)
+        report = provider.report()
+        self.assertTrue(report["snapshot_fresh"])
+        self.assertTrue(report["prior_snapshot_passive_fresh"])
+        self.assertEqual(provider._snapshot["fields"]["internet"]["status"], "passed")
+
+    def test_cached_probe_452ms_previous_age_keeps_full_age_but_live_gate_uses_passive(self):
+        provider, probe, gate, _ = self._make_gated()
+        self.assertFalse(provider.report()["prior_snapshot_passive_fresh"])
+        self._prime(provider, probe, gate)
+
+        # t=102.22: cached observation is 220 ms old and reused without a debit.
+        self._advance(0.22)
+        provider._run_cycle()
+        usage = probe.usage()
+        self.assertEqual((usage["checks"], usage["reused"], usage["passed"]), (1, 1, 1))
+        report = provider.report()
+        self.assertEqual(report["snapshot_age_ms"], 220)
+        self.assertTrue(report["snapshot_fresh"])
+        self.assertTrue(report["prior_snapshot_passive_fresh"])
+        snap = provider._snapshot
+        self.assertAlmostEqual(snap["oldest_at"], 102.0, places=6)
+        self.assertAlmostEqual(snap["passive_oldest_at"], 102.22, places=6)
+        self.assertEqual(snap["fields"]["internet"]["status"], "passed")
+
+        # t=102.452: cached probe timestamp makes FULL age 452 ms (>450 ms),
+        # unchanged stale for qualification/watchdog, while passive evidence is 232 ms old.
+        self._advance(0.232)
+        report = provider.report()
+        self.assertEqual(report["snapshot_age_ms"], 452)
+        self.assertIs(report["snapshot_fresh"], False)
+        self.assertIs(provider._snapshot_fresh(snap), False)
+        self.assertAlmostEqual(snap["oldest_at"], 102.0, places=6)
+        self.assertAlmostEqual(snap["passive_oldest_at"], 102.22, places=6)
+        self.assertIs(report["prior_snapshot_passive_fresh"], True)
+        # Full snapshot remains invalid for qualification/watchdog freshness.
+        self.assertGreater(report["snapshot_age_ms"], provider._max_age_ms)
+
+        # Live in-cycle gate allows the next real probe check; cached timestamp
+        # is not reused or re-dated.
+        provider._run_cycle()
+        usage = probe.usage()
+        self.assertEqual(usage["checks"], 2)
+        self.assertEqual(usage["reused"], 1)
+        self.assertEqual(usage["passed"], 2)
+        self.assertEqual(usage["rate_limited"], 0)
+        self.assertEqual(gate.blocked_calls, 1)
+        self.assertEqual(gate.forwarded_calls, 3)
+        self.assertEqual(self.network_calls["resolver"], 2)
+        self.assertEqual(self.network_calls["connect"], 2)
+        report = provider.report()
+        self.assertEqual(report["snapshot_generation"], 6)
+        self.assertEqual(report["snapshot_age_ms"], 0)
+        self.assertTrue(report["snapshot_fresh"])
+        self.assertTrue(report["prior_snapshot_passive_fresh"])
+        snap = provider._snapshot
+        self.assertAlmostEqual(snap["oldest_at"], 102.452, places=6)
+        self.assertAlmostEqual(snap["passive_oldest_at"], 102.452, places=6)
+        self.assertEqual(snap["fields"]["internet"]["status"], "passed")
+
+    def test_stale_previous_passive_sources_block_live_gate_without_liveness_debit(self):
+        provider, probe, gate, _ = self._make_gated()
+        self._prime(provider, probe, gate)
+        self._advance(0.22)
+        provider._run_cycle()
+        self.assertEqual((probe.usage()["checks"], probe.usage()["reused"]), (1, 1))
+
+        # t=102.671: previous passive oldest (102.22) is 451 ms old (>450 ms).
+        self._advance(0.451)
+        report = provider.report()
+        self.assertEqual(report["snapshot_age_ms"], 671)
+        self.assertIs(report["snapshot_fresh"], False)
+        self.assertIs(report["prior_snapshot_passive_fresh"], False)
+        provider._run_cycle()
+        usage = probe.usage()
+        self.assertEqual((usage["checks"], usage["reused"]), (1, 1))
+        self.assertEqual(gate.blocked_calls, 2)
+        self.assertEqual(gate.forwarded_calls, 2)
+        snap = provider._snapshot
+        self.assertEqual(snap["fields"]["internet"]["status"], "unknown")
+        self.assertEqual(dw._eval_internet(snap["fields"]["internet"]), "internet_unknown")
+        self.assertEqual(report["prior_snapshot_passive_fresh"], False)
+
+    def test_liveness_invocation_revalidates_original_passive_timestamps_and_conditions(self):
+        calls = []
+
+        def callback(context):
+            calls.append(context)
+            return liveness_ok(context)
+
+        provider = self.make(
+            liveness_probe=callback,
+            clock=self.clock.monotonic,
+            max_age_ms=450,
+        )
+        self.provider = provider
+        now = self.clock.now
+
+        def invoke(*, age=0.0, future=False, preconditions_ok=True, tcp_ok=True,
+                   mismatch_oldest=False):
+            if future:
+                stamps = (now + 0.0004, now)
+            elif age == 0.0:
+                stamps = (now,)
+            else:
+                stamps = (now - age, now - 0.1)
+            oldest = min(stamps)
+            if mismatch_oldest:
+                oldest = now
+            result, _ = provider._evaluate_liveness(
+                "during", [], preconditions_ok=preconditions_ok,
+                passive_timestamps=stamps, passive_oldest_at=oldest,
+                current_tcp_ok=tcp_ok,
+            )
+            return result["status"]
+
+        for kwargs in (
+            {"age": 0.451},
+            {"age": 0.4505},  # rounding up must not tolerate >450 ms
+            {"future": True},  # negative sub-ms future age must reject
+            {"age": 0.10, "preconditions_ok": False},
+            {"age": 0.10, "tcp_ok": False},
+            {"age": 0.10, "tcp_ok": None},
+            {"age": 0.10, "mismatch_oldest": True},
+        ):
+            with self.subTest(kwargs=kwargs):
+                self.assertEqual(invoke(**kwargs), "unknown")
+        self.assertEqual(calls, [])
+        self.assertEqual(invoke(age=0.449), "passed")
+        self.assertEqual(len(calls), 1)
+        # Standalone/legacy calls without passive invocation arguments behave as before.
+        self.assertEqual(
+            provider._evaluate_liveness("during", [], preconditions_ok=True)[0]["status"],
+            "passed",
+        )
+        self.assertEqual(
+            provider._evaluate_liveness("during", [], preconditions_ok=False)[0]["status"],
+            "unknown",
+        )
+        self.assertEqual(len(calls), 2)
+
+    def test_current_wifi_vpn_and_tcp_controls_checked_before_liveness(self):
+        provider, probe, gate, _ = self._make_gated()
+        self._prime(provider, probe, gate)
+        before = probe.usage()
+        blocked, forwarded = gate.blocked_calls, gate.forwarded_calls
+
+        # Non-VPN Windows default route: fail closed before callback/gate.
+        raw = windows_raw()
+        raw["routes4"]["value"] = [
+            {"InterfaceIndex": 7, "DestinationPrefix": "0.0.0.0/0",
+             "NextHop": SECRET_GATEWAY, "RouteMetric": 0, "InterfaceMetric": 50,
+             "State": "Alive"},
+        ]
+        self.windows[0] = raw
+        provider._run_cycle()
+        self.assertEqual(probe.usage(), before)
+        self.assertEqual(gate.blocked_calls, blocked)
+        self.assertEqual(gate.forwarded_calls, forwarded)
+        snap = provider._snapshot
+        self.assertFalse(snap["fields"]["vpn"]["default_route_via_vpn"])
+        self.assertEqual(snap["fields"]["internet"]["status"], "unknown")
+
+        # The non-VPN cycle's passive snapshot is not ready, so restoring VPN
+        # first requires one callback-free cycle to publish fresh ready passive
+        # evidence; the following cycle may reuse the cached passed result.
+        self.assertIs(snap["passive_ready"], False)
+        self.assertIs(provider.report()["prior_snapshot_passive_fresh"], False)
+        self.windows[0] = windows_raw()
+        provider._run_cycle()
+        self.assertEqual(probe.usage(), before)
+        self.assertEqual(gate.blocked_calls, blocked + 1)
+        self.assertEqual(provider._snapshot["fields"]["internet"]["status"], "unknown")
+        self.assertIs(provider.report()["prior_snapshot_passive_fresh"], True)
+        provider._run_cycle()
+        self.assertEqual(probe.usage()["reused"], 1)
+        self.assertEqual(provider._snapshot["fields"]["internet"]["status"], "passed")
+        before = probe.usage()
+        blocked, forwarded = gate.blocked_calls, gate.forwarded_calls
+        self.windows[0]["tcp"]["value"] = self.windows[0]["tcp"]["value"][:1]
+        provider._run_cycle()
+        self.assertEqual(probe.usage(), before)
+        self.assertEqual(gate.blocked_calls, blocked)
+        self.assertEqual(gate.forwarded_calls, forwarded)
+        snap = provider._snapshot
+        self.assertEqual(snap["fields"]["tcp_sessions"]["status"], "unknown")
+        self.assertEqual(snap["fields"]["tcp_sessions"]["reason"], "tcp_control_lost")
+        self.assertEqual(snap["fields"]["internet"]["status"], "unknown")
+        self.assertIs(provider.report()["prior_snapshot_passive_fresh"], False)
+
+    def test_prior_passive_freshness_requires_preconditions_with_ok_raw_sources(self):
+        provider, probe, gate, _ = self._make_gated()
+        self._prime(provider, probe, gate)
+        raw = windows_raw()
+        raw["routes4"]["value"] = [
+            {"InterfaceIndex": 7, "DestinationPrefix": "0.0.0.0/0",
+             "NextHop": SECRET_GATEWAY, "RouteMetric": 0, "InterfaceMetric": 50,
+             "State": "Alive"},
+        ]
+        self.windows[0] = raw
+        provider._run_cycle()
+        snap = provider._snapshot
+        # Raw sources remain ok/ready and Wi-Fi validated; only the VPN/default
+        # route precondition fails, which must still invalidate passive_ready.
+        self.assertTrue(snap["monitoring_ready"])
+        self.assertTrue(snap["fields"]["monitoring"]["android"]["ready"])
+        self.assertTrue(snap["fields"]["monitoring"]["windows"]["ready"])
+        self.assertTrue(snap["fields"]["wifi_validation"]["android"])
+        self.assertTrue(snap["fields"]["wifi_validation"]["windows"])
+        self.assertEqual(snap["fields"]["vpn"]["android_app_policy"], "established")
+        self.assertIs(snap["fields"]["vpn"]["default_route_via_vpn"], False)
+        self.assertIs(snap["passive_ready"], False)
+        self.assertIs(provider.report()["prior_snapshot_passive_fresh"], False)
+
+    def test_prior_passive_freshness_fails_closed_on_missing_expired_stale_or_unknown(self):
+        provider, probe, gate, _ = self._make_gated()
+        self.assertIs(provider.report()["prior_snapshot_passive_fresh"], False)
+        self._prime(provider, probe, gate)
+        snap = provider._snapshot
+        self.assertTrue(provider._prior_snapshot_passive_fresh(snap))
+        bad_cases = (
+            None,
+            {},
+            {"passive_oldest_at": None, "passive_ready": True},
+            {"passive_oldest_at": snap["passive_oldest_at"], "passive_ready": False},
+            {"passive_oldest_at": float("nan"), "passive_ready": True},
+            {"passive_oldest_at": self.clock.now + 0.001, "passive_ready": True},
+            {"passive_oldest_at": self.clock.now + 0.0004, "passive_ready": True},
+            {"passive_oldest_at": self.clock.now - 0.451, "passive_ready": True},
+            {"passive_oldest_at": self.clock.now - 0.4505, "passive_ready": True},
+            {"passive_oldest_at": "100.0", "passive_ready": True},
+        )
+        for bad in bad_cases:
+            with self.subTest(snap=bad):
+                self.assertIs(provider._prior_snapshot_passive_fresh(bad), False)
+        self.assertIs(
+            provider._prior_snapshot_passive_fresh(
+                {"passive_oldest_at": self.clock.now - 0.449, "passive_ready": True}
+            ),
+            True,
+        )
+
+    def test_prior_passive_freshness_fails_closed_on_native_guard_fault(self):
+        class Guard:
+            def __init__(self, clock):
+                self.clock = clock
+                self.healthy = True
+                self.failure_reason = None
+
+            def current_sample(self):
+                return (1, self.clock.now)
+
+        guards = {"android": Guard(self.clock), "windows": Guard(self.clock)}
+        fast = SimpleNamespace(guards=guards, failure_reason=None)
+        provider, probe, gate, _ = self._make_gated(fast_monitor=fast)
+        self._prime(provider, probe, gate)
+        self.assertTrue(provider.report()["prior_snapshot_passive_fresh"])
+        guards["windows"].healthy = False
+        self.assertFalse(provider.report()["prior_snapshot_passive_fresh"])
+        guards["windows"].healthy = True
+        guards["windows"].failure_reason = "sample_timeout"
+        self.assertFalse(provider.report()["prior_snapshot_passive_fresh"])
+        guards["windows"].failure_reason = None
+        fast.failure_reason = "windows:sample_timeout"
+        self.assertFalse(provider.report()["prior_snapshot_passive_fresh"])
+
+    def test_prior_passive_freshness_fails_closed_on_reader_failure(self):
+        provider, probe, gate, _ = self._make_gated()
+        self._prime(provider, probe, gate)
+        self.assertTrue(provider.report()["prior_snapshot_passive_fresh"])
+        before_generation = provider.report()["snapshot_generation"]
+        self.android[0] = None
+        provider._run_cycle()
+        report = provider.report()
+        self.assertEqual(report["snapshot_generation"], before_generation)
+        self.assertFalse(report["prior_snapshot_passive_fresh"])
+        self.assertEqual((probe.usage()["checks"], gate.forwarded_calls), (1, 1))
 
 
 if __name__ == "__main__":

@@ -2395,6 +2395,49 @@ class PreservationLiveProvider:
         age_ms = int(round((float(self._clock()) - float(snap["oldest_at"])) * 1000.0))
         return 0 <= age_ms <= self._max_age_ms
 
+    def _prior_snapshot_passive_fresh(self, snap: Mapping[str, Any] | None) -> bool:
+        """Passive-only freshness of the latest completed snapshot.
+
+        The full snapshot age (oldest_at including cached liveness observed_at)
+        is unchanged and still governs qualification/watchdog. This narrower
+        value is only for the live in-cycle liveness gate; it never masks stale,
+        missing, stalled, faulted, TCP-lost, expired or unknown passive data.
+        """
+        if self._closed or self._stop_event.is_set() or self._last_cycle_error is not None:
+            return False
+        if not isinstance(snap, Mapping):
+            return False
+        passive_oldest = snap.get("passive_oldest_at")
+        if not _is_number(passive_oldest) or not math.isfinite(float(passive_oldest)):
+            return False
+        try:
+            now = float(self._clock())
+        except Exception:
+            return False
+        if not math.isfinite(now):
+            return False
+        age_s = now - float(passive_oldest)
+        # No future timestamp may pass via negative sub-millisecond rounding,
+        # and no rounding-up tolerance is allowed at the age limit.
+        if age_s < 0.0 or age_s > self._max_age_ms / 1000.0:
+            return False
+        if snap.get("passive_ready") is not True:
+            return False
+        if self._reader_failures["android"] is not None or self._reader_failures["windows"] is not None:
+            return False
+        if self._tcp_failed is not None or self._tcp_frozen is None:
+            return False
+        native = self._native_guard_status()
+        if native is not None:
+            for platform in PLATFORMS:
+                entry = native.get(platform)
+                if not isinstance(entry, Mapping):
+                    return False
+                if (entry.get("ready") is not True or entry.get("fresh") is not True
+                        or entry.get("healthy") is not True or entry.get("failed") is not False):
+                    return False
+        return True
+
     # -- sampler -----------------------------------------------------------
 
     def _warm_idle_tcp(self) -> None:
@@ -2743,20 +2786,73 @@ class PreservationLiveProvider:
             timestamps.append(proof_time)
         return "established", lc._status_entry("ok"), uid, proof_time
 
+    def _passive_liveness_invocation_ok(
+        self,
+        passive_timestamps: tuple[float, ...],
+        passive_oldest_at: float | None,
+        preconditions_ok: bool,
+        current_tcp_ok: bool | None,
+        *,
+        require_tcp: bool,
+    ) -> bool:
+        """Revalidate original passive timestamps at the liveness invocation."""
+        if preconditions_ok is not True:
+            return False
+        if require_tcp and current_tcp_ok is not True:
+            return False
+        if not isinstance(passive_timestamps, tuple) or not passive_timestamps:
+            return False
+        if not _is_number(passive_oldest_at) or not math.isfinite(float(passive_oldest_at)):
+            return False
+        try:
+            now = float(self._clock())
+        except Exception:
+            return False
+        if not math.isfinite(now):
+            return False
+        values: list[float] = []
+        for stamp in passive_timestamps:
+            if not _is_number(stamp) or not math.isfinite(float(stamp)):
+                return False
+            value = float(stamp)
+            age_s = now - value
+            if age_s < 0.0 or age_s > self._max_age_ms / 1000.0:
+                return False
+            values.append(value)
+        return bool(values) and float(passive_oldest_at) == min(values)
+
     def _evaluate_liveness(
         self,
         phase: str,
         timestamps: list[float],
         *,
         preconditions_ok: bool,
+        passive_timestamps: tuple[float, ...] | None = None,
+        passive_oldest_at: float | None = None,
+        current_tcp_ok: bool | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         unknown = {"status": "unknown", "dns": "unknown", "external_tcp": "unknown"}
-        # No callback may initiate a network operation before route validation.
-        if not preconditions_ok:
+        legacy_call = passive_timestamps is None
+
+        def current_passive_ok(*, require_tcp: bool = False) -> bool:
+            if legacy_call:
+                return bool(preconditions_ok)
+            return self._passive_liveness_invocation_ok(
+                passive_timestamps, passive_oldest_at, preconditions_ok, current_tcp_ok,
+                require_tcp=require_tcp,
+            )
+
+        # No callback may initiate a network operation before route validation
+        # and original-passive-timestamp revalidation.
+        if not current_passive_ok():
             return unknown, lc._unknown_entry("unavailable_evidence")
         # 1) Existing verified controls / app-side liveness callback.
         slot = self._liveness_slot
         if slot.configured:
+            # Lab liveness callback requires current valid/frozen TCP controls
+            # as well as revalidated passive timestamps and Wi-Fi/VPN state.
+            if not current_passive_ok(require_tcp=True):
+                return unknown, lc._unknown_entry("unavailable_evidence")
             started_clock = float(self._clock())
             outcome, value, _ = slot.call(self._context(phase))
             timestamps.append(started_clock)
@@ -2782,6 +2878,8 @@ class PreservationLiveProvider:
         auth = self._liveness_authorization
         if auth is None:
             return unknown, lc._unknown_entry("unavailable_evidence")
+        if not current_passive_ok():
+            return unknown, lc._unknown_entry("unavailable_evidence")
         now = time.monotonic()
         max_age_s = self._max_age_ms / 1000.0
         with self._liveness_lock:
@@ -2797,6 +2895,8 @@ class PreservationLiveProvider:
                         return unknown, lc._unknown_entry("unavailable_evidence")
                     timestamps.append(float(self._clock()) - age_s)
                     return dict(value), lc._status_entry("ok")
+        if not current_passive_ok():
+            return unknown, lc._unknown_entry("unavailable_evidence")
         started_clock = float(self._clock())
         probe_started = time.monotonic()
         outcome, probe_value = self._call_reader(
@@ -3099,7 +3199,35 @@ class PreservationLiveProvider:
             "required": self._require_validated_wifi,
         }
 
-        # Liveness: preconditions use current real route/VPN/wifi observations.
+        # Current TCP controls must be valid/frozen before any liveness action.
+        tcp_public = self._update_tcp_controls(android, windows)
+        tcp_current_ok = bool(
+            isinstance(tcp_public, Mapping)
+            and tcp_public.get("status") == "observed"
+            and tcp_public.get("persistent") is True
+            and self._tcp_frozen is not None
+            and self._tcp_failed is None
+        )
+
+        # Monitoring readiness: own paired real reads + optional native guard feed.
+        native_guard = self._native_guard_status()
+        android_mon_ready = bool(android_raw is not None and android.get("status") is not None
+                                 and (native_guard is None or native_guard["android"]["ready"]))
+        windows_mon_ready = bool(windows_raw is not None and windows.get("status") is not None
+                                 and (native_guard is None or native_guard["windows"]["ready"]))
+        monitoring_ready = android_mon_ready and windows_mon_ready
+        guard_failed = bool(native_guard is not None and any(native_guard[p].get("failed") for p in PLATFORMS))
+        reader_failed = bool(self._reader_failures["android"] is not None or self._reader_failures["windows"] is not None)
+        passive_sources_ok = bool(
+            android_raw is not None and android.get("status") == "ok"
+            and windows_raw is not None and windows.get("status") == "ok"
+            and monitoring_ready
+            and not guard_failed
+            and not reader_failed
+        )
+
+        # Liveness preconditions use current real route/VPN/wifi/source observations;
+        # current TCP validity is additionally required before the lab callback.
         preconditions_ok = bool(
             routes_known
             and vpn_known
@@ -3107,11 +3235,25 @@ class PreservationLiveProvider:
             and a_vpn is True and w_vpn is True
             and a_valid is True and w_valid is True
             and policy_known
+            and passive_sources_ok
         )
-        liveness, liveness_source = self._evaluate_liveness(phase, timestamps, preconditions_ok=preconditions_ok)
-
-        # Stable existing TCP controls.
-        tcp_public = self._update_tcp_controls(android, windows)
+        # Capture the original passive-evidence timestamps immediately before liveness.
+        passive_timestamps = tuple(timestamps)
+        try:
+            passive_oldest_at = (
+                min(float(value) for value in passive_timestamps)
+                if passive_timestamps
+                and all(_is_number(value) and math.isfinite(float(value)) for value in passive_timestamps)
+                else None
+            )
+        except (TypeError, ValueError):
+            passive_oldest_at = None
+        liveness, liveness_source = self._evaluate_liveness(
+            phase, timestamps, preconditions_ok=preconditions_ok,
+            passive_timestamps=passive_timestamps,
+            passive_oldest_at=passive_oldest_at,
+            current_tcp_ok=tcp_current_ok,
+        )
 
         # Mobile / thermal / permissions / location.  Cellular counters and
         # interface set must remain strictly unchanged for the provider lifetime.
@@ -3152,16 +3294,9 @@ class PreservationLiveProvider:
         if perms_in.get("status") != "ok":
             perms_public["reason"] = lc._safe_reason(perms_in.get("reason"), "source_unknown")
 
-        # Monitoring readiness: own paired real reads + optional native guard feed.
-        native_guard = self._native_guard_status()
-        android_mon_ready = bool(android_raw is not None and android.get("status") is not None
-                                 and (native_guard is None or native_guard["android"]["ready"]))
-        windows_mon_ready = bool(windows_raw is not None and windows.get("status") is not None
-                                 and (native_guard is None or native_guard["windows"]["ready"]))
-        monitoring_ready = android_mon_ready and windows_mon_ready
-        guard_failed = bool(native_guard is not None and any(native_guard[p].get("failed") for p in PLATFORMS))
-        reader_failed = bool(self._reader_failures["android"] is not None or self._reader_failures["windows"] is not None)
         # Freshness computed after completion; store oldest component timestamp.
+        # Full oldest_at includes liveness observed_at (including cached probe
+        # timestamps) and remains authoritative for qualification/watchdog.
         oldest_at = min(timestamps) if timestamps else float(self._clock())
         fields: dict[str, Any] = {
             "schema": OBSERVATION_SCHEMA,
@@ -3247,6 +3382,22 @@ class PreservationLiveProvider:
             stale_reason = "android_frame_stale" if android_age > self._max_age_ms else "observation_stale"
         else:
             stale_reason = None
+        passive_age_ms = None
+        if passive_oldest_at is not None:
+            passive_age_ms = int(round((completed - float(passive_oldest_at)) * 1000.0))
+        passive_fresh_at_completion = bool(
+            passive_oldest_at is not None
+            and 0 <= passive_age_ms <= self._max_age_ms
+        )
+        passive_ready = bool(
+            passive_fresh_at_completion
+            and preconditions_ok
+            and passive_sources_ok
+            and tcp_current_ok
+            and monitoring_ready
+            and not guard_failed
+            and not reader_failed
+        )
         with self._cond:
             if self._closed or self._stop_event.is_set():
                 return
@@ -3258,6 +3409,8 @@ class PreservationLiveProvider:
             self._snapshot = {
                 "generation": self._snapshot_generation,
                 "oldest_at": oldest_at,
+                "passive_oldest_at": passive_oldest_at,
+                "passive_ready": passive_ready,
                 "completed_at": completed,
                 "fields": fields,
                 "monitoring_ready": bool(monitoring_ready),
@@ -3475,6 +3628,7 @@ class PreservationLiveProvider:
             if snap is not None:
                 age_ms = max(0, int(round((float(self._clock()) - float(snap["oldest_at"])) * 1000.0)))
                 fresh = age_ms <= self._max_age_ms
+        prior_passive_fresh = self._prior_snapshot_passive_fresh(snap)
         warmup_elapsed = self._warmup_elapsed_s()
         with self._tcp_lock:
             if self._tcp_failed is not None:
@@ -3506,6 +3660,7 @@ class PreservationLiveProvider:
             "snapshot_generation": generation,
             "snapshot_age_ms": age_ms,
             "snapshot_fresh": fresh,
+            "prior_snapshot_passive_fresh": prior_passive_fresh,
             "cycles": self._cycle_count,
             "frames_consumed": frames_consumed,
             "last_android_frame": last_frame,

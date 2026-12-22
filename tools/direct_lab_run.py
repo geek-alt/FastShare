@@ -268,10 +268,10 @@ class GatedLivenessProbe:
         return self._probe(context)
 
 
-def passive_readiness_ok(manager, provider) -> bool:
-    """Return True only for a started, calibrated, warm, passive-ready pair."""
+def _passive_runtime_report(manager, provider):
+    """Return the provider report only for a live, warmed, frozen-tcp pair."""
     if manager is None or provider is None:
-        return False
+        return None
     try:
         if not (
             getattr(manager, "started", False) is True
@@ -280,34 +280,50 @@ def passive_readiness_ok(manager, provider) -> bool:
             and getattr(manager, "healthy", False) is True
             and getattr(manager, "ready", False) is True
         ):
-            return False
+            return None
         if not (
             getattr(provider, "started", False) is True
             and getattr(provider, "closed", False) is False
         ):
-            return False
+            return None
         report = provider.report()
     except Exception:
-        return False
+        return None
     if not isinstance(report, Mapping):
-        return False
+        return None
     if report.get("started") is not True or report.get("closed") is not False:
-        return False
-    if report.get("snapshot_fresh") is not True:
-        return False
+        return None
     tcp = report.get("tcp_controls")
     if not isinstance(tcp, Mapping) or tcp.get("status") != "frozen":
-        return False
+        return None
     elapsed = report.get("warmup_elapsed_ms")
     required = report.get("min_warmup_s")
     if type(elapsed) is not int or type(required) not in (int, float):
-        return False
+        return None
     if elapsed + 1e-9 < float(required) * 1000.0:
-        return False
+        return None
     callbacks = report.get("callbacks")
     if not isinstance(callbacks, Mapping) or callbacks.get("restoration_configured") is not True:
-        return False
-    return True
+        return None
+    return report
+
+
+def passive_readiness_ok(manager, provider) -> bool:
+    """Pre-arm readiness: requires full snapshot freshness including liveness age."""
+    report = _passive_runtime_report(manager, provider)
+    return report is not None and report.get("snapshot_fresh") is True
+
+
+def live_passive_readiness_ok(manager, provider) -> bool:
+    """Live in-cycle gate: uses only prior snapshot passive freshness.
+
+    Full snapshot_fresh still governs pre-arm checks, qualification and the
+    watchdog. This gate is used solely by GatedLivenessProbe inside the
+    provider cycle; the provider independently revalidates the current passive
+    timestamps, Wi-Fi/VPN state and frozen TCP controls before calling it.
+    """
+    report = _passive_runtime_report(manager, provider)
+    return report is not None and report.get("prior_snapshot_passive_fresh") is True
 
 
 def wait_for_foreground(pid, timeout_s=FOREGROUND_TIMEOUT_S):
@@ -473,7 +489,7 @@ def _execute(input_fn=None, output_fn=None, *, selected=False):
 
         holder = {"provider": None}
         gated = GatedLivenessProbe(
-            None, lambda: passive_readiness_ok(manager, holder["provider"])
+            None, lambda: live_passive_readiness_ok(manager, holder["provider"])
         )
         provider = PreservationLiveProvider(
             adb_path=adb_path,
