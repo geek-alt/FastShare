@@ -2501,7 +2501,7 @@ class PreservationLiveProvider:
             thread.join(timeout=1.0)
 
     def wait_ready(self, timeout_s: float = 1.0) -> bool:
-        """Wait until at least one fresh snapshot has been published."""
+        """Wait for frozen TCP controls and, if configured, paired native evidence."""
         self.start()
         deadline = time.monotonic() + max(0.0, float(timeout_s))
         with self._cond:
@@ -2512,10 +2512,15 @@ class PreservationLiveProvider:
                     return False
                 snap = self._snapshot
                 if snap is not None and self._snapshot_fresh(snap):
-                    if snap.get("tcp_frozen"):
-                        return True
                     if snap.get("tcp_failed"):
                         return False
+                    if snap.get("tcp_frozen"):
+                        # The TCP warmup can finish one cycle before the Windows
+                        # guard. Require the same snapshot to include both feeds.
+                        if self._fast_monitor is None or snap.get("monitoring_ready"):
+                            return True
+                        if snap.get("settled"):  # guard or reader failure
+                            return False
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return False

@@ -7,6 +7,12 @@ namespace FastShare.WiFiDirect.Windows.Host.Tests
 {
     public static class PassiveProgramDiagnosticsTests
     {
+        public static void PassiveProgramSpacesFirstSampleAfterWorkerBaseline()
+        {
+            H.Equal(1075.5, PassiveProgram.FirstSampleDue(1000.5, 75, true), "worker cadence");
+            H.Equal(1000.5, PassiveProgram.FirstSampleDue(1000.5, 75, false), "no worker baseline");
+        }
+
         private sealed class GateRun
         {
             public int Exit;

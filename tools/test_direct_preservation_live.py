@@ -547,6 +547,21 @@ class PreservationProviderTests(ProviderFixtureBase):
         self.assertEqual(obs["tcp_sessions"]["status"], "unknown")
         self.assertIn("tcp_controls", json.dumps(provider.report()))
 
+    def test_frozen_tcp_does_not_release_unpaired_startup_snapshot(self):
+        provider = self.make(fast_monitor={"android": object(), "windows": object()})
+        self.provider = provider
+        snap = dict(oldest_at=self.clock.monotonic(), tcp_frozen=True,
+                    monitoring_ready=False, settled=False)
+        provider._snapshot = snap
+        with patch.object(provider, "start"):
+            self.assertFalse(provider.wait_ready(0))
+            provider._snapshot = dict(snap, settled=True)
+            self.assertFalse(provider.wait_ready(0))
+            provider._snapshot = dict(snap, settled=True, monitoring_ready=True)
+            self.assertTrue(provider.wait_ready(0))
+            self.clock.advance(1)
+            self.assertFalse(provider.wait_ready(0))
+
     def test_native_guard_feed_required_when_configured(self):
         class Guard:
             def __init__(self):

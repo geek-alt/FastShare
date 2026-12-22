@@ -48,7 +48,8 @@ namespace FastShare.WiFiDirect.Windows.Passive
                             labWorkerProof);
                         if (baselineExit != 0) return baselineExit;
                     }
-                    double nextDue = PassiveClock.MonotonicMs();
+                    double nextDue = FirstSampleDue(PassiveClock.MonotonicMs(), intervalMs,
+                        verifyAssociation && source.UsesLabWorkerProof);
                     long lastSampledMs = long.MinValue;
                     for (int seq = 1; seq <= samples; seq++)
                     {
@@ -140,6 +141,13 @@ namespace FastShare.WiFiDirect.Windows.Passive
                 return 1;
             }
             return 0;
+        }
+
+        // The silent association baseline already consumed a worker sequence.
+        // Give the publisher one normal interval before demanding the next one.
+        internal static double FirstSampleDue(double now, int intervalMs, bool workerBaseline)
+        {
+            return workerBaseline ? now + intervalMs : now;
         }
 
         private static void WriteSample(TextWriter writer, PassiveSample sample)
