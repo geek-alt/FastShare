@@ -1,6 +1,8 @@
 """Focused offline tests for direct_lab_run. No device, network or subprocess."""
 import contextlib
+import copy
 import json
+import os
 import re
 import tempfile
 import time
@@ -12,6 +14,9 @@ from unittest import mock
 import direct_ledger
 import direct_lab_run
 import direct_lab_trial
+import direct_selected
+
+REAL_LEDGER_CREATE = direct_ledger.create
 from direct_bounded_probe import ProbeAuthorization
 from direct_fast_monitor import DIRECT_LAB_FOREGROUND_APP
 from direct_file_live import peer_reference
@@ -890,6 +895,415 @@ class OperatorConsoleTests(unittest.TestCase):
         self.assertTrue(FakeOperatorSelection.instances[0].closed)
         self.assertEqual(FakeOperatorSelection.instances[0].select_calls, [])
         self.assertEqual(self.focus_calls, [])
+
+
+    # -- selected mode -----------------------------------------------------
+
+    def _write_selection_raw(self, text):
+        path = Path(self.tmp.name) / "FastShare" / "direct-bridge" / "selection.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def _write_selection(
+        self, *, name="Report Notes.txt", size=12345, sha256="a" * 64, version=1
+    ):
+        metadata = {
+            "version": version,
+            "bytes": size,
+            "name_hex": name.encode("ascii").hex(),
+            "sha256": sha256,
+        }
+        return self._write_selection_raw(json.dumps(metadata))
+
+    def _selected_answers(self, *, sender="windows", ledger_path=None, changes=None):
+        merged = dict(changes or {})
+        merged.setdefault(9, sender)
+        merged.setdefault(11, direct_lab_run.FILE_SELECTED_CONFIRM_TOKEN)
+        return make_answers(ledger_path or self.ledger_path, merged)
+
+    def _main_selected(self, answers):
+        self.script = ScriptedInput(answers)
+        return direct_lab_run.main(
+            input_fn=self.script, output_fn=self.outputs.append, selected=True
+        )
+
+    def _selected_report(self, size, sender):
+        report = copy.deepcopy(good_report())
+        report["transfer"]["bytes"] = size
+        report["transfer"]["sender"] = sender
+        self.trial_report = report
+        return report
+
+    def test_selected_windows_flow_reads_fixed_metadata_and_summary(self):
+        self._write_selection(name="Report Notes.txt", size=12345, sha256="a" * 64)
+        self._selected_report(12345, "windows")
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": self.tmp.name}), mock.patch.object(
+            direct_selected,
+            "read_selected_file",
+            wraps=direct_selected.read_selected_file,
+        ) as reader:
+            rc = self._main_selected(self._selected_answers(sender="windows"))
+        self.assertEqual(rc, 0)
+        self.assertEqual(reader.call_count, 2)
+        for call in reader.call_args_list:
+            self.assertEqual(call.args, ("windows",))
+            self.assertEqual(
+                call.kwargs, {"adb_path": ADB, "serial": SERIAL}
+            )
+        self.assertEqual(self.script.answers, [])
+        self.assertEqual(len(self.script.prompts), 14)
+        self.assertEqual(self.focus_calls, [(PID, 20.0, 14)])
+        prompt = self.script.prompts[11]
+        self.assertTrue(
+            prompt.startswith(
+                "Type " + direct_lab_run.FILE_SELECTED_CONFIRM_TOKEN + " to "
+            )
+        )
+        self.assertIn("Report Notes.txt", prompt)
+        self.assertIn("12345", prompt)
+        self.assertIn("a" * 64, prompt)
+
+        self.assertEqual(len(self.trial_calls), 1)
+        consent = self.trial_calls[0]["consent"]
+        self.assertIsInstance(consent, FileConsent)
+        self.assertEqual(consent.size, 12345)
+        self.assertEqual(consent.sender, "windows")
+        self.assertEqual(consent.name_hex, "Report Notes.txt".encode("ascii").hex())
+        self.assertEqual(consent.sha256, "a" * 64)
+        provider = FakeProvider.instances[0]
+        self.assertEqual(provider.kwargs["tcp_warmup_s"], 30.0)
+        self.assertEqual(len(self.probe_factory_calls), 1)
+        self.assertEqual(self.probe_factory_calls[0][1], {})
+        self.assertEqual(len(self.probes), 1)
+
+        summary = json.loads(self.outputs[-1])
+        self.assertEqual(summary["bytes"], 12345)
+        self.assertEqual(summary["sender"], "windows")
+        self.assertEqual(
+            set(summary),
+            {
+                "schema", "ok", "config", "role", "bytes", "sender",
+                "signatures_verified", "direct_counters_verified",
+                "sustained_benchmark", "qualified", "pairs",
+                "provider_observations", "p99_ms", "max_ms",
+                "max_collection_ms", "restoration_verified",
+                "cleanup_verified",
+            },
+        )
+        text = "\n".join(self.outputs)
+        for secret in (
+            ADB, APK, SERIAL, RADIO_REF, LIVENESS_REF, AEP,
+            str(self.ledger_path), self.tmp.name, "Report Notes.txt",
+            "a" * 64,
+        ):
+            self.assertNotIn(secret, text)
+        self.assertEqual(self.ledger_path.read_bytes(), self.ledger_before)
+        self.assertEqual(Ledger(self.ledger_path, "B1-C").totals(), self.totals_before)
+        self.assertTrue(provider.closed)
+        self.assertTrue(FakeManager.instances[0].closed)
+
+    def test_selected_android_uses_exact_adb_command_and_no_local_file(self):
+        raw = json.dumps(
+            {
+                "version": 1,
+                "bytes": 777,
+                "name_hex": "x.txt".encode("ascii").hex(),
+                "sha256": "b" * 64,
+            }
+        ).encode("utf-8")
+        calls = []
+
+        def runner(argv, timeout):
+            calls.append((argv, timeout))
+            return SimpleNamespace(returncode=0, stdout=raw)
+
+        self._selected_report(777, "android")
+        with mock.patch.object(direct_selected, "_run_bounded_adb", side_effect=runner):
+            rc = self._main_selected(self._selected_answers(sender="android"))
+        self.assertEqual(rc, 0)
+        expected = [
+            ADB, "-d", "-s", SERIAL, "shell", "run-as",
+            "com.fastshare.app.directlab", "cat",
+            "files/direct-bridge/selection.json",
+        ]
+        self.assertEqual(len(calls), 2)
+        for argv, timeout in calls:
+            self.assertEqual(argv, expected)
+            self.assertEqual(timeout, direct_selected.READ_TIMEOUT_S)
+        consent = self.trial_calls[0]["consent"]
+        self.assertEqual(consent.size, 777)
+        self.assertEqual(consent.sender, "android")
+        self.assertEqual(consent.name_hex, "x.txt".encode("ascii").hex())
+        self.assertEqual(consent.sha256, "b" * 64)
+        summary = json.loads(self.outputs[-1])
+        self.assertEqual(summary["bytes"], 777)
+        self.assertEqual(summary["sender"], "android")
+
+    def test_selected_invalid_metadata_fails_before_monitors(self):
+        valid_name_hex = "Report Notes.txt".encode("ascii").hex()
+
+        def document(**overrides):
+            data = {
+                "version": 1,
+                "bytes": 10,
+                "name_hex": valid_name_hex,
+                "sha256": "c" * 64,
+            }
+            data.update(overrides)
+            return json.dumps(data)
+
+        duplicate = (
+            '{"version":1,"bytes":10,"name_hex":"'
+            + valid_name_hex
+            + '","sha256":"'
+            + "c" * 64
+            + '","bytes":10}'
+        )
+        cases = [
+            ("missing", None, "selection_missing"),
+            ("malformed", "{", "selection_invalid"),
+            ("duplicate", duplicate, "selection_invalid"),
+            ("version", document(version=2), "selection_version_invalid"),
+            ("zero", document(bytes=0), "selection_size_invalid"),
+            ("over_cap", document(bytes=direct_ledger.CAP + 1), "selection_size_invalid"),
+            (
+                "reserved",
+                document(name_hex="CON.txt".encode("ascii").hex()),
+                "selection_name_invalid",
+            ),
+            (
+                "fixture",
+                document(name_hex="direct-test.bin".encode("ascii").hex()),
+                "selection_name_invalid",
+            ),
+            (
+                "traversal",
+                document(name_hex="../x.txt".encode("ascii").hex()),
+                "selection_name_invalid",
+            ),
+            ("digest", document(sha256="C" * 64), "selection_digest_invalid"),
+        ]
+        path = Path(self.tmp.name) / "FastShare" / "direct-bridge" / "selection.json"
+        for label, text, code in cases:
+            with self.subTest(label=label):
+                reset_fakes()
+                self.outputs = []
+                self.focus_calls = []
+                self.calibrated_calls = []
+                self.trial_calls = []
+                self.probe_factory_calls = []
+                self.script = None
+                if text is None:
+                    if path.exists():
+                        path.unlink()
+                else:
+                    self._write_selection_raw(text)
+                with mock.patch.dict(os.environ, {"LOCALAPPDATA": self.tmp.name}):
+                    rc = self._main_selected(self._selected_answers())
+                self.assertEqual(rc, 1)
+                self.assertEqual(self.outputs[-1], "ERROR " + code)
+                self.assertEqual(self.focus_calls, [])
+                self.assertEqual(self.calibrated_calls, [])
+                self.assertEqual(self.trial_calls, [])
+                self.assertEqual(self.probe_factory_calls, [])
+                self.create_mock.assert_not_called()
+
+    def test_selected_file_approval_is_separate_and_never_auto(self):
+        self._write_selection()
+        for value in ("", "yes", direct_lab_run.FILE_CONFIRM_TOKEN):
+            with self.subTest(value=value):
+                reset_fakes()
+                self.outputs = []
+                self.focus_calls = []
+                self.calibrated_calls = []
+                self.trial_calls = []
+                self.probe_factory_calls = []
+                self.script = None
+                with mock.patch.dict(os.environ, {"LOCALAPPDATA": self.tmp.name}):
+                    rc = self._main_selected(self._selected_answers(changes={11: value}))
+                self.assertEqual(rc, 1)
+                self.assertEqual(self.outputs[-1], "ERROR file_not_confirmed")
+                self.assertEqual(self.focus_calls, [])
+                self.assertEqual(self.calibrated_calls, [])
+                self.assertEqual(self.trial_calls, [])
+                self.assertEqual(self.probe_factory_calls, [])
+                prompt = self.script.prompts[11]
+                self.assertTrue(
+                    prompt.startswith(
+                        "Type " + direct_lab_run.FILE_SELECTED_CONFIRM_TOKEN + " to "
+                    )
+                )
+                self.assertIn("Report Notes.txt", prompt)
+                self.assertIn("12345", prompt)
+                self.assertIn("a" * 64, prompt)
+
+    def test_selected_remaining_ledger_budget_is_enforced_before_monitors(self):
+        self._write_selection(size=101)
+        Ledger(self.ledger_path, "B1-C").reserve_send(
+            "android_to_windows", direct_ledger.CAP - 100
+        )
+        before = self.ledger_path.read_bytes()
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": self.tmp.name}):
+            rc = self._main_selected(self._selected_answers())
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.outputs[-1], "ERROR selection_budget_exceeded")
+        self.assertEqual(self.focus_calls, [])
+        self.assertEqual(self.calibrated_calls, [])
+        self.assertEqual(self.trial_calls, [])
+        self.assertEqual(self.probe_factory_calls, [])
+        self.assertEqual(self.ledger_path.read_bytes(), before)
+        self.assertEqual(
+            Ledger(self.ledger_path, "B1-C").totals(),
+            (direct_ledger.CAP - 100, 0),
+        )
+
+    def test_selected_exact_remaining_budget_and_exhausted_budget(self):
+        second = Path(self.tmp.name) / "ledger-second.sqlite"
+        REAL_LEDGER_CREATE(second)
+        Ledger(second, "B1-C").reserve_send(
+            "windows_to_android", direct_ledger.CAP - 100
+        )
+        self._write_selection(size=100, sha256="d" * 64)
+        self._selected_report(100, "windows")
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": self.tmp.name}):
+            rc = self._main_selected(
+                self._selected_answers(sender="windows", ledger_path=second)
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(self.outputs[-1])["bytes"], 100)
+
+        reset_fakes()
+        self.outputs = []
+        self.focus_calls = []
+        self.calibrated_calls = []
+        self.trial_calls = []
+        self.probe_factory_calls = []
+        self.script = None
+        third = Path(self.tmp.name) / "ledger-third.sqlite"
+        REAL_LEDGER_CREATE(third)
+        Ledger(third, "B1-C").reserve_send("android_to_windows", direct_ledger.CAP)
+        self._write_selection(size=1, sha256="e" * 64)
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": self.tmp.name}):
+            rc = self._main_selected(
+                self._selected_answers(sender="windows", ledger_path=third)
+            )
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.outputs[-1], "ERROR selection_budget_exceeded")
+        self.assertEqual(self.focus_calls, [])
+        self.assertEqual(self.calibrated_calls, [])
+        self.assertEqual(self.trial_calls, [])
+        self.assertEqual(self.probe_factory_calls, [])
+
+    def test_selected_metadata_rechecked_before_arming_probe_no_downgrade(self):
+        self._write_selection(name="Report Notes.txt", size=12345, sha256="a" * 64)
+        original = direct_selected.read_selected_file
+        observed = []
+
+        def changing(*args, **kwargs):
+            result = original(*args, **kwargs)
+            observed.append(result)
+            if len(observed) == 1:
+                self._write_selection(
+                    name="Report Notes.txt", size=10, sha256="b" * 64
+                )
+            return result
+
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": self.tmp.name}), mock.patch.object(
+            direct_selected, "read_selected_file", side_effect=changing
+        ):
+            rc = self._main_selected(self._selected_answers())
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.outputs[-1], "ERROR selection_changed")
+        self.assertEqual(len(observed), 2)
+        self.assertEqual(observed[0].size, 12345)
+        self.assertEqual(observed[1].size, 10)
+        self.assertEqual(len(self.calibrated_calls), 1)
+        self.assertEqual(self.probe_factory_calls, [])
+        self.assertEqual(self.probes, [])
+        self.assertEqual(self.trial_calls, [])
+        self.assertTrue(FakeProvider.instances[0].closed)
+        self.assertTrue(FakeManager.instances[0].closed)
+        self.assertTrue(FakeStreams.instances[0].closed)
+        self.assertTrue(FakeObserver.instances[0].closed)
+        text = "\n".join(self.outputs)
+        self.assertNotIn("a" * 64, text)
+        self.assertNotIn("b" * 64, text)
+
+    def test_selected_metadata_disappearing_on_recheck_blocks_probe(self):
+        path = self._write_selection()
+        original = direct_selected.read_selected_file
+        observed = []
+
+        def removing(*args, **kwargs):
+            result = original(*args, **kwargs)
+            observed.append(result)
+            if len(observed) == 1:
+                path.unlink()
+            return result
+
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": self.tmp.name}), mock.patch.object(
+            direct_selected, "read_selected_file", side_effect=removing
+        ):
+            rc = self._main_selected(self._selected_answers())
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.outputs[-1], "ERROR selection_missing")
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(self.probe_factory_calls, [])
+        self.assertEqual(self.probes, [])
+        self.assertEqual(self.trial_calls, [])
+        self.assertTrue(FakeProvider.instances[0].closed)
+        self.assertTrue(FakeStreams.instances[0].closed)
+
+    def test_selected_summary_requires_exact_approved_size(self):
+        self._write_selection(size=12345)
+        self._selected_report(12344, "windows")
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": self.tmp.name}):
+            rc = self._main_selected(self._selected_answers())
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.outputs[-1], "ERROR report_invalid")
+        self.assertTrue(FakeProvider.instances[0].closed)
+        self.assertTrue(FakeStreams.instances[0].closed)
+
+    def test_generated_file_prompt_text_is_unchanged(self):
+        self.focus_result = False
+        rc = self._main(make_answers(self.ledger_path))
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.outputs[-1], "ERROR foreground_not_observed")
+        self.assertEqual(
+            self.script.prompts[11],
+            "Type FILE-65536 to consent to one generated 65536-byte "
+            "direct-test.bin transfer: ",
+        )
+
+    def test_run_selected_returns_report_directly(self):
+        self._write_selection(size=222, sha256="f" * 64)
+        report = self._selected_report(222, "windows")
+        self.script = ScriptedInput(self._selected_answers())
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": self.tmp.name}):
+            result = direct_lab_run.run(
+                input_fn=self.script,
+                output_fn=self.outputs.append,
+                selected=True,
+            )
+        self.assertIs(result, report)
+        self.assertEqual(self.trial_calls[0]["consent"].size, 222)
+        self.assertEqual(self.trial_calls[0]["consent"].sha256, "f" * 64)
+        self.assertEqual(
+            self.outputs,
+            [
+                "Saved pairing labels (opaque): " + LABEL,
+                direct_lab_run.FOREGROUND_PROMPT,
+            ],
+        )
+
+    def test_cli_selected_flag_parsing(self):
+        self.assertIs(direct_lab_run._cli_selected([]), False)
+        self.assertIs(direct_lab_run._cli_selected(["--selected"]), True)
+        for argv in (["--other"], ["--selected", "x"], ["x", "--selected"]):
+            with self.assertRaises(direct_lab_run.LabRunError) as ctx:
+                direct_lab_run._cli_selected(argv)
+            self.assertEqual(ctx.exception.code, "cli_arguments_invalid")
 
 
 if __name__ == "__main__":
