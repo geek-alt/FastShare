@@ -381,8 +381,14 @@ fn finish(result: std::thread::Result<Result<String, BridgeError>>) -> Result<St
 }
 
 thread_local! {
+    static AUTH_ADDRESS: std::cell::RefCell<String> = Default::default();
     static AUTH_PIN: std::cell::RefCell<String> = Default::default();
     static PROOF: std::cell::RefCell<String> = Default::default();
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastshare_app_NativeBridge_authenticatedAddress(mut env: JNIEnv, _: JClass) -> jstring {
+    respond(&mut env, Ok(AUTH_ADDRESS.with(|v|v.borrow().clone())))
 }
 
 #[no_mangle]
@@ -402,6 +408,7 @@ fn save_proof(stream:&mut ftx_transport::TlsStream, id:&Identity, outcome:&Trans
 }
 
 fn reset_status() {
+    AUTH_ADDRESS.with(|v|v.borrow_mut().clear());
     AUTH_PIN.with(|v|v.borrow_mut().clear());
     PROOF.with(|v|v.borrow_mut().clear());
     PROGRESS_DONE.store(0, Ordering::SeqCst);
@@ -746,6 +753,7 @@ fn receive_on(
     let (mut stream,peer)=run_handshake_interruptible(
         move || ftx_transport::receipt::accept(stream,&signer,peers),scope,"receiver stopped"
     )?.map_err(|e|BridgeError(format!("TLS accept: {e}")))?;
+    AUTH_ADDRESS.with(|v|*v.borrow_mut()=peer_addr.ip().to_string());
     AUTH_PIN.with(|v|*v.borrow_mut()=hex32(peer));
     if scope.is_stopped() {
         fail!("receiver stopped");

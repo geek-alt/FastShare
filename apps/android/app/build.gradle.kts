@@ -21,6 +21,13 @@ android {
         release {
             isMinifyEnabled = false
         }
+        // Regular application ID and main sources only. Local update for
+        // installations already signed by the developer's Android debug key.
+        create("localUpdate") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
+        }
     }
 
     compileOptions {

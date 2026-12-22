@@ -47,6 +47,7 @@ public final class NativeBridge {
     public static native String identity(String identityDir);
     // Read on the transfer worker only: state belongs to this JNI thread.
     static native String authenticatedPin();
+    static native String authenticatedAddress();
     static native String signedReceipt();
 
     /**

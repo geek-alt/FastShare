@@ -1,0 +1,201 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Threading;
+using System.Threading.Tasks;
+using Windows.Devices.Enumeration;
+using Windows.Devices.WiFiDirect;
+using FastShare.WiFiDirect.Windows.Passive;
+
+namespace FastShare.Windows
+{
+    // One regular Send operation. Only WinRT supplies endpoints; saved LAN
+    // addresses are never candidates. The saved FastShare key authenticates TLS.
+    internal sealed class DirectSend : IDisposable
+    {
+        internal const long Limit = 100000000000L;
+        internal const int Port = 45000;
+        private readonly NativeWindowsPassiveSource network = new NativeWindowsPassiveSource();
+        private readonly NativeWindowsAssociationProvider association = new NativeWindowsAssociationProvider();
+        private readonly NativeDirectEvidenceSource evidence = new NativeDirectEvidenceSource();
+        private WiFiDirectDevice device;
+        private bool? vpn;
+        private string local, peer;
+        private int prefix;
+        private readonly Stopwatch clock = Stopwatch.StartNew();
+        private long previous = -1;
+        internal static async Task<DeviceInformation[]> Paired(CancellationToken token)
+        {
+            var records = await DeviceInformation.FindAllAsync(DirectReadiness.Query,
+                new[] { "System.Devices.Aep.IsPaired" }, DeviceInformationKind.AssociationEndpoint)
+                .AsTask(token).ConfigureAwait(false);
+            return records.Where(d => d.Id.StartsWith("WiFiDirect#", StringComparison.OrdinalIgnoreCase)
+                && d.Pairing != null && d.Pairing.IsPaired && !string.IsNullOrWhiteSpace(d.Name)).ToArray();
+        }
+
+        internal static bool ValidSize(long size) { return size >= 1 && size <= Limit; }
+
+        internal static bool ValidPair(string source, string destination, int bits)
+        {
+            return bits >= 8 && bits <= 30 && source != destination
+                && DirectLabText.IsCanonicalPrivateIPv4(source) && DirectLabText.IsCanonicalPrivateIPv4(destination)
+                && FastShareValidation.IsInSubnet(destination, source, bits);
+        }
+
+        private static int Prefix(string source)
+        {
+            foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces()) {
+                if (adapter.OperationalStatus != OperationalStatus.Up) continue;
+                foreach (var ip in adapter.GetIPProperties().UnicastAddresses) {
+                    if (ip.Address.ToString() != source || ip.IPv4Mask == null) continue;
+                    int bits = 0;
+                    bool zero = false;
+                    foreach (byte value in ip.IPv4Mask.GetAddressBytes()) {
+                        for (int i = 7; i >= 0; --i) {
+                            if ((value & (1 << i)) == 0) zero = true;
+                            else if (zero) return -1;
+                            else ++bits;
+                        }
+                    }
+                    return bits;
+                }
+            }
+            return -1;
+        }
+
+        private void Preserve()
+        {
+            long now = clock.ElapsedMilliseconds;
+            if (previous >= 0 && now - previous >= 500) throw new IOException("Network monitor stalled.");
+            previous = now;
+            var raw = network.Capture();
+            if (raw.Wifi != true || association.Observe() != true) throw new IOException("Original Wi-Fi access point unavailable.");
+            if (!vpn.HasValue) vpn = raw.Vpn;
+            if (raw.Routes != true || !vpn.HasValue || vpn != raw.Vpn) throw new IOException("Default route or VPN changed.");
+            if (raw.Tcp != true) throw new IOException("An existing TCP connection closed.");
+            if (clock.ElapsedMilliseconds - now >= 500) throw new IOException("Network sample expired.");
+        }
+
+        private bool Match(bool initial)
+        {
+            if (device == null || device.ConnectionStatus != WiFiDirectConnectionStatus.Connected) return false;
+            string source = null, destination = null;
+            foreach (var pair in device.GetConnectionEndpointPairs()) {
+                string a = pair.LocalHostName?.CanonicalName, b = pair.RemoteHostName?.CanonicalName;
+                if (a == null || b == null || !DirectLabText.IsCanonicalPrivateIPv4(a)
+                        || !DirectLabText.IsCanonicalPrivateIPv4(b)) continue;
+                if (source != null && (source != a || destination != b)) return false;
+                source = a; destination = b;
+            }
+            if (source == null || !evidence.Sample(source, destination).Healthy) return false;
+            int bits = Prefix(source);
+            if (!ValidPair(source, destination, bits)) return false;
+            if (initial) { local = source; peer = destination; prefix = bits; }
+            return source == local && destination == peer && bits == prefix;
+        }
+
+        internal async Task<TransferRequest> Connect(string id, string pin, string path, CancellationToken token)
+        {
+            if (!(await Paired(token).ConfigureAwait(false)).Any(p => p.Id == id))
+                throw new IOException("The selected Wi-Fi Direct pairing is no longer saved.");
+            for (int i = 0; i <= 8; i++) {
+                if (i > 0) await Task.Delay(250, token).ConfigureAwait(false);
+                if (!network.SelectPersistentControls(i == 8)) throw new IOException("No stable TCP connections to monitor.");
+            }
+            Preserve();
+            token.ThrowIfCancellationRequested();
+            using (var limit = CancellationTokenSource.CreateLinkedTokenSource(token)) {
+                limit.CancelAfter(TimeSpan.FromSeconds(45));
+                var pending = WiFiDirectDevice.FromIdAsync(id, new WiFiDirectConnectionParameters { GroupOwnerIntent = 0 })
+                    .AsTask(limit.Token);
+                try {
+                    while (!pending.IsCompleted) {
+                        await Task.WhenAny(pending, Task.Delay(120, limit.Token)).ConfigureAwait(false);
+                        limit.Token.ThrowIfCancellationRequested();
+                        Preserve();
+                    }
+                    device = await pending.ConfigureAwait(false);
+                    for (;;) {
+                        limit.Token.ThrowIfCancellationRequested();
+                        Preserve();
+                        if (Match(true)) break;
+                        await Task.Delay(120, limit.Token).ConfigureAwait(false);
+                    }
+                } catch {
+                    limit.Cancel();
+                    if (device == null) {
+                        try { (await pending.ConfigureAwait(false))?.Dispose(); } catch { }
+                    }
+                    throw;
+                }
+            }
+            return new TransferRequest { Kind = OperationKind.Send, Transport = TransportKind.Wifi,
+                PeerPin = pin, FilePath = path, LocalIp = local, PeerIp = peer, Port = Port,
+                // Reuse the CLI's strict source/subnet guard. No hotspot is created.
+                Offline = true, OfflinePrefix = prefix };
+        }
+
+        internal async Task Watch(CancellationToken token, Action<string> stop)
+        {
+            try {
+                while (!token.IsCancellationRequested) {
+                    Preserve();
+                    if (!Match(false)) throw new IOException("Wi-Fi Direct connection or route lost.");
+                    await Task.Delay(120, token).ConfigureAwait(false);
+                }
+            } catch (Exception e) {
+                if (!token.IsCancellationRequested)
+                    stop(e is IOException ? e.Message : "Wi-Fi Direct monitor unavailable.");
+            }
+        }
+
+        // Record a measured interval between progress reports. The last byte
+        // is held until commit, so exclude the completion event from wire rate.
+        internal sealed class Timing
+        {
+            private double prepare = -1, prepared = -1, first = -1, last = -1;
+            private long startOffset, lastOffset;
+            internal void Observe(EngineEvent value, double seconds)
+            {
+                if (value.Kind == EngineEventKind.Preparing) {
+                    if (prepare < 0) prepare = seconds;
+                    if (value.Bytes == value.TotalBytes) prepared = seconds;
+                }
+                if (value.Kind != EngineEventKind.Progress || value.Bytes >= value.TotalBytes) return;
+                if (first < 0) { first = seconds; startOffset = value.Bytes; }
+                last = seconds;
+                lastOffset = value.Bytes;
+            }
+            internal double Rate { get { return last > first ? (lastOffset - startOffset) / 1000000.0 / (last - first) : 0; } }
+            internal string Fields(double elapsed)
+            {
+                return string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "{0:F6},{1:F6},{2},{3},{4:F6},{5:F3}", prepared >= 0 ? prepared - prepare : -1,
+                    first >= 0 ? elapsed - first : -1, startOffset, lastOffset - startOffset, last - first, Rate);
+            }
+        }
+
+        internal static void Record(long bytes, double seconds, Timing timing)
+        {
+            try {
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FastShare");
+                Directory.CreateDirectory(dir);
+                string log = Path.Combine(dir, "direct-send-times.csv");
+                if (File.Exists(log) && (new FileInfo(log).Length > 262144 ||
+                        (File.GetAttributes(log) & FileAttributes.ReparsePoint) != 0)) return;
+                File.AppendAllText(log, string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "{0:O},{1},{2:F6},{3:F3},{4}\r\n", DateTime.UtcNow, bytes, seconds, bytes / 1000000.0 / seconds, timing.Fields(seconds)));
+            } catch (Exception) { /* Timing is diagnostic only. */ }
+        }
+
+        public void Dispose()
+        {
+            try { device?.Dispose(); }
+            finally { evidence.Dispose(); network.Dispose(); association.Dispose(); }
+        }
+    }
+}

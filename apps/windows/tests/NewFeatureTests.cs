@@ -20,6 +20,22 @@ namespace FastShare.Windows.Tests
 
         public static void Register(TestSuite suite)
         {
+            suite.Add("Regular Direct send: one file up to 100 GB and distinct private on-link peers", delegate {
+                Check.True(DirectSend.ValidSize(100000000000L), "100 GB");
+                Check.False(DirectSend.ValidSize(100000000001L), "over limit");
+                Check.False(DirectSend.ValidSize(0), "empty");
+                Check.True(DirectSend.ValidPair("192.168.49.2", "192.168.49.1", 24), "on link");
+                Check.False(DirectSend.ValidPair("192.168.49.2", "192.168.49.2", 24), "self");
+                Check.False(DirectSend.ValidPair("192.168.49.2", "192.168.50.1", 24), "off link");
+                Check.False(DirectSend.ValidPair("127.0.0.2", "127.0.0.1", 24), "loopback");
+            });
+            suite.Add("Direct timing excludes resumed bytes and final verification", delegate {
+                var t = new DirectSend.Timing();
+                foreach (long i in new long[] { 1, 2, 3 })
+                    t.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = i * 1000000000L,
+                        TotalBytes = 3000000000L }, i == 3 ? 90 : i * 10);
+                Check.True(t.Rate == 100.0, "progress window");
+            });
             RegisterProgress(suite);
             RegisterPairing(suite);
             RegisterDevices(suite);

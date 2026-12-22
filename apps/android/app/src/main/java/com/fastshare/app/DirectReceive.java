@@ -1,0 +1,275 @@
+package com.fastshare.app;
+
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.TrafficStats;
+import android.net.wifi.p2p.WifiP2pGroup;
+import android.net.wifi.p2p.WifiP2pInfo;
+import android.net.wifi.p2p.WifiP2pManager;
+import android.os.Build;
+import android.os.HandlerThread;
+import android.os.SystemClock;
+import java.io.IOException;
+import java.net.Inet4Address;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/** Single user-approved group, owned by a regular receive worker. No hotspot or network binding. */
+@SuppressLint("MissingPermission")
+final class DirectReceive implements AutoCloseable {
+    static final int PORT = 45000;
+    static final long FILE_LIMIT = 100_000_000_000L;
+    private final Context app;
+    private final AtomicBoolean stopped = new AtomicBoolean();
+    private final HandlerThread callbacks = new HandlerThread("FastShare-P2P");
+    private WifiP2pManager manager;
+    private WifiP2pManager.Channel channel;
+    private ConnectivityManager connectivity;
+    private Network original, station;
+    private String defaultPath, wifiPath, groupKey;
+    private long mobileRx, mobileTx, started;
+    private boolean created;
+    private volatile boolean closing;
+    private volatile String failure;
+    private volatile long lastGood;
+    private Thread monitor;
+    String address;
+    int prefix;
+
+    DirectReceive(Context context) { app = context.getApplicationContext(); }
+
+    static boolean accepts(long files, long bytes, boolean joined) {
+        return joined && files == 1 && bytes > 0 && bytes <= FILE_LIMIT;
+    }
+
+    private static void require(boolean value, String reason) throws IOException {
+        if (!value) throw new IOException(reason);
+    }
+
+    private String path(Network network, boolean wifi) throws IOException {
+        NetworkCapabilities caps = connectivity.getNetworkCapabilities(network);
+        LinkProperties link = connectivity.getLinkProperties(network);
+        require(caps != null && link != null && link.getInterfaceName() != null
+                && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                && !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                && (!wifi || (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))), "Wi-Fi or VPN unavailable");
+        ArrayList<String> defaults = new ArrayList<>();
+        for (android.net.RouteInfo route : link.getRoutes()) {
+            if (route.isDefaultRoute()) defaults.add(route.toString());
+        }
+        require(!defaults.isEmpty(), "Default route unavailable");
+        Collections.sort(defaults);
+        return link.getInterfaceName() + ":" + caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) + defaults;
+    }
+
+    @SuppressWarnings("deprecation")
+    private void baseline() throws IOException {
+        connectivity = app.getSystemService(ConnectivityManager.class);
+        require(connectivity != null, "Network service unavailable");
+        original = connectivity.getActiveNetwork();
+        require(original != null, "No active internet connection");
+        defaultPath = path(original, false);
+        for (Network candidate : connectivity.getAllNetworks()) {
+            NetworkCapabilities caps = connectivity.getNetworkCapabilities(candidate);
+            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                require(station == null, "Ambiguous Wi-Fi connection");
+                station = candidate;
+            }
+        }
+        require(station != null, "No validated Wi-Fi connection");
+        wifiPath = path(station, true);
+        mobileRx = TrafficStats.getMobileRxBytes();
+        mobileTx = TrafficStats.getMobileTxBytes();
+        require(mobileRx >= 0 && mobileTx >= 0, "Mobile counters unavailable");
+    }
+
+    private void guard() throws IOException {
+        require(!stopped.get() && !closing, "Wi-Fi Direct stopped");
+        require(SystemClock.elapsedRealtime() - started < 3600000L, "Wi-Fi Direct session expired");
+        require(original.equals(connectivity.getActiveNetwork()) && defaultPath.equals(path(original, false))
+                && wifiPath.equals(path(station, true)), "Wi-Fi or VPN route changed");
+        require(mobileRx == TrafficStats.getMobileRxBytes() && mobileTx == TrafficStats.getMobileTxBytes(),
+                "Mobile traffic changed");
+    }
+
+    private WifiP2pGroup group() throws Exception {
+        CompletableFuture<WifiP2pGroup> result = new CompletableFuture<>();
+        manager.requestGroupInfo(channel, result::complete);
+        return result.get(1500, TimeUnit.MILLISECONDS);
+    }
+
+    private WifiP2pInfo info() throws Exception {
+        CompletableFuture<WifiP2pInfo> result = new CompletableFuture<>();
+        manager.requestConnectionInfo(channel, result::complete);
+        return result.get(1500, TimeUnit.MILLISECONDS);
+    }
+
+    private static String key(WifiP2pGroup group) {
+        return group.getInterface() + ":" + group.getNetworkName();
+    }
+
+    private void groupAction(boolean create) throws Exception {
+        CompletableFuture<Integer> result = new CompletableFuture<>();
+        WifiP2pManager.ActionListener callback = new WifiP2pManager.ActionListener() {
+            @Override public void onSuccess() { result.complete(-1); }
+            @Override public void onFailure(int reason) { result.complete(reason); }
+        };
+        if (create) manager.createGroup(channel, callback);
+        else manager.removeGroup(channel, callback);
+        int reason = result.get(8, TimeUnit.SECONDS);
+        require(reason == -1, "Wi-Fi Direct " + (create ? "creation" : "cleanup") + " failed (" + reason + ")");
+    }
+
+    void open() throws Exception {
+        require(Build.VERSION.SDK_INT >= 35, "Wi-Fi Direct requires Android 15 or later");
+        started = SystemClock.elapsedRealtime();
+        baseline();
+        callbacks.start();
+        manager = app.getSystemService(WifiP2pManager.class);
+        require(manager != null, "Wi-Fi Direct unavailable");
+        channel = manager.initialize(app, callbacks.getLooper(), () -> abort("Wi-Fi Direct channel lost"));
+        require(channel != null, "Wi-Fi Direct unavailable");
+        WifiP2pInfo prior = info();
+        require(prior != null && !prior.groupFormed && group() == null, "An existing Direct group is active");
+        guard();
+        groupAction(true);
+        created = true;
+        while (SystemClock.elapsedRealtime() - started < 20000L) {
+            guard();
+            WifiP2pGroup g = group();
+            WifiP2pInfo state = info();
+            if (g != null && g.isGroupOwner() && state != null && state.groupFormed && state.isGroupOwner
+                    && state.groupOwnerAddress instanceof Inet4Address && state.groupOwnerAddress.isSiteLocalAddress()) {
+                groupKey = key(g);
+                NetworkInterface nic = NetworkInterface.getByName(g.getInterface());
+                if (nic != null && nic.isUp() && !nic.isLoopback()) {
+                    for (InterfaceAddress binding : nic.getInterfaceAddresses()) {
+                        if (!state.groupOwnerAddress.equals(binding.getAddress())) continue;
+                        interfaceIndex = nic.getIndex();
+                        require(interfaceIndex > 0, "Invalid Direct interface");
+                        prefix = binding.getNetworkPrefixLength();
+                        require(prefix >= 8 && prefix <= 30, "Invalid Direct subnet");
+                        address = binding.getAddress().getHostAddress();
+                        guard();
+                        lastGood = SystemClock.elapsedRealtime();
+                        monitor = new Thread(this::watch, "FastShare-Direct-watch");
+                        monitor.start();
+                        return;
+                    }
+                }
+            }
+            Thread.sleep(150);
+        }
+        throw new IOException("No Wi-Fi Direct owner address");
+    }
+
+    private volatile boolean joined;
+    private volatile String peer;
+    private String clientKey;
+    private int interfaceIndex;
+    private void watch() {
+        try {
+            while (!closing && !stopped.get()) {
+                guard();
+                WifiP2pGroup g = group();
+                require(g != null && g.isGroupOwner() && groupKey.equals(key(g)), "Direct group changed");
+                int clients = g.getClientList().size();
+                require(clients <= 1 && (!joined || clients == 1), "Direct peer changed");
+                require(clients == 1 || SystemClock.elapsedRealtime() - started < 120000, "No PC joined in two minutes");
+                NetworkInterface nic = NetworkInterface.getByName(g.getInterface());
+                require(nic != null && nic.getIndex() == interfaceIndex && nic.isUp() && nic.getInterfaceAddresses().stream().anyMatch(a ->
+                        address.equals(a.getAddress().getHostAddress()) && prefix == a.getNetworkPrefixLength()),
+                        "Direct address changed");
+                boolean ready = false;
+                if (clients == 1 && Build.VERSION.SDK_INT >= 35) {
+                    android.net.wifi.p2p.WifiP2pDevice client = g.getClientList().iterator().next();
+                    java.net.InetAddress ip = client.getIpAddress();
+                    if (client.status == android.net.wifi.p2p.WifiP2pDevice.CONNECTED
+                            && ip instanceof Inet4Address && ip.isSiteLocalAddress()) {
+                        require(!address.equals(ip.getHostAddress()) && client.deviceAddress != null,
+                                "Invalid Direct peer");
+                        String identity = client.deviceAddress + ":" + ip.getHostAddress();
+                        require(clientKey == null || identity.equals(clientKey), "Direct peer replaced");
+                        // UDP connect asks the OS for its preferred source; no datagram is sent.
+                        try (java.net.DatagramSocket route = new java.net.DatagramSocket()) {
+                            route.connect(ip, PORT);
+                            require(address.equals(route.getLocalAddress().getHostAddress()),
+                                    "OS route does not use Wi-Fi Direct");
+                        }
+                        clientKey = identity;
+                        peer = ip.getHostAddress();
+                        ready = true;
+                    }
+                }
+                require(ready || !joined, "Direct peer address lost");
+                require(ready || SystemClock.elapsedRealtime() - started < 120000, "No verified PC address");
+                joined = ready;
+                lastGood = SystemClock.elapsedRealtime();
+                Thread.sleep(200);
+            }
+        } catch (Exception e) {
+            if (!closing) abort(e instanceof IOException ? e.getMessage() : "Direct monitoring stopped");
+        }
+    }
+
+    boolean canAccept(long files, long bytes) {
+        return !stopped.get() && SystemClock.elapsedRealtime() - lastGood < 500
+                && accepts(files, bytes, joined) && peer != null && peer.equals(NativeBridge.authenticatedAddress());
+    }
+
+    boolean stopped() { return stopped.get(); }
+    String failure() { return failure; }
+
+    void abort(String reason) {
+        if (stopped.compareAndSet(false, true)) {
+            failure = reason;
+            NativeBridge.stopOffline();
+            // The JNI listener resets its stop flag on entry. Cover cancellation
+            // racing that reset until this worker reaches close().
+            if (monitor != null) {
+                new Thread(() -> {
+                    while (!closing) {
+                        NativeBridge.stopOffline();
+                        try { Thread.sleep(100); } catch (InterruptedException done) { return; }
+                    }
+                }, "FastShare-Direct-stop").start();
+            }
+        }
+    }
+
+    @Override public void close() {
+        closing = true;
+        if (monitor != null) monitor.interrupt();
+        try {
+            if (created) {
+                // Allow the sender to finish processing the final TLS receipt.
+                if (joined && !stopped.get()) Thread.sleep(500);
+                WifiP2pGroup current = group();
+                if (current != null) {
+                    require(groupKey != null && current.isGroupOwner() && groupKey.equals(key(current)),
+                            "Cannot confirm ownership");
+                    groupAction(false);
+                    for (int i = 0; i < 12 && group() != null; i++) Thread.sleep(100);
+                    require(group() == null, "Group still present");
+                }
+            }
+        } catch (Exception error) {
+            failure = "Check Wi-Fi Direct settings: group cleanup could not be verified";
+        } finally {
+            if (channel != null && Build.VERSION.SDK_INT >= 27) channel.close();
+            callbacks.quitSafely();
+        }
+    }
+}

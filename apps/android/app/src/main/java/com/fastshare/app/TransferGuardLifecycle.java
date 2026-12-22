@@ -12,6 +12,8 @@ final class TransferGuardLifecycle {
 
     private State state = State.IDLE;
 
+    synchronized boolean active() { return state == State.ACTIVE; }
+
     synchronized void starting() {
         state = State.STARTING;
     }

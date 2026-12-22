@@ -1422,6 +1422,8 @@ public class MainActivity extends Activity {
                         detail = "Listening on 127.0.0.1:9440 over USB — waiting for "
                                 + (selectedPeer == null ? "the paired PC" : selectedPeer.name)
                                 + " to connect…";
+                    } else if (directReceiver != null) {
+                        detail = "Wi-Fi Direct: waiting for " + targetName + " on port 45000";
                     } else if (activeReceiveOffline) {
                         detail = "Listening on Offline Wi-Fi (" + activeTransferDestination
                                 + ") — waiting for "
@@ -2737,6 +2739,12 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         wifiDirectLp.topMargin = dp(10);
         advancedContent.addView(wifiDirectCheckButton, wifiDirectLp);
+        directReceiveButton = FastShareUi.quietButton(this, "Receive via Wi-Fi Direct",
+                FastShareUi.PRIMARY, FastShareUi.PRIMARY_PRESSED);
+        directReceiveButton.setOnClickListener(v -> reviewDirectReceive());
+        directReceiveButton.setVisibility(View.GONE);
+        advancedContent.addView(directReceiveButton, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout.LayoutParams contentLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -4068,6 +4076,10 @@ public class MainActivity extends Activity {
             // Readiness is offered only in normal Wi-Fi Advanced, never USB or Offline Wi-Fi.
             int visibility = connectionMode == ConnectionMode.LAN && !offlineSessionBusy()
                     ? View.VISIBLE : View.GONE;
+            if (directReceiveButton != null) {
+                directReceiveButton.setVisibility(!send && Build.VERSION.SDK_INT >= 35 ? visibility : View.GONE);
+                directReceiveButton.setEnabled(!isModeSwitchBlocked());
+            }
             if (wifiDirectCheckButton.getVisibility() != visibility) {
                 wifiDirectCheckButton.setVisibility(visibility);
             }
@@ -7193,6 +7205,10 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == REQUEST_DIRECT_RECEIVE) {
+            toast("Tap Receive via Wi-Fi Direct again to review the connection");
+            return;
+        }
         if (requestCode == REQUEST_DIRECT_STATION) {
             if (!pendingStation) return;
             if (!stationAllowed()) {
@@ -8188,6 +8204,43 @@ public class MainActivity extends Activity {
     }
 
     /** Regular GUI entry: every incoming offer needs explicit on-screen Accept. */
+    private static final int REQUEST_DIRECT_RECEIVE = 1041;
+    private Button directReceiveButton;
+    private volatile DirectReceive directReceiver;
+
+    private void reviewDirectReceive() {
+        if (isModeSwitchBlocked() || currentMode != MODE_RECEIVE || connectionMode != ConnectionMode.LAN) return;
+        if (selectedPeer == null || !validPin(selectedPeer.pin)) {
+            toast("Select the saved PC under Receive from first");
+            return;
+        }
+        List<String> needed = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (checkSelfPermission(NEARBY_WIFI_PERMISSION) != PackageManager.PERMISSION_GRANTED)
+                needed.add(NEARBY_WIFI_PERMISSION);
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                needed.add(Manifest.permission.POST_NOTIFICATIONS);
+        } else if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+            needed.add(Manifest.permission.ACCESS_FINE_LOCATION);
+        }
+        if (Build.VERSION.SDK_INT >= 37 && checkSelfPermission(LOCAL_NETWORK_PERMISSION) != PackageManager.PERMISSION_GRANTED)
+            needed.add(LOCAL_NETWORK_PERMISSION);
+        if (!needed.isEmpty()) {
+            requestPermissions(needed.toArray(new String[0]), REQUEST_DIRECT_RECEIVE);
+            return;
+        }
+        String pin = selectedPeer.pin;
+        new AlertDialog.Builder(this).setTitle("Receive via Wi-Fi Direct?")
+                .setMessage("Allow one file from " + selectedPeer.name + ". This phone will create a temporary Wi-Fi Direct group. On the PC, choose Send via Wi-Fi Direct within two minutes. Approve only that PC.\n\nFastShare checks Wi-Fi, default routes and mobile usage locally for up to one hour. No external probes or hotspot. You can stop at any time.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Create group", (dialog, which) -> {
+                    if (!isModeSwitchBlocked() && currentMode == MODE_RECEIVE && connectionMode == ConnectionMode.LAN
+                            && selectedPeer != null && pin.equals(selectedPeer.pin) && pin.equals(effectivePin())) {
+                        startReceivingInternal(true, false, new DirectReceive(this));
+                    }
+                }).show();
+    }
     private void startGuiReceiving() {
         startReceivingInternal(true);
     }
@@ -8197,6 +8250,12 @@ public class MainActivity extends Activity {
     }
 
     private void startReceivingInternal(boolean requireApproval, boolean anyTrusted) {
+        startReceivingInternal(requireApproval, anyTrusted, null);
+    }
+
+    private void startReceivingInternal(boolean requireApproval, boolean anyTrusted, DirectReceive direct) {
+        if (direct != null && (!requireApproval || anyTrusted || connectionMode != ConnectionMode.LAN
+                || isOfflineActive() || selectedPeer == null)) return;
         if (receiving) {
             return;
         }
@@ -8258,7 +8317,9 @@ public class MainActivity extends Activity {
             return;
         }
         int port;
-        if (usb) {
+        if (direct != null) {
+            port = DirectReceive.PORT;
+        } else if (usb) {
             // USB receive is fixed to the loopback bridge port; the LAN port field is hidden.
             port = ConnectionMode.USB_PORT;
         } else {
@@ -8325,9 +8386,10 @@ public class MainActivity extends Activity {
         // Otherwise the regular GUI LAN receiver registers _fastshare._tcp only for the
         // explicit bounded "Receive nearby" one-tap session; USB never advertises; the
         // legacy ADB harness receive path keeps its original advertise behaviour.
-        final boolean advertiseOnLan = !offline && ConnectionMode.shouldAdvertise(
+        final boolean advertiseOnLan = direct == null && !offline && ConnectionMode.shouldAdvertise(
                 connectionMode, requireApproval, visibleNearby);
         activeReceiveAdvertised = advertiseOnLan;
+        directReceiver = direct;
         activeReceiveOffline = offline;
         final String offlineLocalIp = offline ? offlineHotspot.localIp() : null;
         final int offlinePrefix = offline ? offlineHotspot.prefixLength() : -1;
@@ -8336,7 +8398,9 @@ public class MainActivity extends Activity {
         refreshDeviceUi();
         updateFooterAction();
         updateModeTabsEnabled();
-        if (usb) {
+        if (direct != null) {
+            status("Preparing Wi-Fi Direct. Wait for the group before connecting from Windows.");
+        } else if (usb) {
             status("USB receiver started — live progress shown above.");
         } else if (offline) {
             status("Offline Wi-Fi receiver started — live progress shown above.");
@@ -8379,7 +8443,25 @@ public class MainActivity extends Activity {
                 }
                 String output;
                 try {
-                    if (offline) {
+                    if (direct != null) {
+                        for (int i = 0; i < 50 && !direct.stopped()
+                                && !TransferGuardService.LIFECYCLE.active(); i++) Thread.sleep(100);
+                        if (!TransferGuardService.LIFECYCLE.active() || direct.stopped())
+                            throw new IOException("Background transfer service unavailable or stopped");
+                        direct.open();
+                        runOnUiThread(() -> {
+                            if (directReceiver == direct && !direct.stopped())
+                                status("Wi-Fi Direct group ready. On the PC, choose Send via Wi-Fi Direct.");
+                        });
+                        if (direct.stopped()) throw new IOException("Direct receive stopped");
+                        // The regular guarded JNI listener binds the exact local address,
+                        // checks the peer subnet and requires a pinned, approved offer.
+                        output = NativeBridge.receiveOffline(direct.address, direct.prefix, receivePort,
+                                outDir.getAbsolutePath(), identityDir, journalPath, senderPin,
+                                (firstName, count, bytes) -> direct.canAccept(count, bytes)
+                                        && requestOfferConfirmation(offerGen, senderPin, firstName, count, bytes)
+                                        && direct.canAccept(count, bytes));
+                    } else if (offline) {
                         // Offline Wi-Fi host receive: explicit hotspot local IP/prefix via
                         // receiveOffline. Regular GUI always requires Accept/Decline via the
                         // callback; the ADB harness path keeps its legacy accept-all callback.
@@ -8406,22 +8488,25 @@ public class MainActivity extends Activity {
                 } catch (Throwable error) {
                     output = "ERR\n" + describe(error);
                 } finally {
+                    if (direct != null) direct.close();
                     releaseCpuLock();
                     if (!usb) {
                         releaseWifiLock();
                     }
                     stopGuard();
                 }
-                final String result = output;
+                final String result = direct != null && direct.failure() != null
+                        ? "ERR\n" + direct.failure() : output;
                 if (advertiseOnLan) {
                     discovery.stopAdvertising();
                 }
                 // Parsing and filesystem verification run here, off the UI thread.
                 final ReceiveVerification verification = verifyReceiveOutput(result, outDir);
                 String proof = NativeBridge.signedReceipt();
-                runOnUiThread(() -> { currentProof = proof; finishReceive(result, outDir, verification); });
+                runOnUiThread(() -> { directReceiver = null; currentProof = proof; finishReceive(result, outDir, verification); });
             });
         } catch (RejectedExecutionException error) {
+            directReceiver = null;
             receiving = false;
             stoppingReceive = false;
             activeReceiveUsb = false;
@@ -8472,6 +8557,7 @@ public class MainActivity extends Activity {
             return;
         }
         stoppingReceive = true;
+        if (directReceiver != null) directReceiver.abort("Wi-Fi Direct stopped");
         if (offerActive && !offerCancelled) {
             // Stopping while an Accept/Decline dialog is pending declines the offer.
             declineOffer(offerGeneration, "Receiver stopped — no file was received.", null);
@@ -9879,6 +9965,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (directReceiver != null) directReceiver.abort("Receiver closed");
         cleanupForDestroy();
         super.onDestroy();
     }

@@ -11,7 +11,7 @@ namespace FastShare.Windows
     internal static class DirectReadiness
     {
         // A saved association may have no enabled device interface. Do not select by display name.
-        private const string Query = "System.Devices.Aep.ProtocolId:=\"{0407d24e-53de-4c9a-9ba1-9ced54641188}\" AND System.Devices.Aep.IsPaired:=System.StructuredQueryType.Boolean#True";
+        internal const string Query = "System.Devices.Aep.ProtocolId:=\"{0407d24e-53de-4c9a-9ba1-9ced54641188}\" AND System.Devices.Aep.IsPaired:=System.StructuredQueryType.Boolean#True";
 
         private static async Task<Tuple<int,int>> SavedAsync(CancellationToken token)
         {
