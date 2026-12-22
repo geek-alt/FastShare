@@ -1091,10 +1091,12 @@ def android_monitor_script(interval_ms: int = DEFAULT_INTERVAL_MS) -> str:
     if not _is_int(interval_ms) or not (10 <= interval_ms <= 1000):
         raise FastMonitorError("interval_ms_invalid")
     sleep_s = "%.3f" % (interval_ms / 1000.0)
+    # Android printf is a child process. Propagate its broken pipe to the
+    # shell and cap the lifetime even if adbd keeps the output pipe open.
     # No single quotes inside: shlex.quote wraps the whole script as one word.
     return (
-        "while true; do cat " + ANDROID_MONITOR_REL
-        + ' 2>/dev/null; printf "\\n"; sleep ' + sleep_s + "; done"
+        f"n={360000 // interval_ms}; while (( n-- )); do cat " + ANDROID_MONITOR_REL
+        + ' 2>/dev/null; printf "\\n" || exit 1; sleep ' + sleep_s + "; done"
     )
 
 
@@ -1144,8 +1146,8 @@ class AndroidMonitorConsumer(_ProcessLineConsumer):
         if builtin_read:
             # Android writes one compact JSON object, without a trailing LF.
             # Reset v each iteration so missing files never replay old data.
-            script = ('while true; do v=""; IFS= read -r v < ' + ANDROID_MONITOR_REL
-                      + '; printf "%%s\\n" "$v"; sleep %.3f; done' % (interval_ms / 1000.0))
+            script = (f'n={360000 // interval_ms}; while (( n-- )); do v=""; IFS= read -r v < ' + ANDROID_MONITOR_REL
+                      + '; printf "%%s\\n" "$v" || exit 1; sleep %.3f; done' % (interval_ms / 1000.0))
             self._args[-1] = shlex.quote(script)
         super().__init__(
             popen_factory=popen_factory or subprocess.Popen,

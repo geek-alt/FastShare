@@ -1582,9 +1582,12 @@ class TestAndroidConsumer(OfflineTestBase):
         script = fm.android_monitor_script(50)
         self.assertEqual(
             script,
-            'while true; do cat files/direct-bridge/monitor.json'
-            ' 2>/dev/null; printf "\\n"; sleep 0.050; done',
+            'n=7200; while (( n-- )); do cat files/direct-bridge/monitor.json'
+            ' 2>/dev/null; printf "\\n" || exit 1; sleep 0.050; done',
         )
+        fast = fm.AndroidMonitorConsumer(interval_ms=25, builtin_read=True)
+        self.assertIn("|| exit 1;", fast.args[-1])
+        self.assertIn("n=14400;", fast.args[-1])
         self.assertNotIn("'", script)
         # run-as is applied once around the whole loop in argv, not per sample.
         self.assertNotIn("run-as", script)

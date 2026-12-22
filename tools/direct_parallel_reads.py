@@ -117,7 +117,7 @@ def script(name, marker, reads=None):
             'read a rest < /proc/uptime || exit 1; '
             f'{{ {commands[name]}; }} </dev/null || exit 2; '
             'read b rest < /proc/uptime || exit 3; '
-            f'printf "\\n{marker} %s %s\\n" "$a" "$b"; done')
+            f'echo; echo {marker} "$a" "$b"; done')
 
 
 class PreservationStreams:
