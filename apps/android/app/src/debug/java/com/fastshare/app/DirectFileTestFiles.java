@@ -30,6 +30,9 @@ final class DirectFileTestFiles {
     static final String SEND_NAME = "direct-test.bin";
     static final String SEND_TMP = ".direct-test.tmp";
     static final String RECEIVE_NAME = "received";
+    static final String SELECTION_STAGING = "selection";
+    static final String SELECTED_SNAPSHOT = "selected-snapshot";
+    static final String SELECTED_SNAPSHOT_TMP = ".selected-snapshot.tmp";
     static final int PATTERN_MODULUS = 251;
     private static final int CHUNK = 8192;
 
@@ -48,6 +51,22 @@ final class DirectFileTestFiles {
         return new File(new File(root(filesDir), requireSession(session)), RECEIVE_NAME);
     }
 
+    static File selectionStagingDir(File filesDir) {
+        return new File(root(filesDir), SELECTION_STAGING);
+    }
+
+    static File stagedSnapshot(File filesDir) {
+        return new File(selectionStagingDir(filesDir), "snapshot.bin");
+    }
+
+    static File selectedSnapshot(File filesDir, String session) {
+        return new File(new File(root(filesDir), requireSession(session)), SELECTED_SNAPSHOT);
+    }
+
+    static File receivedPayload(File filesDir, String session, String expectedName) {
+        return new File(receiveDir(filesDir, session), expectedName);
+    }
+
     private static String requireSession(String session) {
         if (!DirectFileProtocol.isSession(session)) {
             throw new IllegalArgumentException("invalid_session");
@@ -55,7 +74,7 @@ final class DirectFileTestFiles {
         return session;
     }
 
-    private static Path ensurePrivateDirectory(Path path) throws IOException {
+    static Path ensurePrivateDirectory(Path path) throws IOException {
         if (Files.isSymbolicLink(path)) {
             throw new IOException("symlink_directory");
         }
@@ -202,6 +221,95 @@ final class DirectFileTestFiles {
 
     static VerifiedFixture verifyReceived(File filesDir, String session, int bytes,
             String expectedSha256, String expectedReceipt) throws IOException {
+        return verifyReceived(filesDir, session, bytes, expectedSha256, SEND_NAME,
+                expectedReceipt);
+    }
+
+    /**
+     * Selected-mode send verification: the session-owned private snapshot is
+     * re-read, its size and SHA-256 must equal the locally selected values and
+     * the verified fixture carries the validated original basename.
+     */
+    static VerifiedFixture verifySelectedSend(File filesDir, String session, int bytes,
+            String expectedSha256, String originalName) throws IOException {
+        if (!DirectFileProtocol.isSelectedName(originalName)
+                || expectedSha256 == null || !DirectFileProtocol.isLowerHex64(expectedSha256)) {
+            throw new IOException("invalid_expected_file");
+        }
+        return verifyStagedFile(selectedSnapshot(filesDir, session), bytes, expectedSha256,
+                originalName);
+    }
+
+    /** Verifies the staged selection snapshot before it is bound to a session. */
+    static VerifiedFixture verifyStagedSelection(File filesDir, int bytes,
+            String expectedSha256, String originalName) throws IOException {
+        if (!DirectFileProtocol.isSelectedName(originalName)
+                || expectedSha256 == null || !DirectFileProtocol.isLowerHex64(expectedSha256)) {
+            throw new IOException("invalid_expected_file");
+        }
+        return verifyStagedFile(stagedSnapshot(filesDir), bytes, expectedSha256, originalName);
+    }
+
+    /** Moves the staged private snapshot into the session workspace once. */
+    static void bindSelectedSnapshot(File filesDir, String session) throws IOException {
+        Path rootPath = ensurePrivateDirectory(root(filesDir).toPath());
+        Path sessionDir = ensurePrivateDirectory(rootPath.resolve(requireSession(session)));
+        Path staging = ensurePrivateDirectory(selectionStagingDir(filesDir).toPath());
+        Path source = staging.resolve("snapshot.bin");
+        Path target = sessionDir.resolve(SELECTED_SNAPSHOT);
+        Path temp = sessionDir.resolve(SELECTED_SNAPSHOT_TMP);
+        if (Files.isSymbolicLink(source)
+                || !Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("selection_snapshot_missing");
+        }
+        rejectUnsafeFile(target);
+        rejectUnsafeFile(temp);
+        if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("selection_snapshot_exists");
+        }
+        try {
+            Files.deleteIfExists(temp);
+            try {
+                Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException error) {
+                Files.move(source, target);
+            }
+        } catch (IOException error) {
+            throw new IOException("selection_bind_failed");
+        }
+        if (Files.isSymbolicLink(target)
+                || !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("selection_bind_failed");
+        }
+    }
+
+    static void deleteSelectedSnapshot(File filesDir, String session) {
+        if (filesDir == null || !DirectFileProtocol.isSession(session)) {
+            return;
+        }
+        Path sessionDir = new File(root(filesDir), session).toPath();
+        for (String name : new String[] {SELECTED_SNAPSHOT, SELECTED_SNAPSHOT_TMP}) {
+            try {
+                Files.deleteIfExists(sessionDir.resolve(name));
+            } catch (IOException ignored) {
+                // Best effort cleanup of the private selected snapshot.
+            }
+        }
+    }
+
+    /**
+     * Selected-mode receive verification: the single private payload must be
+     * named exactly the validated original basename, match the negotiated
+     * size/SHA-256 and sit beside the exact saved receipt when present.
+     */
+    static VerifiedFixture verifyReceived(File filesDir, String session, int bytes,
+            String expectedSha256, String expectedName, String expectedReceipt)
+            throws IOException {
+        boolean fixtureName = SEND_NAME.equals(expectedName);
+        if ((!fixtureName && !DirectFileProtocol.isSelectedName(expectedName))
+                || expectedSha256 == null || !DirectFileProtocol.isLowerHex64(expectedSha256)) {
+            throw new IOException("invalid_expected_file");
+        }
         File directory = receiveDir(filesDir, session);
         Path dir = directory.toPath();
         if (Files.isSymbolicLink(dir)
@@ -236,7 +344,61 @@ final class DirectFileTestFiles {
         if (receipts != null) {
             verifySavedReceipt(receipts, expectedReceipt);
         }
-        return verifySingle(payload.toFile(), bytes, expectedSha256, SEND_NAME);
+        return verifySingle(payload.toFile(), bytes, expectedSha256, expectedName);
+    }
+
+    /**
+     * Local export used only after a verified receipt: re-verifies the private
+     * payload and receipt, then copies exactly the expected bytes while
+     * hashing them again so a changed source never finishes a save.
+     */
+    static VerifiedFixture saveVerifiedReceived(File filesDir, String session, int bytes,
+            String expectedSha256, String expectedName, String expectedReceipt,
+            OutputStream out) throws IOException {
+        VerifiedFixture verified = verifyReceived(filesDir, session, bytes, expectedSha256,
+                expectedName, expectedReceipt);
+        if (out == null) {
+            throw new IOException("output_required");
+        }
+        File payload = receivedPayload(filesDir, session, expectedName);
+        Path path = payload.toPath();
+        if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("receive_file_missing");
+        }
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException error) {
+            throw new IllegalStateException("sha256_unavailable");
+        }
+        byte[] buffer = new byte[CHUNK];
+        long copied = 0L;
+        try (InputStream in = Files.newInputStream(path, StandardOpenOption.READ,
+                LinkOption.NOFOLLOW_LINKS)) {
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                copied += read;
+                if (copied > bytes) {
+                    throw new IOException("source_changed");
+                }
+                digest.update(buffer, 0, read);
+                out.write(buffer, 0, read);
+            }
+        }
+        out.flush();
+        if (copied != bytes || !expectedSha256.equals(hex(digest.digest()))) {
+            throw new IOException("source_changed");
+        }
+        return verified;
+    }
+
+    private static String hex(byte[] value) {
+        StringBuilder out = new StringBuilder(value.length * 2);
+        for (byte b : value) {
+            out.append(Character.forDigit((b >>> 4) & 0xf, 16));
+            out.append(Character.forDigit(b & 0xf, 16));
+        }
+        return out.toString();
     }
 
     /**
@@ -297,6 +459,19 @@ final class DirectFileTestFiles {
         if (expectedName != null && !expectedName.equals(file.getName())) {
             throw new IOException("unexpected_name");
         }
+        return verifyStagedFile(file, bytes, expectedSha256, file.getName());
+    }
+
+    /** Size + SHA-256 re-read for a private regular file with no path semantics. */
+    private static VerifiedFixture verifyStagedFile(File file, int bytes, String expectedSha256,
+            String displayName) throws IOException {
+        if (expectedSha256 == null || !DirectFileProtocol.isLowerHex64(expectedSha256)) {
+            throw new IOException("invalid_expected_hash");
+        }
+        Path path = file.toPath();
+        if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("not_regular_file");
+        }
         if (file.length() != (long) bytes) {
             throw new IOException("size_mismatch");
         }
@@ -304,7 +479,7 @@ final class DirectFileTestFiles {
         if (!expectedSha256.equals(actual)) {
             throw new IOException("hash_mismatch");
         }
-        return new VerifiedFixture(file.getName(), actual, file.length());
+        return new VerifiedFixture(displayName, actual, file.length());
     }
 
     private static void rejectUnsafeFile(Path path) throws IOException {

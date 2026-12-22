@@ -59,6 +59,26 @@ final class WifiDirectBridgeProtocol {
     static final String REASON_PRESERVATION_UNSAFE = "preservation_unsafe";
     static final String REASON_CLEANUP_UNVERIFIED = "cleanup_unverified";
 
+    /**
+     * True only when no radio session is active or tearing down: the debug
+     * adapter has no running session and the bridge is either unused or in a
+     * terminal state whose cleanup was verified. Local file pickers may only
+     * launch while this is true because ACTION_OPEN_DOCUMENT and
+     * ACTION_CREATE_DOCUMENT pause the foreground Activity (which aborts an
+     * active radio session).
+     */
+    static boolean radioIdleForLocalPicker(String state, boolean cleanupVerified,
+            boolean adapterRunning) {
+        if (adapterRunning) {
+            return false;
+        }
+        if (state == null) {
+            return true;
+        }
+        return cleanupVerified
+                && (STATE_STOPPED.equals(state) || STATE_ERROR.equals(state));
+    }
+
     private static final Pattern SESSION = Pattern.compile("^[0-9a-f]{32}$");
     private static final Pattern MAC = Pattern.compile("^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$");
 

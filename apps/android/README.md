@@ -13,7 +13,7 @@ Android front end for FastShare 0.6.0-dev (versionCode 11, minSdk 26, targetSdk 
 - Offers persistent Default, Red–green, Blue–yellow and High contrast color modes from the contrast icon beside **My key**.
 - Optional **No router?** local-only hotspot mode for Android 13+; 5 GHz hosting is requested on Android 16.1+ when supported and when no other network is active.
 
-Normal sharing uses the existing local Wi-Fi network. The separate debug lab can test a generated file over a supervised Wi-Fi Direct connection.
+Normal sharing uses the existing local Wi-Fi network. The separate debug lab supports [supervised Wi-Fi Direct file selection](../../docs/DIRECT-CONTROL.md#send-a-selected-file-between-windows-and-android) and a generated control.
 
 ## Debug direct-file test (debug builds only)
 
@@ -21,7 +21,7 @@ Normal sharing uses the existing local Wi-Fi network. The separate debug lab can
 the dedicated `WifiDirectFileBridge` worker. It uses app-private
 `files/direct-bridge/file-request.json` (atomically claimed once) and
 `files/direct-bridge/file-status.json` (fsynced temp file + atomic rename);
-nothing runs on the UI thread. A request has exactly the keys `session, seq,
+nothing runs on the UI thread. A generated-file request has exactly the keys `session, seq,
 op, send, local_ip, peer_ip, port, peer_pin, bytes, android_seq, windows_seq,
 issued_ms, age_ms, flags`; a reply has exactly `session, seq, result`.
 
@@ -33,7 +33,9 @@ request/android/windows sequences. `start`/`renew` pass
 Terminal, cancelled, paused or guard-lost sessions are retired and cannot be
 revived.
 
-The only payload is a generated fixture of `byte[i] = i % 251` at
+Selected-file requests also require `name_hex` and `sha256`. Choose a local document before starting a send. The receiver can export the verified private copy with the system document picker.
+
+The optional control payload is a generated fixture of `byte[i] = i % 251` at
 `files/direct-files/<session>/direct-test.bin` (send) or one offered file in
 the private empty folder `files/direct-files/<session>/received` (receive).
 A send start waits for a separate on-screen confirmation (reply `pending`)
@@ -42,11 +44,17 @@ only after all file guards pass and accepts nothing until an actual native
 `offer` appears; accepting or declining it requires the separate local
 on-screen receive buttons. Remote requests can never accept an offer.
 The screen shows progress, cancellation, the verified SHA-256 and the decoded
-receipt. Completion is reported only after re-reading the fixture and matching
+receipt. Completion is reported only after re-reading the file and matching
 its size and SHA-256 to the native `done` status. Pausing, ownership loss,
 heartbeat loss or monitor-guard loss cancels the native session off UI.
 
 The ARM64 lab APK passed a physical JNI check for temporary identities and command validation. The supervised file flow remains debug-only. The receiver displays the short payload and verification intervals when the native engine supplies them. The original verified result stays visible after successful close. See [Direct lab status](../../docs/DIRECT-CONTROL.md) for radio testing.
+
+### Selected single-file mode (debug lab only)
+
+On the same screen the local user may tap **Select single file to send (system picker)** (ACTION_OPEN_DOCUMENT) before a trial. The picker document is copied on the direct-file worker into a private, bounded snapshot (1..10,000,000 bytes) with SHA-256 while the original basename is validated against portable ASCII rules (no trailing space/dot, no Windows reserved device stems, never `direct-test.bin`). Only then is `files/direct-bridge/selection.json` published atomically as exactly `{"version":1,"bytes":int,"name_hex":str,"sha256":str}` — never a path. The selection is consumed at most once by a matching selected-mode `open`; clearing it, restarting the Activity or leaving it invalidates the staging. Generated-fixture requests are rejected while a local selection is staged, so a picked file can never be downgraded to `direct-test.bin`.
+
+Every selected-mode `file-request.json` request carries both extra keys `name_hex` (lowercase hex of the original basename) and `sha256` (64 lowercase hex), or neither. The complete selected binding opened for the session — send/receive flag, byte count, local and peer addresses, port, `name_hex` and `sha256` — must stay identical for every later operation including `start`, `renew`, `cancel` and `close`; generated mode keeps its existing rules. A selected-mode `start` is the normal command plus two final tokens `NAME_HEX SHA256`. Selected send requires the matching local selection and the two extra keys; selected receive needs no local selection and accepts only an offer whose decoded name and size match, then re-verifies the private payload named exactly the original basename alongside the exact receipt. Both local SAF pickers are blocked while the radio is active or tearing down, because either picker pauses the Activity. After a verified selected receive, an optional **Save verified received copy** button opens ACTION_CREATE_DOCUMENT only after the host's successful file `close` (reply `ok`) and verified radio shutdown/cleanup; the private verified copy stays accessible for that save afterward, and the copy re-verifies and re-hashes the private payload while writing. Remote requests can never choose a path, a URI or a save destination. The screen displays the selected name, size and hash, local consent, progress and cancel controls.
 
 ## Permissions
 

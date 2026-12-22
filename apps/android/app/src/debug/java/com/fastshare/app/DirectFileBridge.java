@@ -126,12 +126,19 @@ final class DirectFileBridge {
         /** Decimal MB/s (1,000,000 bytes) for the short receiver test; null when absent. */
         final String timingPayloadMbps;
         final String timingVerifiedMbps;
+        /** True when the session is bound to a locally selected single-file contract. */
+        final boolean selected;
+        /** Original validated basename of a selected session; null for generated mode. */
+        final String fileName;
+        /** Contract SHA-256 of a selected session; null for generated mode. */
+        final String expectedSha256;
 
         Snapshot(String phase, String result, String session, int seq, boolean send, int bytes,
                 String offerName, long progressDone, long progressTotal, String sha256,
                 String receipt, boolean verified, String errorCode, String verifiedResult,
                 long verifiedElapsedNs, long timingPayloadNs, long timingVerifiedNs,
-                String timingPayloadMbps, String timingVerifiedMbps) {
+                String timingPayloadMbps, String timingVerifiedMbps, boolean selected,
+                String fileName, String expectedSha256) {
             this.phase = phase;
             this.result = result;
             this.session = session;
@@ -151,11 +158,15 @@ final class DirectFileBridge {
             this.timingVerifiedNs = timingVerifiedNs;
             this.timingPayloadMbps = timingPayloadMbps;
             this.timingVerifiedMbps = timingVerifiedMbps;
+            this.selected = selected;
+            this.fileName = fileName;
+            this.expectedSha256 = expectedSha256;
         }
 
         static Snapshot idle() {
             return new Snapshot(PHASE_IDLE, "", null, 0, false, 0, null, 0L, 0L,
-                    null, null, false, null, null, 0L, 0L, 0L, null, null);
+                    null, null, false, null, null, 0L, 0L, 0L, null, null,
+                    false, null, null);
         }
 
         boolean same(Snapshot other) {
@@ -175,7 +186,9 @@ final class DirectFileBridge {
                     && timingPayloadNs == other.timingPayloadNs
                     && timingVerifiedNs == other.timingVerifiedNs
                     && equal(timingPayloadMbps, other.timingPayloadMbps)
-                    && equal(timingVerifiedMbps, other.timingVerifiedMbps);
+                    && equal(timingVerifiedMbps, other.timingVerifiedMbps)
+                    && selected == other.selected && equal(fileName, other.fileName)
+                    && equal(expectedSha256, other.expectedSha256);
         }
 
         private static boolean equal(Object a, Object b) {
@@ -249,6 +262,15 @@ final class DirectFileBridge {
     private int activePort;
     private String activePeerPin;
     private boolean nativeStarted;
+    private boolean selectedActive;
+    private boolean selectedSend;
+    private int selectedBytes;
+    private String selectedLocalIp;
+    private String selectedPeerIp;
+    private int selectedPort;
+    private String selectedName;
+    private String selectedNameHex;
+    private String selectedSha256;
 
     private String offerName;
     private String offerHexName;
@@ -298,6 +320,9 @@ final class DirectFileBridge {
     /** Called once on the worker before the first tick to drop a stale reply. */
     synchronized void clearStaleReply() {
         if (phase == PHASE_IDLE && sessionId == null) {
+            // Worker startup / Activity restart invalidates any staged local
+            // selection so a prior instance can never be reused.
+            DirectFileSelection.invalidate(filesDir);
             WifiDirectBridgeFiles.clearStaleFileReply(filesDir);
         }
     }
@@ -362,6 +387,11 @@ final class DirectFileBridge {
                 || !PHASE_SEND_PENDING.equals(phase)) {
             return false;
         }
+        if (!selectedActive && DirectFileSelection.hasLocalSelection(filesDir)) {
+            // Never downgrade to the generated fixture after a local pick.
+            failBeforeNativeStartLocked("selection_pending");
+            return false;
+        }
         PendingStart pending = pendingStart;
         long now = clock.elapsedRealtimeMs();
         String failure = guardFailureLocked(now, pending.androidSeq);
@@ -375,9 +405,18 @@ final class DirectFileBridge {
         }
         String path;
         try {
-            Path fixture = DirectFileTestFiles.prepareSendFixture(filesDir, sessionId,
-                    pending.bytes);
-            path = fixture.toAbsolutePath().toString();
+            if (selectedActive) {
+                // The only selected-mode payload is the session-owned private
+                // snapshot; re-read it against the negotiated name/size/hash.
+                DirectFileTestFiles.verifySelectedSend(filesDir, sessionId, pending.bytes,
+                        selectedSha256, selectedName);
+                path = DirectFileTestFiles.selectedSnapshot(filesDir, sessionId)
+                        .getAbsolutePath().toString();
+            } else {
+                Path fixture = DirectFileTestFiles.prepareSendFixture(filesDir, sessionId,
+                        pending.bytes);
+                path = fixture.toAbsolutePath().toString();
+            }
         } catch (IOException error) {
             failBeforeNativeStartLocked(safeCode(error.getMessage(), "fixture_error"));
             return false;
@@ -399,7 +438,8 @@ final class DirectFileBridge {
                 + " " + pending.localIp + " " + pending.peerIp + " " + pending.port
                 + " " + pending.peerPin + " " + pending.bytes + " "
                 + DirectFileProtocol.utf8Hex(path) + " " + pending.androidSeq + " "
-                + pending.windowsSeq + " " + effectiveAge + " " + pending.flags;
+                + pending.windowsSeq + " " + effectiveAge + " " + pending.flags
+                + (selectedActive ? " " + selectedNameHex + " " + selectedSha256 : "");
         String raw = runNative(command);
         if (DirectFileProtocol.isOk(raw)) {
             phase = PHASE_STARTING;
@@ -558,6 +598,13 @@ final class DirectFileBridge {
         if (request == null) {
             return false;
         }
+        // Once a session is bound, every request for it (including cleanup and
+        // open retries) must carry the same selected contract: both keys with
+        // identical name_hex/sha256 for selected mode, neither for generated.
+        if (sessionId != null && sessionId.equals(request.session)
+                && !matchesSessionSelection(request)) {
+            return false;
+        }
         long now = clock.elapsedRealtimeMs();
         if (DirectFileProtocol.OP_CANCEL.equals(request.op)
                 || DirectFileProtocol.OP_CLOSE.equals(request.op)) {
@@ -641,6 +688,25 @@ final class DirectFileBridge {
                 return false;
             }
         }
+        if (request.selected()) {
+            if (request.send) {
+                // Selected send requires the matching local user selection; it
+                // is consumed exactly once and its private snapshot is bound
+                // to this session before any native open call.
+                try {
+                    DirectFileSelection.consumeForSend(filesDir, request.session,
+                            request.bytes, request.nameHex, request.sha256);
+                } catch (IOException error) {
+                    DirectFileSelection.invalidate(filesDir);
+                    DirectFileTestFiles.deleteSelectedSnapshot(filesDir, request.session);
+                    return false;
+                }
+            }
+        } else if (DirectFileSelection.hasLocalSelection(filesDir)) {
+            // A locally selected send file is never silently downgraded to
+            // the generated direct-test.bin fixture.
+            return false;
+        }
         if (sessionId != null && !PHASE_CLOSED.equals(phase)) {
             // Release a terminal previous native session before opening a new
             // one; native allows only one live session and rejects reuse.
@@ -656,8 +722,7 @@ final class DirectFileBridge {
             return true;
         }
         beginNewSessionLocked(request);
-        retired = true;
-        retiredSessions.add(request.session);
+        retireCurrentLocked();
         phase = PHASE_ERROR;
         if (DirectFileProtocol.isError(raw)) {
             result = raw;
@@ -672,6 +737,15 @@ final class DirectFileBridge {
 
     private void beginNewSessionLocked(DirectFileProtocol.Request request) {
         sessionId = request.session;
+        selectedActive = request.selected();
+        selectedSend = request.send;
+        selectedBytes = request.bytes;
+        selectedLocalIp = request.localIp;
+        selectedPeerIp = request.peerIp;
+        selectedPort = request.port;
+        selectedNameHex = selectedActive ? request.nameHex : null;
+        selectedName = selectedActive ? request.selectedName() : null;
+        selectedSha256 = selectedActive ? request.sha256 : null;
         phase = PHASE_IDLE;
         result = "";
         lastRequestSeq = request.seq;
@@ -684,7 +758,7 @@ final class DirectFileBridge {
         pinResponse = null;
         pendingStart = null;
         sendActive = request.send;
-        activeBytes = 0;
+        activeBytes = selectedActive ? request.bytes : 0;
         activePort = 0;
         activePeerPin = null;
         nativeStarted = false;
@@ -698,11 +772,17 @@ final class DirectFileBridge {
     }
 
     private boolean handleStartLocked(DirectFileProtocol.Request request) {
+        if (!selectedActive && DirectFileSelection.hasLocalSelection(filesDir)) {
+            return false; // generated fixture mode is blocked by a staged local selection
+        }
         if (PHASE_OPENED.equals(phase)) {
             if (request.seq <= lastRequestSeq) {
                 return false;
             }
             if (request.send) {
+                if (selectedActive && request.bytes != selectedBytes) {
+                    return false; // selected send must match the local selection size
+                }
                 // The open pin is preserved in pinResponse until start is accepted.
                 // A send start stays pending until a separate local confirmation;
                 // nothing is sent and native start is not called before that.
@@ -804,7 +884,8 @@ final class DirectFileBridge {
                 + request.peerIp + " " + request.port + " " + request.peerPin + " "
                 + request.bytes + " " + DirectFileProtocol.utf8Hex(path) + " "
                 + request.androidSeq + " " + request.windowsSeq + " " + effectiveAge + " "
-                + request.flags);
+                + request.flags
+                + (selectedActive ? " " + selectedNameHex + " " + selectedSha256 : ""));
         if (DirectFileProtocol.isOk(raw)) {
             phase = PHASE_STARTING;
             result = DirectFileProtocol.RESULT_OK;
@@ -906,8 +987,7 @@ final class DirectFileBridge {
             String raw = runNative("close " + sessionId);
             clearPendingSecretsLocked();
             nativeStarted = false;
-            retired = true;
-            retiredSessions.add(sessionId);
+            retireCurrentLocked();
             if (DirectFileProtocol.isOk(raw)) {
                 phase = PHASE_CLOSED;
                 result = raw;
@@ -955,8 +1035,7 @@ final class DirectFileBridge {
         String raw = runNative("cancel " + sessionId);
         clearPendingSecretsLocked();
         nativeStarted = false;
-        retired = true;
-        retiredSessions.add(sessionId);
+        retireCurrentLocked();
         if (DirectFileProtocol.isOk(raw)) {
             phase = PHASE_CANCELLED;
             result = raw;
@@ -1022,7 +1101,10 @@ final class DirectFileBridge {
                     cancelActiveForProtocolErrorLocked("offer_size_mismatch");
                     return;
                 }
-                if (!DirectFileTestFiles.SEND_NAME.equals(status.offerName)) {
+                String expectedOfferName = selectedActive ? selectedName
+                        : DirectFileTestFiles.SEND_NAME;
+                if (!expectedOfferName.equals(status.offerName)
+                        || (selectedActive && !selectedNameHex.equals(status.offerHexName))) {
                     cancelActiveForProtocolErrorLocked("offer_name_mismatch");
                     return;
                 }
@@ -1068,13 +1150,27 @@ final class DirectFileBridge {
             cancelActiveForProtocolErrorLocked("verify_bytes_mismatch");
             return;
         }
+        if (selectedActive && !selectedSha256.equals(status.sha256)) {
+            // A selected trial's native done hash must equal the negotiated
+            // contract SHA-256, not merely the bytes found on disk.
+            cancelActiveForProtocolErrorLocked("verify_failed");
+            return;
+        }
         DirectFileTestFiles.VerifiedFixture verified;
         try {
-            verified = sendActive
-                    ? DirectFileTestFiles.verifySend(filesDir, sessionId, activeBytes,
-                            status.sha256)
-                    : DirectFileTestFiles.verifyReceived(filesDir, sessionId, activeBytes,
-                            status.sha256, status.receipt);
+            if (sendActive) {
+                verified = selectedActive
+                        ? DirectFileTestFiles.verifySelectedSend(filesDir, sessionId,
+                                activeBytes, selectedSha256, selectedName)
+                        : DirectFileTestFiles.verifySend(filesDir, sessionId, activeBytes,
+                                status.sha256);
+            } else {
+                verified = selectedActive
+                        ? DirectFileTestFiles.verifyReceived(filesDir, sessionId, activeBytes,
+                                selectedSha256, selectedName, status.receipt)
+                        : DirectFileTestFiles.verifyReceived(filesDir, sessionId, activeBytes,
+                                status.sha256, status.receipt);
+            }
         } catch (IOException error) {
             cancelActiveForProtocolErrorLocked("verify_failed");
             return;
@@ -1103,8 +1199,7 @@ final class DirectFileBridge {
         pendingStart = null;
         pinResponse = null;
         nativeStarted = false;
-        retired = true;
-        retiredSessions.add(sessionId);
+        retireCurrentLocked();
         commitLocked(true);
     }
 
@@ -1334,10 +1429,34 @@ final class DirectFileBridge {
         commitLocked(true);
     }
 
+    /**
+     * True when the request carries exactly the session contract bound at
+     * open. Selected mode binds the complete tuple (direction/send flag, size,
+     * local/peer IPv4, port and both selection keys) for start, renew, cancel,
+     * close and open retries. Generated mode keeps its existing rules and only
+     * rejects the selected-mode keys.
+     */
+    private boolean matchesSessionSelection(DirectFileProtocol.Request request) {
+        if (selectedActive) {
+            return request.selected() && request.send == selectedSend
+                    && request.bytes == selectedBytes
+                    && selectedLocalIp.equals(request.localIp)
+                    && selectedPeerIp.equals(request.peerIp)
+                    && request.port == selectedPort
+                    && selectedNameHex.equals(request.nameHex)
+                    && selectedSha256.equals(request.sha256);
+        }
+        return !request.selected();
+    }
+
     private void retireCurrentLocked() {
         retired = true;
         if (sessionId != null) {
             retiredSessions.add(sessionId);
+            if (selectedActive && sendActive) {
+                // The private send snapshot is single-use session material.
+                DirectFileTestFiles.deleteSelectedSnapshot(filesDir, sessionId);
+            }
         }
     }
 
@@ -1362,7 +1481,9 @@ final class DirectFileBridge {
                 sendActive, activeBytes, offerName, progressDone, progressTotal,
                 verifiedSha256, receipt, verifiedDone, errorCode, verifiedResult,
                 verifiedElapsedNs, timingPayloadNs, timingVerifiedNs,
-                timingPayloadMbps, timingVerifiedMbps);
+                timingPayloadMbps, timingVerifiedMbps, selectedActive,
+                selectedActive ? selectedName : null,
+                selectedActive ? selectedSha256 : null);
     }
 
     private String runNative(String command) {

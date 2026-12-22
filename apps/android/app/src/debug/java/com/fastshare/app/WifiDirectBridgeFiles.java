@@ -36,6 +36,10 @@ final class WifiDirectBridgeFiles {
     static final String FILE_CLAIMED = "file-request.claimed";
     static final String FILE_STATUS = "file-status.json";
     static final String FILE_STATUS_TMP = "file-status.tmp";
+    /** Local sender selection snapshot metadata, consumed once by a selected trial. */
+    static final String SELECTION = "selection.json";
+    static final String SELECTION_TMP = "selection.tmp";
+    static final String SELECTION_CLAIMED = "selection.claimed";
 
     private WifiDirectBridgeFiles() {
     }
@@ -150,12 +154,26 @@ final class WifiDirectBridgeFiles {
      * {@code file-status.json}. Readers never observe a partial reply.
      */
     static void writeFileStatus(File filesDir, String json) throws IOException {
+        writeFsyncedAtomic(filesDir, FILE_STATUS, FILE_STATUS_TMP, json, "symlink_reply");
+    }
+
+    /**
+     * Atomically publishes the local sender selection metadata: complete JSON
+     * is written and fsynced to a sibling temporary file, then renamed over
+     * {@code selection.json}. Contains no filesystem path.
+     */
+    static void writeSelection(File filesDir, String json) throws IOException {
+        writeFsyncedAtomic(filesDir, SELECTION, SELECTION_TMP, json, "symlink_selection");
+    }
+
+    private static void writeFsyncedAtomic(File filesDir, String name, String tempName,
+            String json, String symlinkError) throws IOException {
         ensureDir(filesDir);
         Path directory = dir(filesDir).toPath();
-        Path temp = directory.resolve(FILE_STATUS_TMP);
-        Path target = directory.resolve(FILE_STATUS);
+        Path temp = directory.resolve(tempName);
+        Path target = directory.resolve(name);
         if (Files.isSymbolicLink(temp) || Files.isSymbolicLink(target)) {
-            throw new IOException("symlink_reply");
+            throw new IOException(symlinkError);
         }
         byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
         try {

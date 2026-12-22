@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -48,10 +49,22 @@ final class DirectFileProtocol {
     static final String KIND_DONE = "done";
     static final String KIND_ERROR = "error";
 
+    static final String KEY_NAME_HEX = "name_hex";
+    static final String KEY_SHA256 = "sha256";
+    static final int MAX_NAME_CHARS = 120;
+
     private static final Pattern SESSION = Pattern.compile("^[0-9a-f]{32}$");
     private static final Pattern LOWER_HEX_64 = Pattern.compile("^[0-9a-f]{64}$");
     private static final Pattern LOWER_HEX = Pattern.compile("^[0-9a-f]+$");
     private static final Pattern ERROR_CODE = Pattern.compile("^[A-Za-z0-9_.-]{1,64}$");
+    // Selected-mode basenames are portable ASCII only; one leading alphanumeric,
+    // up to 120 characters total. No separators, controls or non-ASCII letters.
+    private static final Pattern SELECTED_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._ -]{0,119}");
+    private static final Set<String> RESERVED_WINDOWS_STEMS = new HashSet<>(Arrays.asList(
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"));
+    private static final String FIXTURE_NAME = "direct-test.bin";
     private static final String[] KEYS = {
             "session", "seq", "op", "send", "local_ip", "peer_ip", "port",
             "peer_pin", "bytes", "android_seq", "windows_seq", "issued_ms",
@@ -76,10 +89,15 @@ final class DirectFileProtocol {
         final long issuedMs;
         final long ageMs;
         final String flags;
+        /** Selected mode only: lowercase hex of the validated original basename. */
+        final String nameHex;
+        /** Selected mode only: 64 lowercase hex characters. */
+        final String sha256;
 
         Request(String session, int seq, String op, boolean send, String localIp,
                 String peerIp, int port, String peerPin, int bytes, long androidSeq,
-                long windowsSeq, long issuedMs, long ageMs, String flags) {
+                long windowsSeq, long issuedMs, long ageMs, String flags,
+                String nameHex, String sha256) {
             this.session = session;
             this.seq = seq;
             this.op = op;
@@ -94,6 +112,17 @@ final class DirectFileProtocol {
             this.issuedMs = issuedMs;
             this.ageMs = ageMs;
             this.flags = flags;
+            this.nameHex = nameHex;
+            this.sha256 = sha256;
+        }
+
+        boolean selected() {
+            return nameHex != null && sha256 != null;
+        }
+
+        /** Decoded original basename for a validated selected request, else null. */
+        String selectedName() {
+            return nameHex == null ? null : decodeSelectedNameHex(nameHex);
         }
     }
 
@@ -141,6 +170,45 @@ final class DirectFileProtocol {
     static boolean isLowerHex(String value) {
         return value != null && (value.isEmpty() || (value.length() % 2 == 0
                 && LOWER_HEX.matcher(value).matches()));
+    }
+
+    /**
+     * Portable selected-mode basename: ASCII full match of
+     * [A-Za-z0-9][A-Za-z0-9._ -]{0,119}, no trailing space or dot, not a
+     * Windows reserved device stem and never the generated fixture name.
+     */
+    static boolean isSelectedName(String value) {
+        if (value == null || !SELECTED_NAME.matcher(value).matches()) {
+            return false;
+        }
+        char last = value.charAt(value.length() - 1);
+        if (last == '.' || last == ' ') {
+            return false;
+        }
+        int dot = value.indexOf('.');
+        String stem = dot < 0 ? value : value.substring(0, dot);
+        int end = stem.length();
+        while (end > 0) {
+            char c = stem.charAt(end - 1);
+            if (c != ' ' && c != '.') {
+                break;
+            }
+            end--;
+        }
+        if (RESERVED_WINDOWS_STEMS.contains(stem.substring(0, end).toUpperCase(Locale.ROOT))) {
+            return false;
+        }
+        return !FIXTURE_NAME.equalsIgnoreCase(value);
+    }
+
+    /** Strictly decodes name_hex to a validated selected basename, else null. */
+    static String decodeSelectedNameHex(String hex) {
+        if (hex == null || hex.isEmpty() || hex.length() > MAX_NAME_CHARS * 2
+                || (hex.length() % 2) != 0 || !LOWER_HEX.matcher(hex).matches()) {
+            return null;
+        }
+        String name = decodeUtf8Hex(hex);
+        return name != null && isSelectedName(name) ? name : null;
     }
 
     /** Strict canonical dotted-quad IPv4: four decimal octets, no leading zeros. */
@@ -200,11 +268,29 @@ final class DirectFileProtocol {
             return null;
         }
         Map<String, Object> map = parseFlatObject(text);
-        if (map == null || map.size() != KEYS.length) {
+        if (map == null) {
+            return null;
+        }
+        boolean hasNameHex = map.containsKey(KEY_NAME_HEX);
+        boolean hasSha256 = map.containsKey(KEY_SHA256);
+        if (hasNameHex != hasSha256) {
+            return null; // selected mode carries both keys or neither
+        }
+        if (map.size() != KEYS.length + (hasNameHex ? 2 : 0)) {
             return null;
         }
         for (String key : KEYS) {
             if (!map.containsKey(key)) {
+                return null;
+            }
+        }
+        String nameHex = null;
+        String sha256 = null;
+        if (hasNameHex) {
+            nameHex = asString(map.get(KEY_NAME_HEX));
+            sha256 = asString(map.get(KEY_SHA256));
+            if (nameHex == null || sha256 == null
+                    || decodeSelectedNameHex(nameHex) == null || !isLowerHex64(sha256)) {
                 return null;
             }
         }
@@ -254,7 +340,8 @@ final class DirectFileProtocol {
         }
         return new Request(session, seq.intValue(), op, send.booleanValue(), localIp, peerIp,
                 port.intValue(), peerPin, bytes.intValue(), androidSeq.longValue(),
-                windowsSeq.longValue(), issuedMs.longValue(), ageMs.longValue(), flags);
+                windowsSeq.longValue(), issuedMs.longValue(), ageMs.longValue(), flags,
+                nameHex, sha256);
     }
 
     /** Exact reply object; only session, seq and the fixed status string. */
@@ -460,7 +547,7 @@ final class DirectFileProtocol {
         return c - 'a' + 10;
     }
 
-    private static String asString(Object value) {
+    static String asString(Object value) {
         return value instanceof String ? (String) value : null;
     }
 
@@ -468,12 +555,12 @@ final class DirectFileProtocol {
         return value instanceof Boolean ? (Boolean) value : null;
     }
 
-    private static Long asLong(Object value) {
+    static Long asLong(Object value) {
         return value instanceof Long ? (Long) value : null;
     }
 
     /** Strict flat JSON object parser: strings, true/false and integers only. */
-    private static Map<String, Object> parseFlatObject(String text) {
+    static Map<String, Object> parseFlatObject(String text) {
         int[] pos = {0};
         skipWhitespace(text, pos);
         if (!consume(text, pos, '{')) {
