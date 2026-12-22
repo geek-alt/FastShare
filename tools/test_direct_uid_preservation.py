@@ -81,6 +81,18 @@ class FreshProof:
         }
 
 
+class ManualMonotonic:
+    """Deterministic monotonic clock for LabVpnPolicy callback tests."""
+    def __init__(self, now=1000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
 class UidProviderFixture(unittest.TestCase):
     def setUp(self):
         self.android = [default_wifi_raw()]
@@ -256,6 +268,197 @@ class LabVpnPolicyTests(unittest.TestCase):
         sample[:] = [12, fresh]
         guard.wait_for_next_sample = lambda seq, timeout: (seq + 1, fresh - .3)
         self.assertEqual(policy({"platform": "android"})["status"], "unknown")
+
+    @staticmethod
+    def _policy_for_sample(sample, wait=None, *, healthy=True):
+        serial = "LABUSB123"
+        package = "com.fastshare.app.directlab"
+        from direct_fast_monitor import AndroidMonitorConsumer
+        consumer = AndroidMonitorConsumer(adb_path="adb", serial=serial)
+        guard = SimpleNamespace(
+            consumer=consumer, _clock_offset_ms=0.0, healthy=healthy,
+            current_sample=lambda: tuple(sample),
+            wait_for_next_sample=wait or (lambda seq, timeout: None),
+        )
+        manager = SimpleNamespace(guards={"android": guard})
+
+        def fake_check_output(argv, timeout=None, text=None, stderr=None):
+            if argv[-2:] == ["getprop", "ro.serialno"]:
+                return serial
+            if argv[-4:] == ["run-as", package, "id", "-u"]:
+                return UID
+            if argv[-8:] == ["cmd", "package", "list", "packages", "--user", "0", "-U", package]:
+                return f"package:{package} uid:{UID}"
+            raise AssertionError("unexpected adb command")
+
+        with patch.object(subprocess, "check_output", side_effect=fake_check_output):
+            policy = file_live.LabVpnPolicy(manager, serial=serial, adb_path="adb")
+        return policy, guard
+
+    def test_policy_264ms_stale_duplicate_waits_once_for_new_proof_without_redating(self):
+        clock = ManualMonotonic()
+        original_at = clock.now - 0.010
+        sample = [100, original_at]
+        calls = []
+
+        def wait(seq, timeout):
+            calls.append((seq, timeout))
+            clock.advance(0.020)
+            return (seq + 1, original_at + 0.050)
+
+        policy, guard = self._policy_for_sample(sample, wait)
+        with patch.object(file_live.time, "monotonic", new=clock):
+            first = policy({"platform": "android"})
+            self.assertEqual(first["status"], "observed")
+            self.assertEqual(policy.last, 100)
+            calls.clear()
+            clock.advance(0.254)  # original sample age is now 264 ms
+            result = policy({"platform": "android"})
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], 100)
+        self.assertAlmostEqual(calls[0][1], 0.150, places=9)
+        replacement_at = original_at + 0.050
+        self.assertEqual(result["status"], "observed")
+        self.assertEqual(result["policy"], "established")
+        self.assertTrue(result["target_uid_verified"])
+        self.assertEqual(result["uid"], UID)
+        self.assertEqual(result["verified_at"], replacement_at)
+        self.assertNotEqual(result["verified_at"], clock.now)
+        self.assertLess(clock.now - result["verified_at"], 0.25)
+        self.assertEqual(policy.last, 101)
+
+    def test_policy_264ms_stale_duplicate_times_out_without_counting_as_proof(self):
+        clock = ManualMonotonic()
+        original_at = clock.now - 0.010
+        sample = [100, original_at]
+        calls = []
+
+        def wait(seq, timeout):
+            calls.append((seq, timeout))
+            clock.advance(timeout)
+            return None
+
+        policy, guard = self._policy_for_sample(sample, wait)
+        with patch.object(file_live.time, "monotonic", new=clock):
+            first = policy({"platform": "android"})
+            self.assertEqual(first["status"], "observed")
+            self.assertEqual(policy.last, 100)
+            calls.clear()
+            clock.advance(0.254)  # original sample age is now 264 ms
+            result = policy({"platform": "android"})
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], 100)
+        self.assertAlmostEqual(calls[0][1], 0.150, places=9)
+        self.assertEqual(result, {"status": "unknown"})
+        self.assertEqual(policy.last, 100)
+
+    def test_policy_wait_boundaries_190_to_500_and_remaining_lifetime_cap(self):
+        def run(age, *, seq=10, last=0, healthy=True):
+            clock = ManualMonotonic()
+            sample = [seq, clock.now - age]
+            calls = []
+
+            def wait(wait_seq, timeout):
+                calls.append((wait_seq, timeout))
+                return None
+
+            policy, guard = self._policy_for_sample(sample, wait, healthy=healthy)
+            with patch.object(file_live.time, "monotonic", new=clock):
+                policy.last = last
+                result = policy({"platform": "android"})
+            return result, calls
+
+        cases = (
+            ("negative_age_no_wait", -0.001, 10, 0, True, None, "unknown"),
+            ("fresh_zero_no_wait", 0.0, 10, 0, True, None, "observed"),
+            ("below_near_expiry_no_wait", 0.189999, 10, 0, True, None, "observed"),
+            ("at_near_expiry_waits", 0.190, 10, 0, True, 0.150, "unknown"),
+            ("near_expiry_250ms_waits", 0.250, 10, 0, True, 0.150, "unknown"),
+            ("full_150ms_cap", 0.350, 10, 0, True, 0.150, "unknown"),
+            ("remaining_lifetime_cap", 0.360, 10, 0, True, 0.140, "unknown"),
+            ("remaining_short_cap", 0.499, 10, 0, True, 0.001, "unknown"),
+            ("at_500ms_no_wait", 0.500, 10, 0, True, None, "unknown"),
+            ("above_500ms_no_wait", 0.501, 10, 0, True, None, "unknown"),
+            ("duplicate_zero_waits", 0.0, 10, 10, True, 0.150, "unknown"),
+            ("duplicate_below_near_expiry_waits", 0.100, 10, 10, True, 0.150, "unknown"),
+            ("duplicate_499ms_capped", 0.499, 10, 10, True, 0.001, "unknown"),
+            ("duplicate_500ms_no_wait", 0.500, 10, 10, True, None, "unknown"),
+            ("unhealthy_duplicate_no_wait", 0.050, 10, 10, False, None, "unknown"),
+            ("rollback_before_wait_no_wait", 0.050, 9, 10, True, None, "unknown"),
+        )
+        for name, age, seq, last, healthy, expected_timeout, expected_status in cases:
+            with self.subTest(name=name):
+                result, calls = run(age, seq=seq, last=last, healthy=healthy)
+                self.assertEqual(result["status"], expected_status)
+                if expected_timeout is None:
+                    self.assertEqual(calls, [])
+                else:
+                    self.assertEqual(len(calls), 1)
+                    self.assertEqual(calls[0][0], seq)
+                    self.assertAlmostEqual(calls[0][1], expected_timeout, places=9)
+
+    def test_policy_wait_rejects_stale_replacement_rollback_unchanged_unhealthy_or_late(self):
+        scenarios = {
+            "unchanged_timestamp_advanced_seq": (0.050, 0.100, "same_at", 0.150),
+            "older_timestamp_advanced_seq": (0.050, 0.100, "older_at", 0.150),
+            "stale_replacement": (0.010, 0.254, "stale", 0.150),
+            "rollback_seq": (0.050, 0.100, "rollback", 0.150),
+            "unchanged_seq": (0.050, 0.100, "same_seq", 0.150),
+            "unhealthy_after_wait": (0.050, 0.100, "unhealthy", 0.150),
+            "wait_crosses_500ms_deadline": (0.050, 0.449, "late", 0.001),
+            "timeout_returns_none": (0.050, 0.100, "none", 0.150),
+        }
+        for name, (original_age, advance, kind, expected_timeout) in scenarios.items():
+            with self.subTest(name=name):
+                clock = ManualMonotonic()
+                original_at = clock.now - original_age
+                sample = [100, original_at]
+                calls = []
+                guard_box = {}
+
+                def wait(seq, timeout, _kind=kind, _clock=clock, _original=original_at,
+                         _calls=calls, _guard_box=guard_box):
+                    _calls.append((seq, timeout))
+                    if _kind == "same_at":
+                        _clock.advance(0.020)
+                        return (seq + 1, _original)
+                    if _kind == "older_at":
+                        _clock.advance(0.020)
+                        return (seq + 1, _original - 0.010)
+                    if _kind == "stale":
+                        _clock.advance(0.020)
+                        return (seq + 1, _original + 0.010)
+                    if _kind == "rollback":
+                        _clock.advance(0.020)
+                        return (seq - 1, _original + 0.060)
+                    if _kind == "same_seq":
+                        _clock.advance(0.020)
+                        return (seq, _original + 0.060)
+                    if _kind == "unhealthy":
+                        _guard_box["guard"].healthy = False
+                        _clock.advance(0.020)
+                        return (seq + 1, _original + 0.060)
+                    if _kind == "late":
+                        _clock.advance(0.002)
+                        return (seq + 1, _original + 0.460)
+                    if _kind == "none":
+                        _clock.advance(timeout)
+                        return None
+                    raise AssertionError("unknown scenario")
+
+                policy, guard = self._policy_for_sample(sample, wait)
+                guard_box["guard"] = guard
+                with patch.object(file_live.time, "monotonic", new=clock):
+                    first = policy({"platform": "android"})
+                    self.assertEqual(first["status"], "observed")
+                    calls.clear()
+                    clock.advance(advance)
+                    result = policy({"platform": "android"})
+                self.assertEqual(result, {"status": "unknown"})
+                self.assertEqual(policy.last, 100)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0][0], 100)
+                self.assertAlmostEqual(calls[0][1], expected_timeout, places=9)
 
 
 class UidReconciliationTests(UidProviderFixture):

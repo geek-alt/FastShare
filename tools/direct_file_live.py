@@ -80,16 +80,33 @@ class LabVpnPolicy:
         if context.get("platform") != "android":
             return {"status": "unknown"}
         sample = self.guard.current_sample()
-        # Leave time for the provider to validate the original timestamp.
-        # Only a newly published proof can replace a near-expiry frame.
-        age = time.monotonic() - sample[1] if sample else None
-        if (sample and sample[0] >= self.last and self.guard.healthy
-                and 0 <= age < .25 and (sample[0] == self.last or age >= .190)):
+        # A stale duplicate (including 264 ms) is never proof by itself. Only
+        # while the current sample is live inside its 500 ms guard lifetime
+        # may we wait once for a newly published replacement: any duplicate of
+        # the last proof, or a near-expiry frame at/after 190 ms. The wait is
+        # capped at 150 ms and cannot cross this original sample's 500 ms
+        # deadline, keeping the callback under the provider's 200 ms bound.
+        now = time.monotonic()
+        age = now - sample[1] if sample else None
+        if (sample and self.guard.healthy and sample[0] >= self.last
+                and 0 <= age < .500
+                and (sample[0] == self.last or age >= .190)):
             # The Android collector ticks every 100 ms. Allow one full tick
-            # plus the 50 ms publisher interval within the 200 ms callback.
-            previous = sample[0]
-            sample = self.guard.wait_for_next_sample(previous, .150)
-            if sample and sample[0] <= previous:
+            # plus the 50 ms publisher interval, capped by the original
+            # sample's remaining 500 ms lifetime.
+            previous_seq, previous_at = sample[0], sample[1]
+            original_deadline = previous_at + .500
+            wait_timeout = min(.150, original_deadline - now)
+            sample = self.guard.wait_for_next_sample(previous_seq, wait_timeout)
+            after_wait = time.monotonic()
+            # A replacement must advance the sequence and original timestamp,
+            # remain healthy, finish inside the original 500 ms lifetime, and
+            # be fresh at <250 ms. Never re-date verified_at to callback time.
+            if (not sample or not self.guard.healthy
+                    or after_wait >= original_deadline
+                    or sample[0] <= previous_seq or sample[0] <= self.last
+                    or sample[1] <= previous_at
+                    or not 0 <= after_wait - sample[1] < .25):
                 return {"status": "unknown"}
         if (not sample or not self.guard.healthy
                 or sample[0] <= self.last or not 0 <= time.monotonic()-sample[1] < .25):
