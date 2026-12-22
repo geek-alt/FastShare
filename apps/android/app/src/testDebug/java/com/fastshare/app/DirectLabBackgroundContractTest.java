@@ -181,4 +181,26 @@ public final class DirectLabBackgroundContractTest {
         assertFalse(gate.contains("heartbeat.isActive(nowElapsedMs)") && gate.contains(
                 "monitorStartPermitted(long"));
     }
+    @Test public void preSessionBaselinesReanchorAndFreezeAtSessionStart() throws Exception {
+        String collector = read("src/debug/java/com/fastshare/app/WifiDirectMonitorCollector.java");
+        String baselines = read("src/debug/java/com/fastshare/app/WifiDirectMonitorBaselines.java");
+        assertTrue(collector.contains("WifiDirectMonitorBaselines"));
+        assertTrue(collector.contains("baselines.reset()"));
+        assertTrue(collector.contains("baselines.isFrozen()"));
+        assertTrue("freeze must snapshot current mobile counters",
+                collector.contains("baselines.freeze(tx, rx)"));
+        assertTrue(collector.contains("baselines.mobile(tx, rx)"));
+        assertTrue(collector.contains("baselines.wifiAssociation(identityHash, wifi)"));
+        assertTrue(collector.contains("baselines.vpnAndRoutes("));
+        assertTrue(collector.contains("baselines.thermal("));
+        assertFalse("collector must not keep an unanchored pre-session mobile baseline",
+                collector.contains("baselineMobileTx"));
+        assertFalse(collector.contains("baselineWifiIdentityHash"));
+        assertFalse(collector.contains("baselineVpnHandle"));
+        assertTrue("pre-session tracking must only re-anchor while unfrozen",
+                baselines.contains("if (!frozen && validEvidence)"));
+        assertTrue(baselines.contains("if (!frozen && Boolean.TRUE.equals(wifi) && identityHash != null)"));
+        assertTrue(baselines.contains("if (!frozen) {"));
+        assertTrue(baselines.contains("if (frozen) {"));
+    }
 }

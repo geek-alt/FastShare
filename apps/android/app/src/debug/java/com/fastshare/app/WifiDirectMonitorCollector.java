@@ -31,10 +31,13 @@ import java.util.regex.Pattern;
  * callbacks registered with that thread's Handler. No permission prompt,
  * settings change, VPN probe/bypass, binding, socket or identifier logging.
  *
- * <p>Baseline values are captured lazily from explicit evidence while the
- * monitor is in service-active baseline mode; once frozen none can change.
- * Missing/redacted evidence is returned as null (unknown), never inferred
- * from mere connectivity:
+ * <p>Baseline values are captured from explicit evidence while the monitor
+ * is in read-only pre-session baseline mode. Background changes before a
+ * session starts re-anchor only from valid current evidence, so ordinary
+ * pre-session drift cannot poison readiness. At session start the baseline
+ * is frozen and snapshots the current mobile counters; once frozen none can
+ * change and any difference fails closed. Missing/redacted evidence is
+ * returned as null (unknown), never inferred from mere connectivity:
  * <ul>
  *   <li>Wi-Fi identity/association requires explicit, non-redacted SSID +
  *       BSSID + networkId; a salted in-memory hash is compared for
@@ -60,17 +63,15 @@ final class WifiDirectMonitorCollector {
     private static final Pattern MAC = Pattern.compile("^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$");
     private final Context appContext;
     private final byte[] salt = new byte[16];
-    private boolean frozen;
+    private final WifiDirectMonitorBaselines baselines = new WifiDirectMonitorBaselines();
     /** Real visible-UI telemetry callbacks (Activity resumed + window focus). */
     private volatile boolean uiResumed;
     private volatile boolean uiWindowFocused;
     private final WifiDirectLabHeartbeat heartbeat;
     private final WifiDirectBridgeCore.Clock clock;
 
-    private String baselineWifiIdentityHash;
     private Network callbackStation;
     private String callbackHash;
-    private java.util.Set<RouteInfo> vpnRoutes;
 
     synchronized void stationChanged(Network network, NetworkCapabilities cap) {
         callbackHash = null;
@@ -90,12 +91,6 @@ final class WifiDirectMonitorCollector {
             callbackHash = identityHash(info.getSSID(), info.getBSSID(), info.getNetworkId());
         }
     }
-    private boolean hasVpnBaseline;
-    private long baselineVpnHandle;
-    private int baselineThermal = -1;
-    private long baselineMobileTx = -1L;
-    private long baselineMobileRx = -1L;
-
     WifiDirectMonitorCollector(Context context, WifiDirectLabHeartbeat heartbeat,
             WifiDirectBridgeCore.Clock clock) {
         Context application = context.getApplicationContext();
@@ -112,20 +107,35 @@ final class WifiDirectMonitorCollector {
     }
 
     synchronized void resetBaseline() {
-        frozen = false;
-        baselineWifiIdentityHash = null;
+        baselines.reset();
         callbackHash = null;
         callbackStation = null;
-        vpnRoutes = null;
-        hasVpnBaseline = false;
-        baselineVpnHandle = 0L;
-        baselineThermal = -1;
-        baselineMobileTx = -1L;
-        baselineMobileRx = -1L;
     }
 
+    /**
+     * Freezes the pre-session baseline at session start. The current mobile
+     * counter pair is snapshotted here so pre-session background traffic is
+     * allowed but any later change is detected. If the counters cannot be
+     * read at freeze, the frozen mobile baseline is invalid and later samples
+     * fail closed as unknown.
+     */
     synchronized void freezeBaseline() {
-        frozen = true;
+        if (baselines.isFrozen()) {
+            return;
+        }
+        long tx = -1L;
+        long rx = -1L;
+        try {
+            long currentTx = TrafficStats.getMobileTxBytes();
+            long currentRx = TrafficStats.getMobileRxBytes();
+            if (currentTx >= 0L && currentRx >= 0L) {
+                tx = currentTx;
+                rx = currentRx;
+            }
+        } catch (RuntimeException ignored) {
+            // Unreadable counters freeze to unknown; later samples fail closed.
+        }
+        baselines.freeze(tx, rx);
     }
 
     /**
@@ -175,15 +185,7 @@ final class WifiDirectMonitorCollector {
             PowerManager pm = (PowerManager) appContext
                     .getSystemService(Context.POWER_SERVICE);
             if (Build.VERSION.SDK_INT >= 29 && pm != null) {
-                int status = pm.getCurrentThermalStatus();
-                if (status >= 0) {
-                    if (!frozen && baselineThermal < 0) {
-                        baselineThermal = status;
-                    }
-                    if (baselineThermal >= 0) {
-                        thermal = status <= baselineThermal;
-                    }
-                }
+                thermal = baselines.thermal(pm.getCurrentThermalStatus());
             }
         } catch (RuntimeException ignored) {
             thermal = null;
@@ -191,15 +193,7 @@ final class WifiDirectMonitorCollector {
         try {
             long tx = TrafficStats.getMobileTxBytes();
             long rx = TrafficStats.getMobileRxBytes();
-            if (tx >= 0L && rx >= 0L) {
-                if (!frozen && (baselineMobileTx < 0L || baselineMobileRx < 0L)) {
-                    baselineMobileTx = tx;
-                    baselineMobileRx = rx;
-                }
-                if (baselineMobileTx >= 0L && baselineMobileRx >= 0L) {
-                    mobile = tx == baselineMobileTx && rx == baselineMobileRx;
-                }
-            }
+            mobile = baselines.mobile(tx, rx);
         } catch (RuntimeException ignored) {
             mobile = null;
         }
@@ -347,19 +341,7 @@ final class WifiDirectMonitorCollector {
         if (!modern && connected && validExplicitSsid(info.getSSID()) && validExplicitBssid(info.getBSSID())) {
             identityHash = identityHash(info.getSSID(), info.getBSSID(), info.getNetworkId());
         }
-        if (!frozen && baselineWifiIdentityHash == null && identityHash != null) {
-            baselineWifiIdentityHash = identityHash;
-        }
-        Boolean association;
-        if (identityHash == null || baselineWifiIdentityHash == null) {
-            association = null;
-        } else if (!identityHash.equals(baselineWifiIdentityHash)) {
-            association = Boolean.FALSE;
-        } else if (wifi == null) {
-            association = null;
-        } else {
-            association = wifi.booleanValue();
-        }
+        Boolean association = baselines.wifiAssociation(identityHash, wifi);
         return new Boolean[]{wifi, association};
     }
 
@@ -392,35 +374,19 @@ final class WifiDirectMonitorCollector {
         if (handle <= 0L) {
             return new Boolean[]{null, null};
         }
-        if (!frozen && !hasVpnBaseline) {
-            hasVpnBaseline = true;
-            baselineVpnHandle = handle;
-        }
-        if (!hasVpnBaseline) {
-            return new Boolean[]{null, null};
-        }
-        Boolean vpn = validated && handle == baselineVpnHandle;
-        Boolean routes;
         LinkProperties lp = cm.getLinkProperties(defaultNetwork);
-        if (lp == null) {
-            routes = null;
-        } else if (!validated || !internet || handle != baselineVpnHandle) {
-            routes = Boolean.FALSE;
-        } else {
-            boolean defaultRoute = false;
-            Collection<RouteInfo> routeInfos = lp.getRoutes();
-            if (routeInfos != null) {
-                for (RouteInfo route : routeInfos) {
-                    if (route != null && route.isDefaultRoute()) {
-                        defaultRoute = true;
-                        break;
-                    }
+        Collection<RouteInfo> routeInfos = lp == null ? null : lp.getRoutes();
+        boolean defaultRoute = false;
+        if (routeInfos != null) {
+            for (RouteInfo route : routeInfos) {
+                if (route != null && route.isDefaultRoute()) {
+                    defaultRoute = true;
+                    break;
                 }
             }
-            if (defaultRoute && vpnRoutes == null && !frozen) vpnRoutes = new java.util.HashSet<>(routeInfos);
-            routes = defaultRoute && vpnRoutes != null && vpnRoutes.equals(new java.util.HashSet<>(routeInfos));
         }
-        return new Boolean[]{vpn, routes};
+        return baselines.vpnAndRoutes(true, handle, validated, internet,
+                lp != null, defaultRoute, routeInfos);
     }
 
     private static boolean validExplicitSsid(String ssid) {
