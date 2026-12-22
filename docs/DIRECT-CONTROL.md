@@ -6,6 +6,20 @@ The Rust benchmark library exposes `direct::Trial::run` for one Windows client a
 
 Before using a radio, the platform supervisor must validate explicit consent, paired peers and continuous preservation through formation, transfer and teardown. Only after independent membership and route checks may it supply a Lease, with observations on a common monotonic clock. Both sequence numbers must advance. Gaps of 500 ms, changes of route or session, preservation failures and cancellation invalidate the attempt. The caller must revoke on monitor failure, reserve 131,072 bytes once per attempt in the shared configuration ledger (10,000,000 bytes maximum including retries across both directions), and verify interface counters and cleanup. The native radio monitors, ledger and group lifecycle are not wired into this library yet. No live radio command is exposed.
 
+## Read-only recheck, 22 December 2026
+
+The OnePlus lab UID had Precise Location, Nearby devices and local network access. Windows had one exact saved paired record. There was no active group or discovery. A saved record alone cannot authenticate a FastShare peer. The passive collector had unknown station identity, app VPN policy and internet liveness, and neither app was in the foreground. No live lease was issued.
+
+With no group, both Windows and the Android lab UID selected their VPNs for the previous Direct subnet. The Android VPN had a specific exclusion for the infrastructure LAN. Group formation can change routes, so this is a baseline only. Check the actual peer again during a session. Never add a route or change an exclusion. Run `python tools/direct_uid_route.py SERIAL PEER_IPV4` to cross-check the unforced Android UID route via USB without sending traffic. A different interface still requires independent OS membership, a same-process route check, interface counters and authenticated sockets.
+
+Across 121 idle samples at approximately 250 ms intervals, two modem-related interfaces advanced while Direct was inactive. The earlier mobile-counter abort remains unexplained. Guard failures still terminate the experiment. USB loopback passed again with fresh identities, 65,536 bytes each way and an independently calculated transcript. Direct payload: zero bytes. There is no Direct speed measurement.
+
+### Attempt accounting
+
+Provision one private SQLite file outside the checkout with `direct_ledger.create(path)` before the first authorized trial. Every coordinator must use that same file. `Ledger(path, config).reserve_trial(session)` atomically charges 131,072 bytes across both directions before either socket opens. The session is a fresh 16-byte nonce; a repeated nonce is rejected. Charge only once centrally for both endpoints. For separate sends, use `reserve_send(direction, size)` before each attempt instead. A failed trial consumes its reservation. Missing, invalid or busy storage must stop the attempt. The ledger cannot detect replacement with an older copy; protect the file and reconcile any storage loss before further trials.
+
+At 80 MB/s the full 10,000,000-byte configuration allowance lasts only 125 ms of payload time. A short exchange can establish correctness; sustained throughput requires separate authorization for a longer verified transfer. Use decimal MB/s, reporting acceptance-to-verification and preparation-inclusive elapsed times separately.
+
 ## Physical control
 
 From the repository root, with an authorized USB phone:
