@@ -12,3 +12,5 @@ pub mod watch;
 mod vpn;
 #[cfg(all(windows, not(test)))]
 mod native;
+#[cfg(windows)]
+mod direct_native;

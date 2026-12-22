@@ -5,6 +5,8 @@
 //! an invitation joiner, progress polling, and a receiver stop flag. Results
 //! are plain text so the Java side needs no JSON dependency.
 
+mod direct_native;
+
 use std::io::{self, Read, Write};
 use std::net::{
     IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket,

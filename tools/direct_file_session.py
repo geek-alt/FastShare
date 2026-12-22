@@ -152,6 +152,7 @@ class FileSession:
         self.binding = self.initial = self.previous = None
         self.seq = dict.fromkeys(ENDS, 0)
         self.pins, self.results, self.started = {}, {}, set()
+        self.operations = {}
         self.closed = False
         self.last_pair = None
         self.charge = None
@@ -167,6 +168,7 @@ class FileSession:
             require(now < c.expires and 0 <= now - pair.oldest < .5 and 0 <= age < 500,
                     "expired_before_dispatch")
         self.seq[end] += 1
+        self.operations[end] = op
         e = pair.evidence[end]
         other = self.receiver if end == self.sender else self.sender
         self.channels[end].write(dict(
@@ -186,7 +188,12 @@ class FileSession:
         require(type(value) is str and len(value) <= 66000 and not value.startswith("error"),
                 "endpoint_refused")
         if reply["seq"] != self.seq[end]:
-            return None
+            # Completion can win a race against a renewal in the inbox.
+            # Only accept a final signed result for the immediately preceding
+            # command; this exception never extends a lease.
+            if not (reply["seq"] + 1 == self.seq[end] and self.operations[end] == "renew"
+                    and end in self.started and value.startswith("done ")):
+                return None
         return value
 
     def advance(self, pair):
@@ -248,7 +255,7 @@ class FileSession:
                 require(len(self.started) == 2, "premature_completion")
                 self.results[end] = status
                 continue
-            require(status == "starting" or (status == "listening" and end == self.receiver) or
+            require(status in ("starting", "pending", "ok") or (status == "listening" and end == self.receiver) or
                     re.fullmatch(r"progress [0-9]+ " + str(self.c.size), status) or
                     (end == self.receiver and status ==
                      f"offer {b'direct-test.bin'.hex()} {self.c.size}"), "unexpected_status")

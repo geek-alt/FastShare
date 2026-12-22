@@ -95,10 +95,14 @@ class Tests(unittest.TestCase):
         self.ch["windows"].result = "listening"
         self.s.advance(self.sample(4))
         self.assertEqual(self.ch["android"].commands[-1]["peer_pin"], pins["windows"])
-        for end in ENDS:
-            self.ch[end].result = done
+        self.ch["android"].result = "pending"
+        self.ch["windows"].result = "ok"
         self.s.advance(self.sample(5))
-        result = self.s.advance(self.sample(6, self.c.size))
+        for end in ENDS:
+            self.assertEqual(self.ch[end].commands[-1]["op"], "renew")
+            self.ch[end].result = done
+        self.s.advance(self.sample(6))
+        result = self.s.advance(self.sample(7, self.c.size))
         self.assertTrue(result["signatures_verified"])
         self.assertFalse(result["sustained_benchmark"])
         for end in ENDS:

@@ -18,6 +18,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 pub const EACH: usize = 65536;
+/// Maximum payload bytes a single Direct file-data-plane attempt may precharge.
+pub const FILE_BYTES_MAX: usize = 10_000_000;
 #[cfg(test)]
 pub(crate) static LOOPBACK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Maximum age of an observation on the local monotonic clock.
@@ -39,6 +41,12 @@ pub(crate) trait Supervisor: Sync {
     /// Atomically debit both directions against the same configuration ledger.
     /// No refunds on failed handshakes, retries or cancellation.
     fn reserve_pair(&self, session: [u8; 16], each: usize) -> bool;
+    /// Atomically debit one real file payload (1..=`FILE_BYTES_MAX` bytes)
+    /// against the same single-use configuration ledger. Diagnostic-only
+    /// supervisors that do not implement this fail closed.
+    fn reserve_file(&self, _session: [u8; 16], _bytes: usize) -> bool {
+        false
+    }
 }
 
 /// Issued only by the platform supervisor after checking BOTH native samples.
@@ -147,6 +155,16 @@ impl<F: FnOnce([u8; 16], usize) -> bool + Send> Supervisor for Lease<F> {
             .is_ok_and(|s| s.is_some_and(|o| o.session == session && o.valid(Instant::now())));
         valid && each == EACH && debit(session, 2 * EACH)
     }
+    fn reserve_file(&self, session: [u8; 16], bytes: usize) -> bool {
+        let Some(debit) = self.debit.lock().ok().and_then(|mut slot| slot.take()) else {
+            return false;
+        };
+        let valid = self
+            .state
+            .lock()
+            .is_ok_and(|s| s.is_some_and(|o| o.session == session && o.valid(Instant::now())));
+        valid && (1..=FILE_BYTES_MAX).contains(&bytes) && debit(session, bytes)
+    }
 }
 pub struct Trial {
     pub route: Route,
@@ -183,11 +201,11 @@ pub fn os_selected_ipv4_source(peer: SocketAddrV4) -> Result<Ipv4Addr> {
     Ok(*local.ip())
 }
 
-fn probe_os_selected_source(route: &Route) -> Result<Ipv4Addr> {
+pub(crate) fn probe_os_selected_source(route: &Route) -> Result<Ipv4Addr> {
     os_selected_ipv4_source(SocketAddrV4::new(route.peer, route.port))
 }
 
-fn validate_connected(stream: &TcpStream, route: Route, server: bool) -> Result<()> {
+pub(crate) fn validate_connected(stream: &TcpStream, route: Route, server: bool) -> Result<()> {
     let local = stream.local_addr()?;
     let peer = stream.peer_addr()?;
     let (SocketAddr::V4(local), SocketAddr::V4(peer)) = (local, peer) else {

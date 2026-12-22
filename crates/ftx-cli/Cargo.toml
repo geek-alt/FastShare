@@ -19,6 +19,7 @@ require-hybrid = ["ftx-transport/require-hybrid"]
 sha2-asm = ["ftx-core/sha2-asm"]
 
 [dependencies]
+ftx-bench = { path = "../ftx-bench" }
 anyhow.workspace = true
 clap.workspace = true
 ftx-core = { path = "../ftx-core" }

@@ -569,6 +569,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "ftx-bench",
  "ftx-core",
  "ftx-discovery",
  "ftx-pairing",
