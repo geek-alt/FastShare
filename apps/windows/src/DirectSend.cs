@@ -125,12 +125,28 @@ namespace FastShare.Windows
                         if (Match(true)) break;
                         await Task.Delay(120, limit.Token).ConfigureAwait(false);
                     }
-                } catch {
+                } catch (Exception failure) {
                     limit.Cancel();
                     if (device == null) {
                         try { (await pending.ConfigureAwait(false))?.Dispose(); } catch { }
                     }
-                    throw;
+                    if (token.IsCancellationRequested || failure is IOException) throw;
+                    // Re-read the saved record only. Windows can stop reporting
+                    // a previously paired association after a failed connection.
+                    if (device != null) { device.Dispose(); device = null; }
+                    bool? saved = null;
+                    using (var lookup = CancellationTokenSource.CreateLinkedTokenSource(token)) {
+                        lookup.CancelAfter(TimeSpan.FromSeconds(5));
+                        try { saved = (await Paired(lookup.Token).ConfigureAwait(false)).Any(p => p.Id == id); }
+                        catch (Exception) { }
+                    }
+                    token.ThrowIfCancellationRequested();
+                    string reason = saved == false
+                        ? "Windows no longer reports this Wi-Fi Direct pairing. Pair the devices in Windows before another send. Your FastShare key is unchanged."
+                        : failure is OperationCanceledException
+                            ? "Windows did not establish a verified Direct route within 45 seconds."
+                            : "Windows Wi-Fi Direct connection failed (0x" + failure.HResult.ToString("X8") + "). Check the phone group and OS pairing.";
+                    throw new IOException(reason, failure);
                 }
             }
             return new TransferRequest { Kind = OperationKind.Send, Transport = TransportKind.Wifi,

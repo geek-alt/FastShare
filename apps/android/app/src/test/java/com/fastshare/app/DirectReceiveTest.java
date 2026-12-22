@@ -3,6 +3,14 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class DirectReceiveTest {
+    @Test public void mobileIncreasesAreDiagnosticButResetsFailClosed() {
+        assertTrue(DirectReceive.countersValid(100, 404));
+        assertTrue(DirectReceive.countersValid(404, 404));
+        assertFalse(DirectReceive.countersValid(404, 403));
+        assertFalse(DirectReceive.countersValid(-1, 0));
+        assertFalse(DirectReceive.countersValid(404, -1));
+    }
+
     @Test public void acceptsOnlyJoinedSingleFileInRange() {
         assertFalse(DirectReceive.accepts(1, 123, false));
         assertFalse(DirectReceive.accepts(2, 123, true));

@@ -37,6 +37,15 @@ final class DirectReceive implements AutoCloseable {
     private Network original, station;
     private String defaultPath, wifiPath, groupKey;
     private long mobileRx, mobileTx, started;
+    private volatile long extraRx, extraTx;
+    static boolean countersValid(long initial, long current) {
+        return initial >= 0 && current >= initial;
+    }
+
+    String mobileWarning() {
+        return extraRx == 0 && extraTx == 0 ? null
+                : "Phone-wide mobile activity: " + extraRx + " bytes received, " + extraTx + " sent.";
+    }
     private boolean created;
     private volatile boolean closing;
     private volatile String failure;
@@ -61,6 +70,8 @@ final class DirectReceive implements AutoCloseable {
         require(caps != null && link != null && link.getInterfaceName() != null
                 && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                 && !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                && (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
                 && (!wifi || (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
                 && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))), "Wi-Fi or VPN unavailable");
         ArrayList<String> defaults = new ArrayList<>();
@@ -100,8 +111,14 @@ final class DirectReceive implements AutoCloseable {
         require(SystemClock.elapsedRealtime() - started < 3600000L, "Wi-Fi Direct session expired");
         require(original.equals(connectivity.getActiveNetwork()) && defaultPath.equals(path(original, false))
                 && wifiPath.equals(path(station, true)), "Wi-Fi or VPN route changed");
-        require(mobileRx == TrafficStats.getMobileRxBytes() && mobileTx == TrafficStats.getMobileTxBytes(),
-                "Mobile traffic changed");
+        long rx = TrafficStats.getMobileRxBytes(), tx = TrafficStats.getMobileTxBytes();
+        require(countersValid(mobileRx + extraRx, rx) && countersValid(mobileTx + extraTx, tx),
+                "Mobile counters reset or unavailable");
+        if (rx - mobileRx != extraRx || tx - mobileTx != extraTx) {
+            extraRx = rx - mobileRx;
+            extraTx = tx - mobileTx;
+            android.util.Log.w("FastShare", mobileWarning());
+        }
     }
 
     private WifiP2pGroup group() throws Exception {
@@ -132,6 +149,27 @@ final class DirectReceive implements AutoCloseable {
         require(reason == -1, "Wi-Fi Direct " + (create ? "creation" : "cleanup") + " failed (" + reason + ")");
     }
 
+    void removeEmptyOwnerGroup() throws Exception {
+        callbacks.start();
+        try {
+            manager = app.getSystemService(WifiP2pManager.class);
+            require(manager != null, "Wi-Fi Direct unavailable");
+            channel = manager.initialize(app, callbacks.getLooper(), null);
+            require(channel != null, "Wi-Fi Direct unavailable");
+            WifiP2pGroup first = group();
+            WifiP2pInfo state = info();
+            WifiP2pGroup current = group();
+            require(first != null && current != null && state != null && state.groupFormed
+                    && state.isGroupOwner && first.isGroupOwner() && current.isGroupOwner()
+                    && first.getClientList().isEmpty() && current.getClientList().isEmpty()
+                    && key(first).equals(key(current)), "No stable empty owner group to remove");
+            groupAction(false);
+            for (int i = 0; i < 20 && group() != null; i++) Thread.sleep(100);
+            require(group() == null, "Group removal not verified");
+        } finally {
+            close();
+        }
+    }
     void open() throws Exception {
         require(Build.VERSION.SDK_INT >= 35, "Wi-Fi Direct requires Android 15 or later");
         started = SystemClock.elapsedRealtime();
@@ -139,7 +177,7 @@ final class DirectReceive implements AutoCloseable {
         callbacks.start();
         manager = app.getSystemService(WifiP2pManager.class);
         require(manager != null, "Wi-Fi Direct unavailable");
-        channel = manager.initialize(app, callbacks.getLooper(), () -> abort("Wi-Fi Direct channel lost"));
+        channel = manager.initialize(app, callbacks.getLooper(), () -> { if (!closing) abort("Wi-Fi Direct channel lost"); });
         require(channel != null, "Wi-Fi Direct unavailable");
         WifiP2pInfo prior = info();
         require(prior != null && !prior.groupFormed && group() == null, "An existing Direct group is active");
@@ -149,10 +187,11 @@ final class DirectReceive implements AutoCloseable {
         while (SystemClock.elapsedRealtime() - started < 20000L) {
             guard();
             WifiP2pGroup g = group();
+            if (g != null && g.isGroupOwner() && groupKey == null) groupKey = key(g);
             WifiP2pInfo state = info();
             if (g != null && g.isGroupOwner() && state != null && state.groupFormed && state.isGroupOwner
                     && state.groupOwnerAddress instanceof Inet4Address && state.groupOwnerAddress.isSiteLocalAddress()) {
-                groupKey = key(g);
+                require(key(g).equals(groupKey), "Direct group changed during startup");
                 NetworkInterface nic = NetworkInterface.getByName(g.getInterface());
                 if (nic != null && nic.isUp() && !nic.isLoopback()) {
                     for (InterfaceAddress binding : nic.getInterfaceAddresses()) {
@@ -257,6 +296,14 @@ final class DirectReceive implements AutoCloseable {
                 // Allow the sender to finish processing the final TLS receipt.
                 if (joined && !stopped.get()) Thread.sleep(500);
                 WifiP2pGroup current = group();
+                if (groupKey == null) {
+                    for (int i = 0; i < 20 && current == null; i++) {
+                        Thread.sleep(100);
+                        current = group();
+                    }
+                    if (current != null && current.isGroupOwner() && current.getClientList().isEmpty())
+                        groupKey = key(current);
+                }
                 if (current != null) {
                     require(groupKey != null && current.isGroupOwner() && groupKey.equals(key(current)),
                             "Cannot confirm ownership");
@@ -266,7 +313,7 @@ final class DirectReceive implements AutoCloseable {
                 }
             }
         } catch (Exception error) {
-            failure = "Check Wi-Fi Direct settings: group cleanup could not be verified";
+            failure = (failure == null ? "" : failure + ". ") + "Group cleanup unverified. Check Wi-Fi Direct settings.";
         } finally {
             if (channel != null && Build.VERSION.SDK_INT >= 27) channel.close();
             callbacks.quitSafely();

@@ -3801,7 +3801,7 @@ public class MainActivity extends Activity {
         } else {
             chooserIllustration.setDisplayMode(FolderIllustrationView.MODE_RECEIVE);
             chooserTitleView.setText("Receive a file");
-            chooserSubtitleView.setText("Keep this screen open while waiting.");
+            chooserSubtitleView.setText(directReceiver == null ? "Keep this screen open while waiting." : "Return here to approve the file offer.");
             chooserCard.setBackground(FastShareUi.chooserSurface(this));
             chooserCard.setClickable(false);
             chooserCard.setFocusable(false);
@@ -8232,8 +8232,24 @@ public class MainActivity extends Activity {
         }
         String pin = selectedPeer.pin;
         new AlertDialog.Builder(this).setTitle("Receive via Wi-Fi Direct?")
-                .setMessage("Allow one file from " + selectedPeer.name + ". This phone will create a temporary Wi-Fi Direct group. On the PC, choose Send via Wi-Fi Direct within two minutes. Approve only that PC.\n\nFastShare checks Wi-Fi, default routes and mobile usage locally for up to one hour. No external probes or hotspot. You can stop at any time.")
+                .setMessage("Allow one file from " + selectedPeer.name + ". This phone will create a temporary Wi-Fi Direct group. On the PC, choose Send via Wi-Fi Direct within two minutes. Approve only that PC.\n\nFastShare checks Wi-Fi, default routes and mobile usage locally for up to one hour. Phone-wide mobile traffic is logged as a warning. A cellular route stops the transfer. No external probes or hotspot. You can stop at any time.")
                 .setNegativeButton("Cancel", null)
+                .setNeutralButton("Remove idle group", (dialog, which) ->
+                    new AlertDialog.Builder(this).setTitle("Remove empty Wi-Fi Direct group?")
+                        .setMessage("Only continue if this phone still hosts an unused group from your previous transfer. This also ends an empty group created by another app.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Remove group", (confirm, action) -> {
+                            if (isModeSwitchBlocked()) return;
+                            DirectReceive cleanup = new DirectReceive(this);
+                            worker.execute(() -> {
+                                try {
+                                    cleanup.removeEmptyOwnerGroup();
+                                    runOnUiThread(() -> status("Empty Wi-Fi Direct group removed."));
+                                } catch (Exception e) {
+                                    runOnUiThread(() -> status("Cannot remove group: " + describe(e)));
+                                }
+                            });
+                        }).show())
                 .setPositiveButton("Create group", (dialog, which) -> {
                     if (!isModeSwitchBlocked() && currentMode == MODE_RECEIVE && connectionMode == ConnectionMode.LAN
                             && selectedPeer != null && pin.equals(selectedPeer.pin) && pin.equals(effectivePin())) {
@@ -8503,7 +8519,12 @@ public class MainActivity extends Activity {
                 // Parsing and filesystem verification run here, off the UI thread.
                 final ReceiveVerification verification = verifyReceiveOutput(result, outDir);
                 String proof = NativeBridge.signedReceipt();
-                runOnUiThread(() -> { directReceiver = null; currentProof = proof; finishReceive(result, outDir, verification); });
+                runOnUiThread(() -> {
+                    directReceiver = null;
+                    currentProof = proof;
+                    finishReceive(result, outDir, verification);
+                    if (direct != null && direct.mobileWarning() != null) toast(direct.mobileWarning());
+                });
             });
         } catch (RejectedExecutionException error) {
             directReceiver = null;
