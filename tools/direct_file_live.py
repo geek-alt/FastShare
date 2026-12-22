@@ -81,7 +81,9 @@ class LabVpnPolicy:
         sample = self.guard.current_sample()
         if (sample and sample[0] == self.last and self.guard.healthy
                 and 0 <= time.monotonic()-sample[1] < .25):
-            sample = self.guard.wait_for_next_sample(self.last, .060)
+            # The Android collector ticks every 100 ms. Allow one full tick
+            # plus the 50 ms publisher interval within the 200 ms callback.
+            sample = self.guard.wait_for_next_sample(self.last, .150)
         if (not sample or not self.guard.healthy
                 or sample[0] <= self.last or not 0 <= time.monotonic()-sample[1] < .25):
             return {"status": "unknown"}
