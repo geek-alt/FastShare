@@ -12,6 +12,10 @@ pub mod direct_file;
 pub mod direct_native;
 pub mod direct_supervisor;
 
+#[cfg(test)]
+#[path = "direct_selected_loopback_tests.rs"]
+mod direct_selected_loopback_tests;
+
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::path::Path;
