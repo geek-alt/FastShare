@@ -16,6 +16,7 @@ param(
     [string]$Serial,
     [string]$LedgerPath,
     [string]$PythonPath,
+    [switch]$WindowsGo,
     [switch]$Generated,
     [switch]$Help,
     [int]$CommandTimeoutSeconds = 15,
@@ -134,6 +135,7 @@ function Get-LabUsageText {
         '  -LedgerPath PATH    Existing SQLite ledger (otherwise prompt with the default).',
         '                      Default: %LOCALAPPDATA%\FastShare\direct-trials.sqlite3',
         '  -PythonPath PATH    Python executable (default: python.exe on PATH).',
+        '  -WindowsGo          Windows advertises (B1-D). Select the Windows peer on Android first.',
         '  -Generated          Pass --generated to tools/direct_desktop.py.',
         '  -Help               Show this help and exit.',
         '',
@@ -765,7 +767,8 @@ function New-WrapperArguments {
         [string]$ApkPath,
         [int]$ProcessId,
         [string]$LedgerPath,
-        [switch]$Generated
+        [switch]$Generated,
+        [switch]$WindowsGo
     )
     if ([string]::IsNullOrWhiteSpace($AdbPath) -or [string]::IsNullOrWhiteSpace($LedgerPath)) { New-LabFailure 'wrapper_args_invalid' }
     if (-not (Test-UsbSerial $Serial)) { New-LabFailure 'usb_serial_invalid' }
@@ -778,6 +781,7 @@ function New-WrapperArguments {
     $list.Add('--pid'); $list.Add($ProcessId.ToString([System.Globalization.CultureInfo]::InvariantCulture))
     $list.Add('--ledger'); $list.Add($LedgerPath)
     if ($Generated) { $list.Add('--generated') }
+    if ($WindowsGo) { $list.Add('--windows-go') }
     return $list.ToArray()
 }
 
@@ -839,6 +843,7 @@ function Invoke-DirectLabLauncher {
         [bool]$LedgerPathSpecified,
         [string]$PythonPathInput,
         [bool]$PythonPathSpecified,
+        [switch]$WindowsGo,
         [switch]$Generated,
         [int]$CommandTimeoutSeconds = 15,
         [int]$WindowWaitSeconds = 20,
@@ -892,7 +897,7 @@ function Invoke-DirectLabLauncher {
     Write-Host 'Android lab activity start requested.'
     Show-LabOperatorInstructions -ProcessId $wpfPid -Generated:$Generated
     [void](Assert-LabOperatorReady)
-    $wrapperArgs = @(New-WrapperArguments -AdbPath $adb -Serial $chosenSerial -ApkPath $apkPath -ProcessId $wpfPid -LedgerPath $ledger -Generated:$Generated)
+    $wrapperArgs = @(New-WrapperArguments -AdbPath $adb -Serial $chosenSerial -ApkPath $apkPath -ProcessId $wpfPid -LedgerPath $ledger -Generated:$Generated -WindowsGo:$WindowsGo)
     Write-Host 'Starting tools/direct_desktop.py. All later decisions require manual approval.'
     $exitCode = Invoke-DirectDesktopWrapper -PythonPath $python -WrapperPath $paths.Wrapper -WrapperArgs $wrapperArgs -WorkingDirectory $paths.Root
     Write-Host ('tools/direct_desktop.py exited with code ' + ([int]$exitCode).ToString([System.Globalization.CultureInfo]::InvariantCulture) + '.')
@@ -913,7 +918,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         exit 0
     }
     try {
-        $result = Invoke-DirectLabLauncher -AdbPathInput $AdbPath -AdbPathSpecified ($PSBoundParameters.ContainsKey('AdbPath')) -SerialInput $Serial -SerialSpecified ($PSBoundParameters.ContainsKey('Serial')) -LedgerPathInput $LedgerPath -LedgerPathSpecified ($PSBoundParameters.ContainsKey('LedgerPath')) -PythonPathInput $PythonPath -PythonPathSpecified ($PSBoundParameters.ContainsKey('PythonPath')) -Generated:$Generated -CommandTimeoutSeconds $CommandTimeoutSeconds -WindowWaitSeconds $WindowWaitSeconds -Root $script:RepoRoot -LocalAppData $env:LOCALAPPDATA
+        $result = Invoke-DirectLabLauncher -AdbPathInput $AdbPath -AdbPathSpecified ($PSBoundParameters.ContainsKey('AdbPath')) -SerialInput $Serial -SerialSpecified ($PSBoundParameters.ContainsKey('Serial')) -LedgerPathInput $LedgerPath -LedgerPathSpecified ($PSBoundParameters.ContainsKey('LedgerPath')) -PythonPathInput $PythonPath -PythonPathSpecified ($PSBoundParameters.ContainsKey('PythonPath')) -Generated:$Generated -WindowsGo:$WindowsGo -CommandTimeoutSeconds $CommandTimeoutSeconds -WindowWaitSeconds $WindowWaitSeconds -Root $script:RepoRoot -LocalAppData $env:LOCALAPPDATA
         exit ([int]$result.ExitCode)
     } catch {
         $code = Get-LabErrorCode -ErrorRecord $_

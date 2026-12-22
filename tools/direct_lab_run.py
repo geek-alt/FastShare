@@ -1,4 +1,4 @@
-"""Interactive local console entry point for one guarded B1-C Direct lab trial.
+"""Interactive local console entry point for one guarded automatic-band Direct lab trial.
 
 Import is offline-safe: no device, socket, subprocess or ledger access occurs
 until main()/run() is invoked by a local operator. The console never
@@ -38,7 +38,7 @@ from direct_ledger import CAP, Ledger
 from direct_preservation_live import LivenessAuthorization, PreservationLiveProvider
 from direct_restoration import PhysicalRestorationObserver
 from direct_selection import OperatorSelection
-from direct_watchdog import ROLE_ANDROID_GO, issue_role_lease
+from direct_watchdog import ROLE_ANDROID_GO, ROLE_WINDOWS_GO, issue_role_lease
 
 try:
     from direct_activity_log import ActivityLog
@@ -61,6 +61,7 @@ __all__ = [
 
 SCHEMA = "direct-lab-run/1"
 CONFIG = "B1-C"
+WINDOWS_GO_PROMPT = "Windows P2P device address selected on Android (B1-D): "
 ROLE = ROLE_ANDROID_GO
 FILE_SIZE = 65536
 CONSENT_WINDOW_S = 180.0
@@ -136,13 +137,13 @@ def _ask_port(input_fn) -> int:
     return port
 
 
-def _open_existing_ledger(input_fn):
+def _open_existing_ledger(input_fn, config=CONFIG):
     raw = _ask_required(
         input_fn, "Path to existing private Direct ledger file: ", "ledger_path_invalid"
     )
     path = Path(raw)
     _require(path.is_file() and not path.is_symlink(), "ledger_missing")
-    ledger = Ledger(path, CONFIG)
+    ledger = Ledger(path, config)
     try:
         ledger.totals()
     except Exception:
@@ -199,9 +200,9 @@ def _fresh_session() -> str:
             return session
 
 
-def _select_pairing(input_fn, output_fn, *, session: str, serial: str, adb_path: str):
+def _select_pairing(input_fn, output_fn, *, session: str, serial: str, adb_path: str, config=CONFIG):
     selection_run = OperatorSelection(
-        session=session, config=CONFIG, serial=serial, adb_path=adb_path
+        session=session, config=config, serial=serial, adb_path=adb_path
     )
     try:
         labels = selection_run.scan()
@@ -374,7 +375,7 @@ def _close_best_effort(target) -> None:
             pass
 
 
-def _execute(input_fn=None, output_fn=None, *, selected=False):
+def _execute(input_fn=None, output_fn=None, *, selected=False, windows_go=False):
     """Run the interactive flow once; return (trial report, expected bytes)."""
     _require(type(selected) is bool, "selected_invalid")
     ask = input if input_fn is None else input_fn
@@ -393,22 +394,29 @@ def _execute(input_fn=None, output_fn=None, *, selected=False):
         raise LabRunError(_safe_error_code(exc, "android_lab_apk_path_invalid")) from None
     pid = _ask_pid(ask)
     _require(_windows_worker_active(pid), "windows_lab_not_armed")
-    ledger = _open_existing_ledger(ask)
+    _require(type(windows_go) is bool, "config_invalid")
+    config, role = ("B1-D", ROLE_WINDOWS_GO) if windows_go else (CONFIG, ROLE)
+    ledger = _open_existing_ledger(ask, config)
+    address = None
+    if windows_go:
+        address = _ask_required(ask, WINDOWS_GO_PROMPT,
+                                "windows_go_address_invalid")
+        _require(direct_lab_trial.valid_windows_go_address(address), "windows_go_address_invalid")
     session = _fresh_session()
     selection = _select_pairing(
-        ask, emit, session=session, serial=serial, adb_path=adb_path
+        ask, emit, session=session, serial=serial, adb_path=adb_path, config=config
     )
 
     radio_ref = _ask_required(
         ask,
-        "Operator approval reference for the connection-only B1-C radio lease: ",
+        f"Operator approval reference for the connection-only {config} radio lease: ",
         "radio_reference_invalid",
     )
     _require(len(radio_ref) <= 512, "radio_reference_invalid")
     radio_ok = _ask(
         ask,
         "Type " + RADIO_CONFIRM_TOKEN
-        + " to authorize the single-use B1-C connection-only radio lease: ",
+        + f" to authorize the single-use {config} connection-only radio lease: ",
     ).strip()
     _require(radio_ok == RADIO_CONFIRM_TOKEN, "radio_not_confirmed")
 
@@ -457,7 +465,7 @@ def _execute(input_fn=None, output_fn=None, *, selected=False):
     try:
         consent_kwargs = dict(
             session=session,
-            config=CONFIG,
+            config=config,
             sender=sender,
             size=selected_file.size if selected else FILE_SIZE,
             port=port,
@@ -493,13 +501,13 @@ def _execute(input_fn=None, output_fn=None, *, selected=False):
         observer = PhysicalRestorationObserver(adb_path=adb_path, android_serial=serial)
         try:
             lease = issue_role_lease(
-                role=ROLE,
+                role=role,
                 issuer=ISSUER,
                 approval_reference=radio_ref,
                 not_after=selection.expires,
             )
             authorization = BridgeAuthorization(
-                config=CONFIG, role=ROLE, approval_reference=radio_ref
+                config=config, role=role, approval_reference=radio_ref
             )
         except Exception as exc:
             raise LabRunError(_safe_error_code(exc, "authorization_invalid")) from None
@@ -562,6 +570,7 @@ def _execute(input_fn=None, output_fn=None, *, selected=False):
             serial=serial,
             lab_apk_path=lab_apk_path,
             windows_peer_id=selection.selected_aep,
+            windows_go_address=address,
         )
         return report, (selected_file.size if selected else FILE_SIZE)
     finally:
@@ -585,7 +594,8 @@ def _finite_number(value):
     return None
 
 
-def _redacted_summary(report, *, expected_size=FILE_SIZE) -> dict:
+def _redacted_summary(report, *, expected_size=FILE_SIZE, windows_go=False) -> dict:
+    config, role = ("B1-D", ROLE_WINDOWS_GO) if windows_go else (CONFIG, ROLE)
     _require(
         type(expected_size) is int and 0 < expected_size <= CAP,
         "report_invalid",
@@ -593,6 +603,7 @@ def _redacted_summary(report, *, expected_size=FILE_SIZE) -> dict:
     _require(
         isinstance(report, Mapping)
         and report.get("schema") == direct_lab_trial.SCHEMA
+        and report.get("config") == config and report.get("role") == role
         and report.get("ok") is True,
         "report_invalid",
     )
@@ -614,8 +625,8 @@ def _redacted_summary(report, *, expected_size=FILE_SIZE) -> dict:
     return {
         "schema": SCHEMA,
         "ok": True,
-        "config": CONFIG,
-        "role": ROLE,
+        "config": config,
+        "role": role,
         "bytes": expected_size,
         "sender": sender if sender in ("android", "windows") else "unknown",
         "signatures_verified": transfer.get("signatures_verified") is True,
@@ -633,18 +644,21 @@ def _redacted_summary(report, *, expected_size=FILE_SIZE) -> dict:
     }
 
 
-def main(input_fn=None, output_fn=None, *, selected=False) -> int:
+def main(input_fn=None, output_fn=None, *, selected=False, windows_go=False) -> int:
     emit = print if output_fn is None else output_fn
     try:
         _require(type(selected) is bool, "selected_invalid")
-        if selected:
+        _require(type(windows_go) is bool, "config_invalid")
+        if windows_go:
+            report, expected_size = _execute(input_fn, emit, selected=selected, windows_go=True)
+        elif selected:
             report, expected_size = _execute(
                 input_fn=input_fn, output_fn=emit, selected=True
             )
         else:
             report = run(input_fn=input_fn, output_fn=emit, selected=False)
             expected_size = FILE_SIZE
-        summary = _redacted_summary(report, expected_size=expected_size)
+        summary = _redacted_summary(report, expected_size=expected_size, windows_go=windows_go)
     except LabRunError as exc:
         emit("ERROR " + exc.code)
         return 1
@@ -669,8 +683,10 @@ def _cli_selected(argv) -> bool:
 
 if __name__ == "__main__":
     try:
-        _selected_mode = _cli_selected(sys.argv[1:])
+        args = sys.argv[1:]
+        windows_go = args[:1] == ["--windows-go"]
+        _selected_mode = _cli_selected(args[1:] if windows_go else args)
     except LabRunError as exc:
         print("ERROR " + exc.code)
         raise SystemExit(1)
-    raise SystemExit(main(selected=_selected_mode))
+    raise SystemExit(main(selected=_selected_mode, windows_go=windows_go))

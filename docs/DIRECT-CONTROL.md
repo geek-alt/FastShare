@@ -8,7 +8,9 @@ Before using a radio, the platform supervisor must validate explicit consent, pa
 
 ## Send a selected file between Windows and Android
 
-This experimental path uses the Windows lab, the separate `com.fastshare.app.directlab` debug APK and a USB supervisor. It targets concurrent Wi-Fi Direct with the phone as group owner. Either device can send. USB carries session control, evidence and file metadata. File contents use the guarded FTX socket. The ordinary **Send** and **Receive** screens still use the existing LAN.
+This experimental path uses the Windows lab, the separate `com.fastshare.app.directlab` debug APK and a USB supervisor. Either device can send. USB carries session control, evidence and file metadata. File contents use the guarded FTX socket. The ordinary **Send** and **Receive** screens still use the existing LAN.
+
+The default group owner is Android (B1-C). For the experimental Windows group owner path (B1-D), pass `-WindowsGo` to `tools/start-direct-lab.ps1`. The operator must identify the Windows P2P device address selected on Android and confirm the saved Windows pairing. Cancel if either identity is unavailable. The launcher binds the role to the radio lease, consent, and ledger configuration. Each run needs fresh approvals. Hardware interoperability and concurrent internet access still need verification.
 
 1. Use the same build of both apps and the supervisor. Keep the existing paired Windows association and the authorized USB connection. Leave normal Wi-Fi, VPN, routing and security settings in place.
 2. On the sender, choose one file in the Direct lab. Windows can also package a folder or several files as a bounded ZIP. Android receives that archive as one file. The app stages a private snapshot so the bytes cannot change when the original document is edited. The file must contain at least one byte and fit the remaining shared 10,000,000-byte configuration allowance. The lab accepts portable ASCII basenames up to 120 characters, with letters, digits, spaces, dots, underscores or hyphens. Start with a letter or digit and avoid trailing spaces or dots. Windows device names and `direct-test.bin` are reserved.

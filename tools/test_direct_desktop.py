@@ -236,6 +236,21 @@ def run_fake_lab(
 
 
 class DesktopOperatorTests(unittest.TestCase):
+    def test_windows_go_requires_separate_address_and_radio_decision(self):
+        dialogs = mock.Mock()
+        address = "02:11:22:33:44:55"
+        dialogs.windows_go_address.return_value = address
+        dialogs.approve_windows_go.return_value = True
+        op = direct_desktop.DesktopOperator(make_config(windows_go=True), dialogs)
+        prompt = direct_desktop.PROMPT_RADIO.replace("B1-C", "B1-D")
+        self.assertEqual(op.input_fn(prompt), "")
+        with self.assertRaises(direct_desktop.DesktopPromptError):
+            op.input_fn(direct_desktop.PROMPT_RADIO)
+        self.assertEqual(op.input_fn(direct_lab_run.WINDOWS_GO_PROMPT), address)
+        self.assertEqual(op.input_fn(prompt), direct_lab_run.RADIO_CONFIRM_TOKEN)
+        dialogs.approve_windows_go.assert_called_once_with(address)
+        dialogs.approve_radio.assert_not_called()
+
     def make_operator(self, dialogs, *, selected=True, approval_ref_factory=None):
         return direct_desktop.DesktopOperator(
             make_config(selected=selected),

@@ -388,6 +388,8 @@ Invoke-TestCase 'wrapper arguments contain exact technical values and optional g
     Check-Sequence @('--adb', 'C:\Android\adb.exe', '--serial', $script:T_Serial, '--apk', $script:T_Apk, '--pid', '4321', '--ledger', 'C:\A B\ledger.sqlite3') $base 'base wrapper args'
     $generated = @(New-WrapperArguments -AdbPath 'C:\Android\adb.exe' -Serial $script:T_Serial -ApkPath $script:T_Apk -ProcessId 4321 -LedgerPath 'C:\A B\ledger.sqlite3' -Generated)
     Check-Sequence (@('--adb', 'C:\Android\adb.exe', '--serial', $script:T_Serial, '--apk', $script:T_Apk, '--pid', '4321', '--ledger', 'C:\A B\ledger.sqlite3', '--generated')) $generated 'generated wrapper args'
+    $windowsGo = @(New-WrapperArguments -AdbPath 'C:\Android\adb.exe' -Serial $script:T_Serial -ApkPath $script:T_Apk -ProcessId 4321 -LedgerPath 'C:\A B\ledger.sqlite3' -Generated -WindowsGo)
+    Check-Sequence (@($generated) + @('--windows-go')) $windowsGo 'explicit Windows GO'
     Check-LabFailure { New-WrapperArguments -AdbPath 'adb.exe' -Serial $script:T_Serial -ApkPath $script:T_Apk -ProcessId 0 -LedgerPath 'ledger' } 'wrapper_args_invalid' 'invalid pid'
     Check-LabFailure { New-WrapperArguments -AdbPath 'adb.exe' -Serial '192.0.2.77:5555' -ApkPath $script:T_Apk -ProcessId 1 -LedgerPath 'ledger' } 'usb_serial_invalid' 'invalid serial'
     Check-LabFailure { New-WrapperArguments -AdbPath 'adb.exe' -Serial $script:T_Serial -ApkPath '/data/app/other/base.apk' -ProcessId 1 -LedgerPath 'ledger' } 'lab_apk_path_invalid' 'invalid APK'

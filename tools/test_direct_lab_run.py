@@ -681,6 +681,23 @@ class OperatorConsoleTests(unittest.TestCase):
         self.worker_calls = []
         return direct_lab_run.main(input_fn=self.script, output_fn=self.outputs.append)
 
+    def test_windows_go_uses_separate_approval_and_matching_ledger(self):
+        answers = make_answers(self.ledger_path, {9: "windows"})
+        address = "02:11:22:33:44:55"
+        answers.insert(5, address)
+        script = ScriptedInput(answers)
+        self.trial_report.update(config="B1-D", role="windows_go")
+        rc = direct_lab_run.main(script, self.outputs.append, windows_go=True)
+        self.assertEqual(rc, 0, self.outputs)
+        call = self.trial_calls[0]
+        self.assertEqual(call["windows_go_address"], address)
+        self.assertEqual(call["authorization"].role, "windows_go")
+        self.assertEqual(call["ledger"].config, "B1-D")
+        self.assertEqual(call["consent"].config, "B1-D")
+        self.assertIn("B1-D", script.prompts[9])
+        self.assertNotIn(address, str(self.outputs))
+        self.assertEqual(json.loads(self.outputs[-1])["config"], "B1-D")
+
     def test_successful_wiring_redacted_output_and_existing_ledger(self):
         def hook(kwargs):
             self.gate_results.append(kwargs["liveness_observer"]({"phase": "preflight"}))

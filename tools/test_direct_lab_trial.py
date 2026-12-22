@@ -1486,7 +1486,35 @@ class TrialTests(unittest.TestCase):
                                "provider_lease_mismatch")
                 self.assertFalse(e.lease.consumed)
 
-    def test_b1c_only_lease_approval_and_session_verification(self):
+    def test_windows_go_binds_manual_address_role_and_ledger(self):
+        record = {}
+        self.patches(fake_run=make_fake_run(record, report_config="B1-D"))
+        e = self.env
+        role = trial_mod.ROLE_WINDOWS_GO
+        lease = issue_role_lease(role=role, issuer="test-issuer", approval_reference=APPROVAL,
+                                 not_after=time.monotonic() + 60)
+        e.provider._authorization_id = lease.lease_id
+        address = "02:11:22:33:44:55"
+        e.kwargs.update(
+            windows_go_address=address, lease=lease,
+            authorization=BridgeAuthorization(config="B1-D", role=role, approval_reference=APPROVAL),
+            ledger=Ledger(Path(self._tmp.name) / "ledger.sqlite", "B1-D"),
+            consent=FileConsent(session=SESSION, config="B1-D", sender="windows",
+                                size=65536, port=45000, expires=time.monotonic() + 60,
+                                peer_reference=peer_reference(SESSION, "B1-D", SERIAL, WINRT)))
+        report = trial_mod.run_direct_lab_trial(**e.kwargs)
+        self.assertEqual((report["config"], report["role"]), ("B1-D", role))
+        bridge = record["live_file"].bridge
+        self.assertEqual(bridge._go_endpoint, "windows")
+        self.assertEqual(bridge._android_peer, address)
+        self.assertNotIn(address, str(report))
+
+    def test_windows_go_rejects_non_peer_addresses(self):
+        for value in ("", "02:00:00:00:00:00", "00:00:00:00:00:00",
+                      "01:11:22:33:44:55", "ff:ff:ff:ff:ff:ff", "127.0.0.1", None):
+            self.assertFalse(trial_mod.valid_windows_go_address(value))
+
+    def test_lease_approval_and_session_verification(self):
         def other_config(e):
             e.authorization = BridgeAuthorization(
                 config="B1-A", role=ROLE_ANDROID_GO, approval_reference=APPROVAL,

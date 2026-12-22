@@ -153,6 +153,7 @@ class LaunchConfig:
     pid: int
     ledger: str
     selected: bool = True
+    windows_go: bool = False
 
 
 @dataclass(frozen=True)
@@ -256,6 +257,7 @@ class DesktopOperator:
         )
         self._labels: tuple[str, ...] = ()
         self._sender: str | None = None
+        self._go_address: str | None = None
         self._radio_ref: str | None = None
         self._liveness_ref: str | None = None
         self._final_consent_clicked = False
@@ -366,10 +368,20 @@ class DesktopOperator:
                 else ""
             )
 
-        if prompt == PROMPT_RADIO_REF:
+        mode = "B1-D" if self.config.windows_go else "B1-C"
+        if self.config.windows_go and prompt == direct_lab_run.WINDOWS_GO_PROMPT:
+            address = self._ask_dialog("windows_go_address")
+            self._go_address = address.strip() if isinstance(address, str) else None
+            return self._go_address or ""
+        if prompt == PROMPT_RADIO_REF.replace("B1-C", mode):
             return self._approval_reference("radio")
 
-        if prompt == PROMPT_RADIO:
+        if prompt == PROMPT_RADIO.replace("B1-C", mode):
+            if self.config.windows_go:
+                if not direct_lab_run.direct_lab_trial.valid_windows_go_address(self._go_address):
+                    return ""
+                return (direct_lab_run.RADIO_CONFIRM_TOKEN
+                        if self._ask_dialog("approve_windows_go", self._go_address) is True else "")
             return (
                 direct_lab_run.RADIO_CONFIRM_TOKEN
                 if self._ask_dialog("approve_radio") is True
@@ -641,6 +653,23 @@ class TkDialogs:
             is True
         )
 
+    def windows_go_address(self) -> str:
+        from tkinter import simpledialog
+        return simpledialog.askstring(
+            "FastShare Direct lab · Windows group owner",
+            "Enter the Windows Wi-Fi Direct device address selected on Android.\n"
+            "Cancel if you cannot verify the device.", parent=self._root) or ""
+
+    def approve_windows_go(self, address: str) -> bool:
+        return self._choice_dialog(
+            "FastShare Direct lab · B1-D",
+            "Allow Windows to advertise for this connection?",
+            f"Android will join the Windows group owner at {address}. "
+            "Only the selected paired device may connect. File transfer and internet "
+            "checks require separate approval.",
+            [("Allow this connection once", True)], cancel_text="Cancel", default=False
+        ) is True
+
     def approve_radio(self) -> bool:
         return (
             self._choice_dialog(
@@ -777,9 +806,11 @@ class TkDialogs:
             pass
 
 
-def _default_runner(*, input_fn: Callable[[str], str], output_fn: Callable[[str], None], selected: bool) -> int:
+def _default_runner(*, input_fn: Callable[[str], str], output_fn: Callable[[str], None],
+                    selected: bool, windows_go: bool = False) -> int:
     return direct_lab_run.main(
-        input_fn=input_fn, output_fn=output_fn, selected=selected
+        input_fn=input_fn, output_fn=output_fn, selected=selected,
+        **({"windows_go": True} if windows_go else {}),
     )
 
 
@@ -795,6 +826,8 @@ def _config_error(config: Any) -> str | None:
         return "config"
     if type(config.selected) is not bool:
         return "selected"
+    if type(config.windows_go) is not bool:
+        return "windows_go"
     for name in ("adb", "serial", "apk", "ledger"):
         value = getattr(config, name)
         if (
@@ -842,6 +875,7 @@ def run_desktop(
                 input_fn=operator.input_fn,
                 output_fn=operator.output_fn,
                 selected=config.selected,
+                **({"windows_go": True} if config.windows_go else {}),
             )
             rc = result if type(result) is int else 1
         except KeyboardInterrupt:
@@ -887,6 +921,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--apk", required=True, help="Android lab base.apk path")
     parser.add_argument("--pid", required=True, type=_pid_argument, help="FastShare process PID")
     parser.add_argument("--ledger", required=True, help="path to the existing private ledger")
+    parser.add_argument("--windows-go", action="store_true",
+                        help="B1-D: Windows advertises; Android joins the selected peer")
     parser.add_argument(
         "--generated",
         action="store_true",
@@ -905,6 +941,7 @@ def parse_args(argv: Sequence[str] | None = None) -> LaunchConfig:
         pid=args.pid,
         ledger=args.ledger,
         selected=not args.generated,
+        windows_go=args.windows_go,
     )
     error = _config_error(config)
     if error is not None:

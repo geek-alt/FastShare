@@ -13,7 +13,7 @@ granted, armed, discovered, provisioned or replaced here):
   * externally supplied actual liveness observer and actual restoration
     observer bound to that provider (no fallback liveness authorization);
   * external single-use RoleLease and matching BridgeAuthorization for
-    Android GO configuration B1-C only;
+    automatic-band Android GO (B1-C) or Windows GO (B1-D);
   * user-provided FileConsent, explicit OS selection callable, explicit
     Windows foreground app PID/path, USB Android serial and lab base.apk path,
     and an existing private Ledger (never created or provisioned here);
@@ -71,7 +71,7 @@ from direct_java_mailbox import (
 )
 from direct_ledger import Ledger
 from direct_preservation_live import PreservationLiveProvider
-from direct_watchdog import LEASE_SCOPE, ROLE_ANDROID_GO, RoleLease, WatchdogPolicy
+from direct_watchdog import LEASE_SCOPE, ROLE_ANDROID_GO, ROLE_WINDOWS_GO, STAGE_BY_ROLE, RoleLease, WatchdogPolicy
 
 __all__ = [
     "DirectLabTrial",
@@ -84,7 +84,6 @@ __all__ = [
 SCHEMA = "direct-lab-trial/1"
 ALLOWED_CONFIG = "B1-C"
 ALLOWED_ROLE = ROLE_ANDROID_GO
-ALLOWED_STAGE = "B1"
 MAX_FOREGROUND_PID = 0xFFFFFFFF
 MAX_CONSENT_WINDOW_S = 180.0
 RESTORATION_WAIT_MARGIN_S = 0.03
@@ -700,8 +699,16 @@ class _RestorationCollector:
         return self._provider(phase)
 
 
+def valid_windows_go_address(value):
+    """Accept an explicit unicast P2P device address, excluding Android redaction."""
+    return (type(value) is str
+            and re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", value) is not None
+            and not (int(value[:2], 16) & 1)
+            and value not in ("00:00:00:00:00:00", "02:00:00:00:00:00"))
+
+
 class DirectLabTrial:
-    """Single-use context manager composing one B1-C Direct lab trial."""
+    """Single-use context manager composing one automatic-band Direct lab trial."""
 
     def __init__(
         self,
@@ -719,6 +726,7 @@ class DirectLabTrial:
         serial: str,
         lab_apk_path: str,
         windows_peer_id: str,
+        windows_go_address: str | None = None,
         windows_foreground_pid: int | None = None,
         windows_foreground_app_path: str | Path | None = None,
         warm_windows: WindowsDirectBridgeTransport | None = None,
@@ -740,6 +748,9 @@ class DirectLabTrial:
         self.serial = serial
         self.lab_apk_path = lab_apk_path
         self.windows_peer_id = windows_peer_id
+        self._windows_go_address = windows_go_address
+        self._config = ALLOWED_CONFIG if windows_go_address is None else "B1-D"
+        self._role = ALLOWED_ROLE if windows_go_address is None else ROLE_WINDOWS_GO
         self.windows_foreground_pid = windows_foreground_pid
         self.windows_foreground_app_path = windows_foreground_app_path
         self._effective_windows_pid: int | None = None
@@ -832,8 +843,10 @@ class DirectLabTrial:
         authorization = self.authorization
         lease = self.lease
         consent = self.consent
-        _require(authorization.config == ALLOWED_CONFIG, "config_not_permitted")
-        _require(authorization.role == ALLOWED_ROLE, "authorization_role_mismatch")
+        if self._windows_go_address is not None:
+            _require(valid_windows_go_address(self._windows_go_address), "windows_go_address_invalid")
+        _require(authorization.config == self._config, "config_not_permitted")
+        _require(authorization.role == self._role, "authorization_role_mismatch")
         _require(authorization.connection_only is True, "authorization_not_connection_only")
         _require(authorization.payload_permitted is False, "authorization_payload_not_permitted")
         _require(authorization.stage_c_eligible is False, "authorization_stage_c_not_eligible")
@@ -841,9 +854,9 @@ class DirectLabTrial:
                  and authorization.approval_reference.strip() != "",
                  "authorization_approval_reference_missing")
 
-        _require(lease.role == ALLOWED_ROLE, "lease_role_mismatch")
+        _require(lease.role == self._role, "lease_role_mismatch")
         _require(lease.scope == LEASE_SCOPE, "lease_scope_not_allowed")
-        _require(lease.stage == ALLOWED_STAGE, "lease_stage_mismatch")
+        _require(lease.stage == STAGE_BY_ROLE[self._role], "lease_stage_mismatch")
         _require(lease.stage_c_eligible is False, "lease_stage_c_not_eligible")
         _require(isinstance(lease.approval_reference, str)
                  and lease.approval_reference.strip() != ""
@@ -855,12 +868,12 @@ class DirectLabTrial:
         _require(lease.revoked is False, "lease_revoked")
         _require(not lease.is_expired(now) and lease.remaining_s(now) > 0.0, "lease_expired")
 
-        _require(consent.config == ALLOWED_CONFIG, "consent_config_not_permitted")
+        _require(consent.config == self._config, "consent_config_not_permitted")
         _require(consent.sender in ("android", "windows"), "consent_sender_invalid")
         remaining = consent.expires - now
         _require(0.0 < remaining <= MAX_CONSENT_WINDOW_S, "consent_expiry_window_invalid")
 
-        _require(self.ledger.config == ALLOWED_CONFIG, "ledger_config_mismatch")
+        _require(self.ledger.config == self._config, "ledger_config_mismatch")
         try:
             self.ledger.totals()
         except Exception:
@@ -1034,7 +1047,7 @@ class DirectLabTrial:
                  and len(peer_id) <= 512 and "\x00" not in peer_id,
                  "windows_peer_id_invalid")
         expected = peer_reference(
-            self.consent.session, ALLOWED_CONFIG, self.serial, peer_id
+            self.consent.session, self._config, self.serial, peer_id
         )
         _require(self.consent.peer_reference == expected, "selection_peer_reference_mismatch")
 
@@ -1123,13 +1136,13 @@ class DirectLabTrial:
         )
         self._collector = collector
         bridge = DirectBridgeSupervisor(
-            config=ALLOWED_CONFIG,
+            config=self._config,
             authorization=self.authorization,
             lease=self.lease,
             live_collector=collector,
             transports={"android": android, "windows": windows},
             windows_peer_id=self.windows_peer_id,
-            android_client_peer_mac="",
+            android_client_peer_mac=self._windows_go_address or "",
             bridge_policy=self.bridge_policy,
             policy=self._effective_policy,
             cancel_event=self.cancel_event,
@@ -1138,7 +1151,7 @@ class DirectLabTrial:
         )
         self._bridge = bridge
         _require(isinstance(bridge, DirectBridgeSupervisor), "supervisor_invalid")
-        _require(bridge.config == ALLOWED_CONFIG and bridge.session == self.consent.session,
+        _require(bridge.config == self._config and bridge.session == self.consent.session,
                  "supervisor_binding_mismatch")
         _require(getattr(bridge, "_fast_monitor", None) is self.manager,
                  "manager_replaced")
@@ -1255,7 +1268,7 @@ class DirectLabTrial:
         live_report = getattr(live, "report", None) if live is not None else None
         _require(isinstance(live_report, Mapping), "bridge_report_missing")
         _require(live_report.get("ok") is True, "bridge_report_not_ok")
-        _require(live_report.get("config") == ALLOWED_CONFIG
+        _require(live_report.get("config") == self._config
                  and live_report.get("session") == self.consent.session,
                  "bridge_report_binding_mismatch")
         bridge_section = live_report.get("bridge")
@@ -1302,8 +1315,8 @@ class DirectLabTrial:
         return {
             "schema": SCHEMA,
             "ok": True,
-            "config": ALLOWED_CONFIG,
-            "role": ALLOWED_ROLE,
+            "config": self._config,
+            "role": self._role,
             "session": self.consent.session,
             "transfer": transfer,
             "bridge": live_report,
@@ -1355,6 +1368,7 @@ def run_direct_lab_trial(
     serial: str,
     lab_apk_path: str,
     windows_peer_id: str,
+    windows_go_address: str | None = None,
     windows_foreground_pid: int | None = None,
     windows_foreground_app_path: str | Path | None = None,
     warm_windows: WindowsDirectBridgeTransport | None = None,
@@ -1362,7 +1376,7 @@ def run_direct_lab_trial(
     watchdog_policy: WatchdogPolicy | None = None,
     cancel_event: Any = None,
 ) -> dict[str, Any]:
-    """Run exactly one B1-C Direct lab trial; returns the redacted report."""
+    """Run exactly one automatic-band Direct lab trial; returns the redacted report."""
     with DirectLabTrial(
         manager=manager,
         provider=provider,
@@ -1377,6 +1391,7 @@ def run_direct_lab_trial(
         serial=serial,
         lab_apk_path=lab_apk_path,
         windows_peer_id=windows_peer_id,
+        windows_go_address=windows_go_address,
         windows_foreground_pid=windows_foreground_pid,
         windows_foreground_app_path=windows_foreground_app_path,
         warm_windows=warm_windows,
