@@ -414,6 +414,9 @@ namespace FastShare.WiFiDirect.Windows.Host.Tests
             H.False(native.Contains("CurrentConnectionOpcode"), "default passive source has no opcode 7 constant");
             H.False(native.Contains("WindowsAssociation"), "default passive source has no association code");
             H.True(program.Contains("verifyAssociation ? new NativeWindowsAssociationProvider() : null"), "association provider constructed only when explicitly opted in");
+            H.True(program.Contains("RunBaselineGate("), "verified baseline uses diagnostic terminal-sample gate");
+            H.True(program.Contains("if (baselineExit != 0) return baselineExit;"), "baseline failure propagates nonzero exit");
+            H.False(program.Contains("if (!source.WarmupPersistentControls(lab ? 120 : 8, null)) return 1;"), "warmup failure no longer exits silently without terminal sample");
             H.True(program.Contains("PassiveSampleCollector.Collect(\n                            seq, source, associationProvider"), "association provider passed only from opt-in path");
             H.True(associationSource.Contains("CurrentConnectionOpcode = 7"), "separate association provider uses only current connection opcode 7");
             H.True(associationSource.Contains("WlanQueryInterface("), "association provider calls public WLAN query");

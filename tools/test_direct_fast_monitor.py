@@ -902,6 +902,33 @@ class TestGuardSampleProcessing(OfflineTestBase):
                         self.assertEqual(reason, prefix + key)
                         self.assertEqual(reasons, [prefix + key])
 
+    def test_windows_cold_terminal_unhealthy_sample_reports_specific_reason_before_elapsed(self):
+        reasons = (
+            "wifi_unknown", "wifi_disconnected", "vpn_unknown", "vpn_inactive",
+            "routes_unknown", "routes_missing", "foreground_unknown", "foreground_lost",
+            "tcp_unknown", "tcp_lost", "association_unknown", "association_lost",
+        )
+        for reason in reasons:
+            with self.subTest(reason=reason):
+                faults = []
+                h = GuardHarness("windows", host_clock_ms=lambda: 1300, on_fault=faults.append)
+                checks = (
+                    {key: None for key in fm.WINDOWS_CHECK_KEYS}
+                    if reason == "tcp_unknown"
+                    else None
+                )
+                sample = make_sample(
+                    "windows", seq=1, sampled_ms=1000, elapsed_ms=250,
+                    healthy=False, reason=reason, checks=checks,
+                )
+                h.emit(sample, 1300)
+                self.assertEqual(h.guard.failure_reason, "sample_unhealthy:" + reason)
+                self.assertEqual(faults, ["sample_unhealthy:" + reason])
+                self.assertEqual(h.guard.accepted_count, 0)
+                self.assertFalse(h.guard.ready)
+                self.assertFalse(h.guard.healthy)
+                h.guard.close()
+
     def test_sample_time_invalid_and_fault_latching_callback_once(self):
         reasons = []
         h = GuardHarness("android", on_fault=reasons.append)
@@ -1426,6 +1453,32 @@ class TestWindowsConsumer(OfflineTestBase):
         self.assertTrue(wait_for(lambda: faults4, 2.0))
         self.assertEqual(faults4, ["transport_error"])
         consumer4.close()
+
+    def test_cold_terminal_unhealthy_sample_then_eof_keeps_specific_fault(self):
+        process = FakeProcess()
+        consumer = fm.WindowsPassiveMonitorConsumer(
+            exe_path=r"C:\fake\PassiveMonitor.exe",
+            popen_factory=RecordingPopen([process]),
+            host_clock_ms=lambda: 1250,
+        )
+        guard = fm.FastMonitorGuard("windows", consumer, host_clock_ms=lambda: 1250)
+        faults = []
+        guard.set_fault_handler(faults.append)
+        guard.start()
+        sample = make_sample(
+            "windows", seq=1, sampled_ms=1000, elapsed_ms=250,
+            healthy=False, reason="tcp_unknown",
+            checks={key: None for key in fm.WINDOWS_CHECK_KEYS},
+        )
+        process.stdout.push(json.dumps(sample) + "\n")
+        process.stdout.finish()
+        self.assertTrue(wait_for(lambda: faults, 2.0))
+        time.sleep(0.05)
+        self.assertEqual(guard.failure_reason, "sample_unhealthy:tcp_unknown")
+        self.assertEqual(faults, ["sample_unhealthy:tcp_unknown"])
+        self.assertEqual(guard.report()["samples_accepted"], 0)
+        self.assertFalse(guard.ready)
+        guard.close()
 
     def test_start_failures_and_missing_default_binary(self):
         for name, outcome in (

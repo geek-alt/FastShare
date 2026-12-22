@@ -617,6 +617,13 @@ class FastMonitorGuard:
                 return "fault", "replay_same_seq_mismatch"
             if sampled_ms <= self._last_sampled_ms:
                 return "fault", "sampled_ms_not_monotonic"
+        # A terminal unhealthy sample is never a positive observation. Report
+        # its fixed native failure reason before elapsed/age bounds so a cold
+        # baseline failure reason is not hidden by collection_too_slow or stale.
+        if healthy is not True:
+            if reason == "ok":
+                return "fault", "healthy_reason_invalid:ok"
+            return "fault", "sample_unhealthy:" + reason
         if elapsed_ms > MAX_COLLECTION_MS:
             return "fault", "collection_too_slow"
         completion_ms = sampled_ms + elapsed_ms
@@ -635,10 +642,6 @@ class FastMonitorGuard:
         )
         if effective_age > MAX_SAMPLE_AGE_MS:
             return "fault", "sample_stale"
-        if healthy is not True:
-            if reason == "ok":
-                return "fault", "healthy_reason_invalid:ok"
-            return "fault", "sample_unhealthy:" + reason
         if reason != "ok":
             return "fault", "healthy_reason_invalid:" + reason
         for name in CHECK_KEYS_BY_ENDPOINT[self.endpoint]:

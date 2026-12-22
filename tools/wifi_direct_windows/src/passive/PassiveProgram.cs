@@ -39,13 +39,14 @@ namespace FastShare.WiFiDirect.Windows.Passive
                         bool lab = foregroundSelection != null && string.Equals(
                             Path.GetFileName(Path.GetDirectoryName(foregroundSelection.ImagePath)),
                             "bin-direct-file", StringComparison.OrdinalIgnoreCase);
-                        if (!source.WarmupPersistentControls(lab ? 120 : 8, null)) return 1;
                         // Initial WLAN/COM setup takes place before timed sampling.
-                        // Validate all baseline values; a failed check is terminal.
-                        PassiveRawObservation baseline = source.Capture();
-                        if (baseline.Wifi != true || baseline.Vpn != true || baseline.Routes != true ||
-                            baseline.Foreground != true || baseline.Tcp != true ||
-                            associationProvider.Observe() != true) return 1;
+                        // A failed baseline emits one terminal unhealthy sample so
+                        // the host guard reports the specific fixed reason, then exits.
+                        int baselineExit = RunBaselineGate(
+                            delegate { return source.WarmupPersistentControls(lab ? 120 : 8, null); },
+                            source, associationProvider, writer,
+                            PassiveClock.TickNowMs, PassiveClock.MonotonicMs);
+                        if (baselineExit != 0) return baselineExit;
                     }
                     double nextDue = PassiveClock.MonotonicMs();
                     long lastSampledMs = long.MinValue;
@@ -76,6 +77,71 @@ namespace FastShare.WiFiDirect.Windows.Passive
             {
                 return 1;
             }
+        }
+
+        internal static int RunBaselineGate(
+            Func<bool> warmup,
+            IPassiveSignalSource source,
+            IPassiveAssociationProvider associationProvider,
+            TextWriter writer,
+            Func<long> tickProvider,
+            Func<double> monotonicMsProvider)
+        {
+            if (warmup == null || !warmup())
+            {
+                // No extra Capture after warm-up failure: all checks stay unknown
+                // and the terminal reason identifies the failed TCP baseline setup.
+                PassiveSample unavailableBaseline = new PassiveSample
+                {
+                    Version = PassiveMonitorOptions.SchemaVersion,
+                    Endpoint = "windows",
+                    Seq = 1,
+                    SampledMs = tickProvider(),
+                    ElapsedMs = 0,
+                    Healthy = false,
+                    Reason = PassiveReasonCodes.TcpUnknown,
+                    Checks = new PassiveChecks()
+                };
+                WriteSample(writer, unavailableBaseline);
+                return 1;
+            }
+            long sampledMs = tickProvider();
+            double startedMs = monotonicMsProvider();
+            PassiveRawObservation baseline = null;
+            try { baseline = source != null ? source.Capture() : null; }
+            catch { baseline = null; }
+            bool rawOk = baseline != null
+                && baseline.Wifi == true && baseline.Vpn == true && baseline.Routes == true
+                && baseline.Foreground == true && baseline.Tcp == true;
+            bool? association = null;
+            if (rawOk)
+            {
+                try { association = associationProvider != null ? associationProvider.Observe() : null; }
+                catch { association = null; }
+            }
+            if (!rawOk || association != true)
+            {
+                double elapsed = monotonicMsProvider() - startedMs;
+                if (double.IsNaN(elapsed) || double.IsInfinity(elapsed) || elapsed < 0) elapsed = 0;
+                if (elapsed > int.MaxValue) elapsed = int.MaxValue;
+                int elapsedMs = (int)Math.Round(elapsed, MidpointRounding.AwayFromZero);
+                // Evaluate with zero elapsed to preserve the specific failed-check
+                // reason, then record the real cold collection duration. No second
+                // Capture/Observe is attempted after baseline failure.
+                PassiveSample terminal = PassiveSampleEvaluator.Evaluate(
+                    1, sampledMs, 0, baseline, association);
+                terminal.ElapsedMs = elapsedMs;
+                WriteSample(writer, terminal);
+                return 1;
+            }
+            return 0;
+        }
+
+        private static void WriteSample(TextWriter writer, PassiveSample sample)
+        {
+            writer.Write(PassiveJson.Serialize(sample));
+            writer.Write('\n');
+            writer.Flush();
         }
 
         private static void WaitUntil(double dueMonoMs)
