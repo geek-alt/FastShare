@@ -968,7 +968,7 @@ class DirectLabRunIntegrationTests(unittest.TestCase):
                 records["probe_factory"] = (authorization, kwargs)
                 return lab_fakes.FakeProbe(authorization)
 
-            def fake_worker(pid):
+            def fake_worker(pid, *, tracker=None):
                 provider_started = bool(
                     lab_fakes.FakeProvider.instances
                     and lab_fakes.FakeProvider.instances[0].started

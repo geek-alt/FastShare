@@ -391,8 +391,10 @@ class GatedProbeTests(unittest.TestCase):
             self.assertEqual(gate({"phase": "preflight"})["status"], "unknown")
             self.assertEqual(calls, [])
             self.assertEqual(gate.blocked_calls, 1)
-        unarmed = direct_lab_run.GatedLivenessProbe(None, lambda: True)
+        worker_check = mock.Mock(return_value=True)
+        unarmed = direct_lab_run.GatedLivenessProbe(None, worker_check)
         self.assertEqual(unarmed({"phase": "preflight"})["status"], "unknown")
+        worker_check.assert_not_called()
         self.assertEqual(calls, [])
         unarmed.arm(probe)
         self.assertEqual(unarmed({"phase": "during"})["status"], "passed")
@@ -646,7 +648,7 @@ class OperatorConsoleTests(unittest.TestCase):
     def _provider(self, **kwargs):
         return FakeProvider(**kwargs)
 
-    def _worker(self, pid):
+    def _worker(self, pid, *, tracker=None):
         provider_started = bool(
             FakeProvider.instances and FakeProvider.instances[0].started
         )
@@ -980,7 +982,7 @@ class OperatorConsoleTests(unittest.TestCase):
         self.worker_results = [False]
         rc = self._main(make_answers(self.ledger_path))
         self.assertEqual(rc, 1)
-        self.assertEqual(self.outputs, ["ERROR windows_lab_not_armed"])
+        self.assertEqual(self.outputs, ["ERROR windows_worker_unverified"])
         self.assertEqual(self.worker_calls, [(PID, 4, False)])
         self.assertEqual(FakeActivityLog.instances, [])
         self.assertEqual(len(self.script.prompts), 4)
@@ -1008,7 +1010,7 @@ class OperatorConsoleTests(unittest.TestCase):
         self.worker_results = [True, False]
         rc = self._main(make_answers(self.ledger_path))
         self.assertEqual(rc, 1)
-        self.assertEqual(self.outputs[-1], "ERROR windows_lab_not_armed")
+        self.assertEqual(self.outputs[-1], "ERROR windows_worker_unverified")
         self.assertEqual(self.worker_calls, [(PID, 4, False), (PID, 14, True)])
         self.assertEqual(len(self.calibrated_calls), 1)
         self.assertEqual(len(self.policy_calls), 1)
@@ -1047,7 +1049,7 @@ class OperatorConsoleTests(unittest.TestCase):
                 self.worker_results = [value]
                 rc = self._main(make_answers(self.ledger_path))
                 self.assertEqual(rc, 1)
-                self.assertEqual(self.outputs, ["ERROR windows_lab_not_armed"])
+                self.assertEqual(self.outputs, ["ERROR windows_worker_unverified"])
                 self.assertEqual(self.worker_calls, [(PID, 4, False)])
                 self.assertEqual(len(self.script.prompts), 4)
                 self.assertEqual(FakeOperatorSelection.instances, [])
@@ -1074,7 +1076,7 @@ class OperatorConsoleTests(unittest.TestCase):
                 self.worker_results = [True, value]
                 rc = self._main(make_answers(self.ledger_path))
                 self.assertEqual(rc, 1)
-                self.assertEqual(self.outputs[-1], "ERROR windows_lab_not_armed")
+                self.assertEqual(self.outputs[-1], "ERROR windows_worker_unverified")
                 self.assertEqual(self.worker_calls, [(PID, 4, False), (PID, 14, True)])
                 self.assertEqual(self.probe_factory_calls, [])
                 self.assertEqual(self.probes, [])
@@ -1084,6 +1086,33 @@ class OperatorConsoleTests(unittest.TestCase):
                 self.assertTrue(FakeStreams.instances[0].closed)
                 self.assertTrue(FakeObserver.instances[0].closed)
                 self.assertTrue(FakeActivityLog.instances[0].closed)
+
+    def test_guidance_and_launcher_do_not_consume_each_others_heartbeat(self):
+        live = direct_lab_run.direct_lab_focus.WindowsWorkerTracker()
+        identity = (PID, "worker", 1)
+        seq = [17]
+        self.assertTrue(live.check(identity, seq[0]))
+
+        def check(pid, *, tracker=None):
+            self.assertEqual(pid, PID)
+            return (tracker or live).check(identity, seq[0])
+
+        def trial(kwargs):
+            gate = kwargs["liveness_observer"]
+            self.assertEqual(gate({})["status"], "passed")
+            self.assertEqual(gate({})["status"], "unknown")
+
+        self.trial_hook = trial
+        original = self._worker
+        def observe(pid, *, tracker=None):
+            original(pid, tracker=tracker)
+            if len(self.worker_calls) == 2:
+                seq[0] += 1
+            return check(pid, tracker=tracker)
+
+        with mock.patch.object(direct_lab_run, "windows_worker_active", side_effect=observe):
+            self.assertEqual(self._main(make_answers(self.ledger_path)), 0, self.outputs)
+        self.assertEqual(len(self.probes[0].calls), 1)
 
     def test_live_gated_liveness_requires_worker_active_on_every_call(self):
         gate_results = []

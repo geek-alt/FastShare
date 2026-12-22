@@ -253,7 +253,8 @@ class GatedLivenessProbe:
 
     def __call__(self, context=None):
         try:
-            ready = self._gate() is True
+            # Warmup callbacks cannot probe and must not consume worker evidence.
+            ready = self._probe is not None and self._gate() is True
         except Exception:
             ready = False
         if not ready or self._probe is None:
@@ -326,14 +327,16 @@ def live_passive_readiness_ok(manager, provider) -> bool:
     return report is not None and report.get("prior_snapshot_passive_fresh") is True
 
 
-def windows_worker_active(pid):
+def windows_worker_active(pid, *, tracker=None):
     """Return True only for the exact live Windows worker and fresh heartbeat."""
+    if tracker is not None:
+        return direct_lab_focus.windows_worker_active(pid, tracker=tracker)
     return direct_lab_focus.windows_worker_active(pid)
 
 
-def _windows_worker_active(pid):
+def _windows_worker_active(pid, *, tracker=None):
     try:
-        return windows_worker_active(pid) is True
+        return windows_worker_active(pid, tracker=tracker) is True
     except Exception:
         return False
 
@@ -393,7 +396,10 @@ def _execute(input_fn=None, output_fn=None, *, selected=False, windows_go=False)
     except Exception as exc:
         raise LabRunError(_safe_error_code(exc, "android_lab_apk_path_invalid")) from None
     pid = _ask_pid(ask)
-    _require(_windows_worker_active(pid), "windows_lab_not_armed")
+    # Guidance, launcher and live callbacks may all see one publication.
+    # Keep one strict sequence history across both launcher checkpoints.
+    preflight_worker = direct_lab_focus.WindowsWorkerTracker()
+    _require(_windows_worker_active(pid, tracker=preflight_worker), "windows_worker_unverified")
     _require(type(windows_go) is bool, "config_invalid")
     config, role = ("B1-D", ROLE_WINDOWS_GO) if windows_go else (CONFIG, ROLE)
     ledger = _open_existing_ledger(ask, config)
@@ -546,7 +552,7 @@ def _execute(input_fn=None, output_fn=None, *, selected=False, windows_go=False)
         windows.finish_tcp_baseline()
         _require(provider.wait_ready(PROVIDER_READY_TIMEOUT_S) is True, "provider_not_ready")
         _require(passive_readiness_ok(manager, provider) is True, "passive_readiness_unverified")
-        _require(_windows_worker_active(pid), "windows_lab_not_armed")
+        _require(_windows_worker_active(pid, tracker=preflight_worker), "windows_worker_unverified")
         if selected:
             current_file = _read_selected_or_error(
                 sender, adb_path=adb_path, serial=serial
