@@ -1013,6 +1013,12 @@ class DirectLabRunIntegrationTests(unittest.TestCase):
                 )
                 return True
 
+            def fake_armed(pid, timeout_s=direct_lab_run.WINDOWS_LAB_ARMED_TIMEOUT_S):
+                records.setdefault("armed", []).append(
+                    (pid, timeout_s, list(focus.calls), list(dialogs.calls))
+                )
+                return True
+
             def fake_trial(**kwargs):
                 records["trial"] = kwargs
                 report = lab_fakes.good_report()
@@ -1077,6 +1083,11 @@ class DirectLabRunIntegrationTests(unittest.TestCase):
                 )
                 stack.enter_context(
                     mock.patch.object(
+                        direct_lab_run, "windows_lab_armed", side_effect=fake_armed
+                    )
+                )
+                stack.enter_context(
+                    mock.patch.object(
                         direct_lab_run, "run_direct_lab_trial", side_effect=fake_trial
                     )
                 )
@@ -1120,6 +1131,18 @@ class DirectLabRunIntegrationTests(unittest.TestCase):
                 "45000",
             ):
                 self.assertIn(expected, detail)
+
+            # First arm precheck occurs before any dialog or focus; the second
+            # occurs after focus and warmth, before the gated probe can be armed.
+            armed = records["armed"]
+            self.assertEqual(len(armed), 2)
+            self.assertEqual(armed[0], (PID, 5.0, [], []))
+            self.assertEqual(armed[1][:2], (PID, 5.0))
+            self.assertEqual(armed[1][2], [(PID, DIRECT_LAB_FOREGROUND_APP)])
+            self.assertEqual(
+                armed[1][3],
+                ["label", "os", "radio", "sender", "file", "liveness"],
+            )
 
             # Real prompts reached the explicit choices in order; focus happened on
             # the foreground prompt before the real focus-validation boundary call.

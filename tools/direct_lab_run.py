@@ -49,10 +49,12 @@ __all__ = [
     "GatedLivenessProbe",
     "LabRunError",
     "SCHEMA",
+    "WINDOWS_LAB_ARMED_TIMEOUT_S",
     "main",
     "passive_readiness_ok",
     "run",
     "wait_for_foreground",
+    "windows_lab_armed",
 ]
 
 SCHEMA = "direct-lab-run/1"
@@ -61,6 +63,7 @@ ROLE = ROLE_ANDROID_GO
 FILE_SIZE = 65536
 FOREGROUND_PROMPT = "Switch to the Windows FastShare lab and keep both apps in front now"
 FOREGROUND_TIMEOUT_S = 20.0
+WINDOWS_LAB_ARMED_TIMEOUT_S = direct_lab_focus.WINDOWS_LAB_ARMED_TIMEOUT_S
 CONSENT_WINDOW_S = 180.0
 MONITOR_READY_TIMEOUT_S = 39.0
 PROVIDER_READY_TIMEOUT_S = 15.0
@@ -312,6 +315,18 @@ def wait_for_foreground(pid, timeout_s=FOREGROUND_TIMEOUT_S):
     return direct_lab_focus.wait_for_foreground(pid, timeout_s=timeout_s)
 
 
+def windows_lab_armed(pid, timeout_s=WINDOWS_LAB_ARMED_TIMEOUT_S):
+    """Read-only check that the selected Windows lab is explicitly armed."""
+    return direct_lab_focus.windows_lab_armed(pid, timeout_s=timeout_s)
+
+
+def _windows_lab_armed(pid):
+    try:
+        return windows_lab_armed(pid) is True
+    except Exception:
+        return False
+
+
 def _close_best_effort(target) -> None:
     if target is None:
         return
@@ -341,6 +356,7 @@ def _execute(input_fn=None, output_fn=None, *, selected=False):
     except Exception as exc:
         raise LabRunError(_safe_error_code(exc, "android_lab_apk_path_invalid")) from None
     pid = _ask_pid(ask)
+    _require(_windows_lab_armed(pid), "windows_lab_not_armed")
     ledger = _open_existing_ledger(ask)
     session = _fresh_session()
     selection = _select_pairing(
@@ -486,11 +502,13 @@ def _execute(input_fn=None, output_fn=None, *, selected=False):
         windows.finish_tcp_baseline()
         _require(provider.wait_ready(PROVIDER_READY_TIMEOUT_S) is True, "provider_not_ready")
         _require(passive_readiness_ok(manager, provider) is True, "passive_readiness_unverified")
+        _require(_windows_lab_armed(pid), "windows_lab_not_armed")
         if selected:
             current_file = _read_selected_or_error(
                 sender, adb_path=adb_path, serial=serial
             )
             _require(current_file == selected_file, "selection_changed")
+        _require(passive_readiness_ok(manager, provider) is True, "passive_readiness_unverified")
         gated.arm(authorized_bounded_probe(probe_authorization))
 
         report = run_direct_lab_trial(

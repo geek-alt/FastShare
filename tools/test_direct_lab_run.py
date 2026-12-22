@@ -367,6 +367,11 @@ class GatedProbeTests(unittest.TestCase):
         self.assertTrue(direct_lab_run.wait_for_foreground(42, timeout_s=20.0))
         helper.assert_called_once_with(42, timeout_s=20.0)
 
+    @mock.patch.object(direct_lab_run.direct_lab_focus, "windows_lab_armed", return_value=True)
+    def test_windows_lab_armed_delegates_with_exact_timeout(self, helper):
+        self.assertTrue(direct_lab_run.windows_lab_armed(42, timeout_s=5.0))
+        helper.assert_called_once_with(42, timeout_s=5.0)
+
     def test_passive_readiness_requires_started_ready_warm_frozen_fresh_pair(self):
         manager = SimpleNamespace(
             started=True, closed=False, failure_reason=None, healthy=True, ready=True
@@ -444,6 +449,9 @@ class OperatorConsoleTests(unittest.TestCase):
         self.gate_results = []
         self.focus_calls = []
         self.focus_result = True
+        self.armed_calls = []
+        self.armed_results = None
+        self.armed_hook = None
         self.script = None
 
         self.stack = contextlib.ExitStack()
@@ -492,6 +500,11 @@ class OperatorConsoleTests(unittest.TestCase):
         )
         self.stack.enter_context(
             mock.patch.object(
+                direct_lab_run, "windows_lab_armed", side_effect=self._armed
+            )
+        )
+        self.stack.enter_context(
+            mock.patch.object(
                 direct_lab_run, "run_direct_lab_trial", side_effect=self._trial
             )
         )
@@ -536,6 +549,29 @@ class OperatorConsoleTests(unittest.TestCase):
         )
         return self.focus_result
 
+    def _armed(self, pid, timeout_s=direct_lab_run.WINDOWS_LAB_ARMED_TIMEOUT_S):
+        provider_started = bool(
+            FakeProvider.instances and FakeProvider.instances[0].started
+        )
+        self.armed_calls.append(
+            (
+                pid,
+                timeout_s,
+                len(self.script.prompts) if self.script is not None else None,
+                provider_started,
+            )
+        )
+        if self.armed_hook is not None:
+            self.armed_hook(len(self.armed_calls))
+        if self.armed_results is None:
+            return True
+        if not self.armed_results:
+            raise AssertionError("unexpected windows_lab_armed call")
+        value = self.armed_results.pop(0)
+        if isinstance(value, BaseException):
+            raise value
+        return value
+
     def _trial(self, **kwargs):
         self.trial_calls.append(kwargs)
         if self.trial_hook is not None:
@@ -546,6 +582,7 @@ class OperatorConsoleTests(unittest.TestCase):
 
     def _main(self, answers):
         self.script = ScriptedInput(answers)
+        self.armed_calls = []
         return direct_lab_run.main(input_fn=self.script, output_fn=self.outputs.append)
 
     def test_successful_wiring_redacted_output_and_existing_ledger(self):
@@ -828,6 +865,146 @@ class OperatorConsoleTests(unittest.TestCase):
             ["Saved pairing labels (opaque): " + LABEL, direct_lab_run.FOREGROUND_PROMPT],
         )
 
+    def test_windows_lab_not_armed_before_authorization_prompts_blocks_run(self):
+        self.armed_results = [False]
+        rc = self._main(make_answers(self.ledger_path))
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.outputs, ["ERROR windows_lab_not_armed"])
+        self.assertEqual(self.armed_calls, [(PID, 5.0, 4, False)])
+        self.assertEqual(len(self.script.prompts), 4)
+        joined_prompts = "\n".join(self.script.prompts)
+        for forbidden in (
+            direct_lab_run.OS_CONFIRM_TOKEN,
+            direct_lab_run.RADIO_CONFIRM_TOKEN,
+            direct_lab_run.FILE_CONFIRM_TOKEN,
+            direct_lab_run.LIVENESS_CONFIRM_TOKEN,
+            "approval reference",
+        ):
+            self.assertNotIn(forbidden, joined_prompts)
+        self.assertEqual(FakeOperatorSelection.instances, [])
+        self.assertEqual(self.focus_calls, [])
+        self.assertEqual(self.calibrated_calls, [])
+        self.assertEqual(self.policy_calls, [])
+        self.assertEqual(self.streams_calls, [])
+        self.assertEqual(self.observer_calls, [])
+        self.assertEqual(self.lease_calls, [])
+        self.assertEqual(self.probe_factory_calls, [])
+        self.assertEqual(self.trial_calls, [])
+        self.assertEqual(self.ledger_path.read_bytes(), self.ledger_before)
+        self.assertEqual(self.create_mock.call_count, 0)
+
+    def test_windows_lab_not_armed_after_warmth_blocks_probe_and_trial(self):
+        self.armed_results = [True, False]
+        rc = self._main(make_answers(self.ledger_path))
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.outputs[-1], "ERROR windows_lab_not_armed")
+        self.assertEqual(len(self.armed_calls), 2)
+        self.assertEqual(self.armed_calls[0], (PID, 5.0, 4, False))
+        self.assertEqual(self.armed_calls[1][:2], (PID, 5.0))
+        self.assertEqual(self.armed_calls[1][2], 14)
+        self.assertTrue(self.armed_calls[1][3])
+        self.assertEqual(self.focus_calls, [(PID, 20.0, 14)])
+        self.assertEqual(len(self.calibrated_calls), 1)
+        self.assertEqual(len(self.policy_calls), 1)
+        self.assertEqual(len(self.streams_calls), 1)
+        self.assertEqual(len(self.observer_calls), 1)
+        self.assertTrue(FakeProvider.instances[0].started)
+        self.assertTrue(FakeProvider.instances[0].closed)
+        self.assertTrue(FakeManager.instances[0].closed)
+        self.assertTrue(FakeStreams.instances[0].closed)
+        self.assertTrue(FakeObserver.instances[0].closed)
+        self.assertEqual(self.host.begin_tcp_baseline.call_count, 1)
+        self.assertEqual(self.host.finish_tcp_baseline.call_count, 1)
+        self.assertEqual(self.probe_factory_calls, [])
+        self.assertEqual(self.probes, [])
+        self.assertEqual(self.trial_calls, [])
+        self.assertEqual(self.ledger_path.read_bytes(), self.ledger_before)
+
+    def test_truthy_or_raising_arm_precheck_fails_closed(self):
+        for value in (1, "yes", None, RuntimeError("probe failed")):
+            with self.subTest(value=value):
+                reset_fakes()
+                self.outputs = []
+                self.focus_calls = []
+                self.calibrated_calls = []
+                self.policy_calls = []
+                self.streams_calls = []
+                self.observer_calls = []
+                self.lease_calls = []
+                self.probe_factory_calls = []
+                self.probes = []
+                self.trial_calls = []
+                self.script = None
+                self.armed_results = [value]
+                rc = self._main(make_answers(self.ledger_path))
+                self.assertEqual(rc, 1)
+                self.assertEqual(self.outputs, ["ERROR windows_lab_not_armed"])
+                self.assertEqual(self.armed_calls, [(PID, 5.0, 4, False)])
+                self.assertEqual(len(self.script.prompts), 4)
+                self.assertEqual(FakeOperatorSelection.instances, [])
+                self.assertEqual(self.focus_calls, [])
+                self.assertEqual(self.calibrated_calls, [])
+                self.assertEqual(self.lease_calls, [])
+                self.assertEqual(self.probe_factory_calls, [])
+                self.assertEqual(self.trial_calls, [])
+                self.assertEqual(self.ledger_path.read_bytes(), self.ledger_before)
+
+    def test_second_arm_precheck_truthy_or_raising_still_blocks_probe(self):
+        for value in (1, "yes", None, RuntimeError("probe failed")):
+            with self.subTest(value=value):
+                reset_fakes()
+                self.outputs = []
+                self.focus_calls = []
+                self.calibrated_calls = []
+                self.policy_calls = []
+                self.streams_calls = []
+                self.observer_calls = []
+                self.lease_calls = []
+                self.probe_factory_calls = []
+                self.probes = []
+                self.trial_calls = []
+                self.script = None
+                self.armed_results = [True, value]
+                rc = self._main(make_answers(self.ledger_path))
+                self.assertEqual(rc, 1)
+                self.assertEqual(self.outputs[-1], "ERROR windows_lab_not_armed")
+                self.assertEqual(len(self.armed_calls), 2)
+                self.assertEqual(self.armed_calls[0], (PID, 5.0, 4, False))
+                self.assertTrue(self.armed_calls[1][3])
+                self.assertEqual(self.probe_factory_calls, [])
+                self.assertEqual(self.probes, [])
+                self.assertEqual(self.trial_calls, [])
+                self.assertTrue(FakeProvider.instances[0].closed)
+                self.assertTrue(FakeManager.instances[0].closed)
+                self.assertTrue(FakeStreams.instances[0].closed)
+                self.assertTrue(FakeObserver.instances[0].closed)
+
+    def test_readiness_loss_during_uia_check_blocks_probe(self):
+        def lose_readiness(call_number):
+            if call_number == 2:
+                FakeProvider.report_overrides = {"snapshot_fresh": False}
+
+        self.armed_hook = lose_readiness
+        rc = self._main(make_answers(self.ledger_path))
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.outputs[-1], "ERROR passive_readiness_unverified")
+        self.assertEqual(len(self.armed_calls), 2)
+        self.assertEqual(self.armed_calls[0], (PID, 5.0, 4, False))
+        self.assertEqual(self.armed_calls[1][:2], (PID, 5.0))
+        self.assertEqual(self.armed_calls[1][2], 14)
+        self.assertTrue(self.armed_calls[1][3])
+        self.assertEqual(self.focus_calls, [(PID, 20.0, 14)])
+        self.assertEqual(len(self.calibrated_calls), 1)
+        self.assertTrue(FakeProvider.instances[0].started)
+        self.assertEqual(self.probe_factory_calls, [])
+        self.assertEqual(self.probes, [])
+        self.assertEqual(self.trial_calls, [])
+        self.assertTrue(FakeProvider.instances[0].closed)
+        self.assertTrue(FakeManager.instances[0].closed)
+        self.assertTrue(FakeStreams.instances[0].closed)
+        self.assertTrue(FakeObserver.instances[0].closed)
+        self.assertEqual(self.ledger_path.read_bytes(), self.ledger_before)
+
     def test_provider_not_ready_fails_closed_and_cleans_up(self):
         FakeProvider.wait_ready_result = False
         rc = self._main(make_answers(self.ledger_path))
@@ -924,6 +1101,7 @@ class OperatorConsoleTests(unittest.TestCase):
 
     def _main_selected(self, answers):
         self.script = ScriptedInput(answers)
+        self.armed_calls = []
         return direct_lab_run.main(
             input_fn=self.script, output_fn=self.outputs.append, selected=True
         )
