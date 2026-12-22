@@ -1168,6 +1168,53 @@
           <StackPanel x:Name="AdvancedPanel" Visibility="Collapsed">
             <Button x:Name="DirectCheck" AutomationProperties.AutomationId="DirectCheck" Content="Check Wi-Fi Direct" Style="{StaticResource InlineActionButton}" HorizontalAlignment="Left" MinHeight="36" Padding="10,5" ToolTip="Check saved Windows pairings and monitor the access point, VPN, routes and TCP connections. No connection is made."/>
             <TextBlock x:Name="DirectCheckResult" AutomationProperties.AutomationId="DirectCheckResult" TextWrapping="Wrap" Style="{StaticResource HintText}" Visibility="Collapsed"/>
+            <!-- Debug-only supervised Direct lab. Disarmed by default; the bridge worker only runs after an explicit user click. -->
+            <Border x:Name="DirectLabPanel" AutomationProperties.AutomationId="DirectLabPanel" Background="{DynamicResource C_EAF0FF}" BorderBrush="{DynamicResource C_C9D8FA}" BorderThickness="1.2" CornerRadius="12" Padding="12,10" Margin="0,6,0,0">
+              <StackPanel>
+                <TextBlock Text="Direct lab (debug)" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}"/>
+                <TextBlock x:Name="DirectLabHintText" AutomationProperties.AutomationId="DirectLabHintText" Style="{StaticResource HintText}" Margin="0,3,0,0" TextWrapping="Wrap" Text="Supervised generated-file test only. Arm to accept local supervisor requests from LocalAppData\FastShare\direct-bridge. Uses direct-test.bin (byte[i] = i % 251) under direct-files and never changes network settings. Off at startup."/>
+                <Button x:Name="DirectLabArmButton" AutomationProperties.AutomationId="DirectLabArmButton" Content="Arm Direct lab" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" MinHeight="36" Padding="12,6" Margin="0,8,0,0" IsDefault="False" AutomationProperties.Name="Arm Direct lab" ToolTip="Explicitly arm the debug Direct lab for one supervised generated-file test. Nothing runs until you arm it."/>
+                <TextBlock x:Name="DirectLabStateText" AutomationProperties.AutomationId="DirectLabStateText" FontSize="12.5" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap" Margin="0,8,0,0" Text="Not armed. Nothing is listening or running."/>
+                <TextBlock x:Name="DirectLabEvidenceText" AutomationProperties.AutomationId="DirectLabEvidenceText" Style="{StaticResource HintText}" Margin="0,4,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
+
+                <Border x:Name="DirectLabConfirmPanel" AutomationProperties.AutomationId="DirectLabConfirmPanel" Visibility="Collapsed" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" CornerRadius="10" Padding="10,8" Margin="0,8,0,0">
+                  <StackPanel>
+                    <TextBlock Text="Confirm this test session" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}"/>
+                    <TextBlock x:Name="DirectLabConfirmDetails" AutomationProperties.AutomationId="DirectLabConfirmDetails" FontSize="12" Foreground="{DynamicResource C_24365C}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                      <Button x:Name="DirectLabConfirmButton" AutomationProperties.AutomationId="DirectLabConfirmButton" Content="Confirm session" Style="{StaticResource PrimaryButton}" MinHeight="36" Padding="14,6" IsDefault="False" AutomationProperties.Name="Confirm Direct lab session"/>
+                      <Button x:Name="DirectLabDenyButton" AutomationProperties.AutomationId="DirectLabDenyButton" Content="Deny" Style="{StaticResource DangerOutlineButton}" MinHeight="36" Padding="14,6" Margin="8,0,0,0" IsDefault="False" AutomationProperties.Name="Deny Direct lab session"/>
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
+
+                <Border x:Name="DirectLabOfferPanel" AutomationProperties.AutomationId="DirectLabOfferPanel" Visibility="Collapsed" Background="{DynamicResource C_FFF4D9}" BorderBrush="{DynamicResource C_E8C97A}" BorderThickness="1" CornerRadius="10" Padding="10,8" Margin="0,8,0,0">
+                  <StackPanel>
+                    <TextBlock Text="Incoming test file — your decision" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_8A5A00}"/>
+                    <TextBlock x:Name="DirectLabOfferText" AutomationProperties.AutomationId="DirectLabOfferText" FontSize="12" Foreground="{DynamicResource C_8A5A00}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                      <Button x:Name="DirectLabAcceptButton" AutomationProperties.AutomationId="DirectLabAcceptButton" Content="Accept file" Style="{StaticResource PrimaryButton}" MinHeight="36" Padding="14,6" IsDefault="False" AutomationProperties.Name="Accept Direct lab file"/>
+                      <Button x:Name="DirectLabDeclineButton" AutomationProperties.AutomationId="DirectLabDeclineButton" Content="Decline" Style="{StaticResource DangerOutlineButton}" MinHeight="36" Padding="14,6" Margin="8,0,0,0" IsDefault="False" AutomationProperties.Name="Decline Direct lab file"/>
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
+
+                <StackPanel x:Name="DirectLabProgressPanel" AutomationProperties.AutomationId="DirectLabProgressPanel" Visibility="Collapsed" Margin="0,8,0,0">
+                  <ProgressBar x:Name="DirectLabProgress" AutomationProperties.AutomationId="DirectLabProgress" Style="{StaticResource ThinProgress}" Height="8" Minimum="0" Maximum="1" Value="0"/>
+                  <TextBlock x:Name="DirectLabProgressText" AutomationProperties.AutomationId="DirectLabProgressText" Style="{StaticResource HintText}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+                <Button x:Name="DirectLabCancelButton" AutomationProperties.AutomationId="DirectLabCancelButton" Content="Cancel test" Style="{StaticResource DangerOutlineButton}" HorizontalAlignment="Left" MinHeight="36" Padding="12,6" Margin="0,6,0,0" IsDefault="False" AutomationProperties.Name="Cancel Direct lab test" ToolTip="Cancel the active Direct lab session. No network settings are changed." Visibility="Collapsed"/>
+
+                <Border x:Name="DirectLabResultPanel" AutomationProperties.AutomationId="DirectLabResultPanel" Visibility="Collapsed" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" CornerRadius="10" Padding="10,8" Margin="0,8,0,0">
+                  <StackPanel>
+                    <TextBlock x:Name="DirectLabResultTitle" AutomationProperties.AutomationId="DirectLabResultTitle" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" Text="Verified"/>
+                    <TextBlock x:Name="DirectLabResultDetail" AutomationProperties.AutomationId="DirectLabResultDetail" FontSize="12" Foreground="{DynamicResource C_24365C}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    <TextBlock Text="Receipt" Style="{StaticResource FieldLabel}" Margin="0,8,0,2"/>
+                    <TextBox x:Name="DirectLabReceiptBox" AutomationProperties.AutomationId="DirectLabReceiptBox" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" MaxHeight="120" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11.5" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" Padding="6,4" Background="{DynamicResource C_F5F7FC}" Foreground="{DynamicResource C_101B38}"/>
+                  </StackPanel>
+                </Border>
+              </StackPanel>
+            </Border>
           <StackPanel x:Name="DevicesPanel">
             <Grid>
               <Grid.ColumnDefinitions>

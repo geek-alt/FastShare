@@ -189,6 +189,7 @@ namespace FastShare.Windows.Tests
             FeatureTests.Register(suite);
             FeatureWpfTests.Register(suite);
             WpfSmokeTests.Register(suite);
+            DirectLabTests.Register(suite);
             int failed = suite.Run();
             return failed == 0 ? 0 : 1;
         }

@@ -18,6 +18,21 @@ The default quick-receive folder is `%USERPROFILE%\Downloads\FastShare`; existin
 
 Folders and multi-file selections stream directly by default, with ZIP as an option. [Signed receipt instructions](../../docs/DEVELOPMENT-0.6.md#independent-receipt-verification). Text travels as a UTF-8 note. After success, **Copy receipt** copies the displayed result, key exchange, peer fingerprint, timestamp and SHA-256.
 
+### Direct lab (debug-only, supervised generated-file test)
+
+**Advanced -> Direct lab (debug)** sits beside **Check Wi-Fi Direct**. It is disarmed at startup and does nothing until the user clicks **Arm Direct lab** (the choice is not persisted). Arming clears any old request, creates `%LOCALAPPDATA%\FastShare\direct-bridge\`, starts one background worker and lets a trusted local supervisor exchange:
+
+- `direct-bridge\file-request.json` (supervisor -> app; atomically claimed and deleted, 4 KB cap, strict flat JSON with exactly 14 keys: `session`, `seq`, `op`, `send`, `local_ip`, `peer_ip`, `port`, `peer_pin`, `bytes`, `android_seq`, `windows_seq`, `issued_ms`, `age_ms`, `flags`).
+- `direct-bridge\file-status.json` (app -> supervisor; temp file + atomic replace, exact keys `session`, `seq`, `result`).
+
+`op` is one of `open`, `start`, `renew`, `cancel`, `close`. `result` is `pending` until the user confirms the immutable session in the panel, then `pin <64 hex>` until start, then the actual native status (`idle`, `starting`, `listening`, `offer ...`, `progress ...`, `done ...`, `error CODE`). The elapsed time since `issued_ms` (GetTickCount64) is added to `age_ms`; open/start/renew must arrive with total age under 500 ms, exact `flags` `"11111"`, canonical private IPv4 endpoints and strictly advancing `seq`, `android_seq` and `windows_seq`. Malformed, stale, mismatched, replayed or retired-session requests are consumed without touching status.
+
+The worker calls only `fastshare_engine.dll!fastshare_direct_command` (C ABI `fastshare_direct_command(input, len, output, cap) -> usize`, Cdecl, UTF-8 without terminator, 0 = error) through the same trusted search paths as `NativeTransfer`. Commands are built from validated fields (`open`, `start`, `renew`, `accept`, `decline`, `cancel`, `close`, `status`); IPC text is never executed and no path is accepted from IPC. `accept`/`decline` are sent only after an offer is shown and the user clicks **Accept file** or **Decline**; a mismatched offer (name not `direct-test.bin`, size not the approved size, or an offer on the send role) is cancelled, never accepted or declined on the user's behalf.
+
+Only one generated payload is ever created: `direct-files\<session>\direct-test.bin` with `byte[i] = i % 251` for a send, or an empty `direct-files\<session>\received\` directory for a receive. The supervisor owns connecting, exact group membership, paired observations and the durable cap. The app independently requires foreground window ownership plus an unforced `GetBestRoute2` to the peer that returns the approved source address and selects the exact active Wi-Fi Direct virtual adapter that owns it, before start and continuously during the session. Loss of foreground, route, adapter, evidence freshness (< 500 ms), a renew heartbeat (500 ms) or a user Cancel cancels and closes the native session. Terminal sessions and their ids are never revived. No network, route, VPN, firewall or adapter setting is changed.
+
+The installed engine in this repository does not yet export `fastshare_direct_command`; until the supervisor-side Rust build adds it, the panel reports `error open_failed` / `direct_command_unavailable` and nothing starts. Offline tests use an injected fake native client and fake evidence; no device, radio or real supervisor was exercised.
+
 ## Build and test
 
 **Advanced → Check Wi-Fi Direct** checks saved association endpoints, then observes the current access point, VPN routes, persistent TCP connections and foreground window. Keep FastShare in front. No connection is attempted.

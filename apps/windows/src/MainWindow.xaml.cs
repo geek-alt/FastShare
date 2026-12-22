@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -235,6 +236,33 @@ namespace FastShare.Windows
         private readonly Button _pairDeclineButton;
         private readonly Button _pairConfirmButton;
         private readonly TextBlock _pairErrorText;
+
+        // Direct lab (debug-only supervised generated-file test)
+        private sealed class DirectLabUi
+        {
+            internal Button ArmButton;
+            internal Button ConfirmButton;
+            internal Button DenyButton;
+            internal Button AcceptButton;
+            internal Button DeclineButton;
+            internal Button CancelButton;
+            internal TextBlock StateText;
+            internal TextBlock EvidenceText;
+            internal TextBlock ConfirmDetails;
+            internal TextBlock OfferText;
+            internal TextBlock ProgressText;
+            internal TextBlock ResultTitle;
+            internal TextBlock ResultDetail;
+            internal Border ConfirmPanel;
+            internal Border OfferPanel;
+            internal Border ResultPanel;
+            internal StackPanel ProgressPanel;
+            internal ProgressBar Progress;
+            internal TextBox ReceiptBox;
+        }
+        private readonly DirectLabUi _directLabUi;
+        private DirectLabBridge _directLab;
+        private long _directLabOfferToken;
 
         // Services and state
         private readonly DeviceStore _deviceStore;
@@ -639,6 +667,34 @@ namespace FastShare.Windows
             _pairDeclineButton = Find<Button>("PairDeclineButton");
             _pairConfirmButton = Find<Button>("PairConfirmButton");
             _pairErrorText = Find<TextBlock>("PairErrorText");
+            _directLabUi = new DirectLabUi
+            {
+                ArmButton = Find<Button>("DirectLabArmButton"),
+                ConfirmButton = Find<Button>("DirectLabConfirmButton"),
+                DenyButton = Find<Button>("DirectLabDenyButton"),
+                AcceptButton = Find<Button>("DirectLabAcceptButton"),
+                DeclineButton = Find<Button>("DirectLabDeclineButton"),
+                CancelButton = Find<Button>("DirectLabCancelButton"),
+                StateText = Find<TextBlock>("DirectLabStateText"),
+                EvidenceText = Find<TextBlock>("DirectLabEvidenceText"),
+                ConfirmDetails = Find<TextBlock>("DirectLabConfirmDetails"),
+                OfferText = Find<TextBlock>("DirectLabOfferText"),
+                ProgressText = Find<TextBlock>("DirectLabProgressText"),
+                ResultTitle = Find<TextBlock>("DirectLabResultTitle"),
+                ResultDetail = Find<TextBlock>("DirectLabResultDetail"),
+                ConfirmPanel = Find<Border>("DirectLabConfirmPanel"),
+                OfferPanel = Find<Border>("DirectLabOfferPanel"),
+                ResultPanel = Find<Border>("DirectLabResultPanel"),
+                ProgressPanel = Find<StackPanel>("DirectLabProgressPanel"),
+                Progress = Find<ProgressBar>("DirectLabProgress"),
+                ReceiptBox = Find<TextBox>("DirectLabReceiptBox")
+            };
+            _directLabUi.ArmButton.Click += OnDirectLabArmClick;
+            _directLabUi.ConfirmButton.Click += delegate { if (_directLab != null) _directLab.ConfirmSession(); };
+            _directLabUi.DenyButton.Click += delegate { if (_directLab != null) _directLab.DenySession(); };
+            _directLabUi.AcceptButton.Click += delegate { if (_directLab != null) _directLab.AcceptOffer(_directLabOfferToken); };
+            _directLabUi.DeclineButton.Click += delegate { if (_directLab != null) _directLab.DeclineOffer(_directLabOfferToken); };
+            _directLabUi.CancelButton.Click += delegate { if (_directLab != null) _directLab.CancelSession(); };
 
             _sendModeButton.Checked += OnModeChecked;
             _receiveModeButton.Checked += OnModeChecked;
@@ -882,6 +938,19 @@ namespace FastShare.Windows
 
         /// <summary>Test seams only: substitute a local helper executable (never a network peer) and a mock ADB.</summary>
         internal string EnginePathOverride { get; set; }
+
+        /// <summary>Test seam: inject a fake native direct-command client for the debug Direct lab.</summary>
+        internal IDirectNativeClient DirectLabNativeOverride { get; set; }
+
+        /// <summary>Test seam: inject fake foreground/route evidence for the debug Direct lab.</summary>
+        internal IDirectEvidenceSource DirectLabEvidenceOverride { get; set; }
+
+        /// <summary>Test seam: shorten Direct lab timers in offline tests.</summary>
+        internal DirectLabTimings DirectLabTimingsOverride { get; set; }
+
+        internal DirectLabBridge DirectLabBridge { get { return _directLab; } }
+
+        internal bool DirectLabArmed { get { return _directLab != null && _directLab.Armed; } }
 
         internal IUsbAdb UsbAdbOverride
         {
@@ -5958,6 +6027,216 @@ namespace FastShare.Windows
             if (!_closing && CanInteractWithForm()) _pairPhoneButton.Focus();
         }
 
+        // ---- Direct lab (debug-only supervised generated-file test) ---------------------
+
+        private void OnDirectLabArmClick(object sender, RoutedEventArgs e)
+        {
+            if (_closing) return;
+            if (_directLab != null)
+            {
+                DisarmDirectLab();
+                return;
+            }
+            IDirectNativeClient native = DirectLabNativeOverride ?? new EngineDirectNativeClient();
+            IDirectEvidenceSource evidence = DirectLabEvidenceOverride ?? new NativeDirectEvidenceSource();
+            DirectLabBridge bridge = null;
+            bridge = new DirectLabBridge(_paths, native, evidence, DirectLabTimingsOverride ?? new DirectLabTimings(),
+                delegate(DirectLabSnapshot snapshot) { OnDirectLabChanged(bridge, snapshot); });
+            string error;
+            if (!bridge.TryArm(out error))
+            {
+                try { bridge.Dispose(); } catch (Exception) { }
+                _directLabUi.ArmButton.Content = "Arm Direct lab";
+                _directLabUi.StateText.Text = "Direct lab could not prepare its bridge folder. Nothing was started.";
+                return;
+            }
+            _directLab = bridge;
+            ApplyDirectLabSnapshot(bridge.Snapshot);
+        }
+
+        private void DisarmDirectLab()
+        {
+            DirectLabBridge bridge = _directLab;
+            _directLab = null;
+            if (bridge != null)
+            {
+                try { bridge.Dispose(); } catch (Exception) { }
+            }
+            _directLabOfferToken = 0;
+            DirectLabUi ui = _directLabUi;
+            if (ui == null) return;
+            ui.ArmButton.Content = "Arm Direct lab";
+            ui.StateText.Text = "Not armed. Nothing is listening or running.";
+            ui.EvidenceText.Visibility = Visibility.Collapsed;
+            ui.ConfirmPanel.Visibility = Visibility.Collapsed;
+            ui.OfferPanel.Visibility = Visibility.Collapsed;
+            ui.ProgressPanel.Visibility = Visibility.Collapsed;
+            ui.CancelButton.Visibility = Visibility.Collapsed;
+            ui.ResultPanel.Visibility = Visibility.Collapsed;
+        }
+
+        private void OnDirectLabChanged(DirectLabBridge source, DirectLabSnapshot snapshot)
+        {
+            if (snapshot == null || _closing || !ReferenceEquals(_directLab, source)) return;
+            if (Dispatcher.CheckAccess())
+            {
+                ApplyDirectLabSnapshot(snapshot);
+                return;
+            }
+            try
+            {
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    if (!_closing && ReferenceEquals(_directLab, source)) ApplyDirectLabSnapshot(snapshot);
+                }));
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private static string DescribeDirectLabPhase(DirectLabSnapshot s)
+        {
+            switch (s.Phase)
+            {
+                case DirectLabPhase.Armed:
+                    return "Armed. Waiting for a supervisor open request in LocalAppData\\FastShare\\direct-bridge.";
+                case DirectLabPhase.AwaitingConfirmation:
+                    return "Session proposed. Review the immutable details below and confirm or deny.";
+                case DirectLabPhase.Confirmed:
+                    return "Session confirmed. Pin ready for the supervisor; waiting for start. Pin: " + s.LocalPin;
+                case DirectLabPhase.Starting:
+                    return "Starting the generated-file Direct test\u2026";
+                case DirectLabPhase.Listening:
+                    return "Listening for the direct-test.bin offer\u2026";
+                case DirectLabPhase.OfferPending:
+                    return "Incoming direct-test.bin needs your approval below.";
+                case DirectLabPhase.Accepted:
+                    return "Accepted. Waiting for progress\u2026";
+                case DirectLabPhase.Transferring:
+                    return "Transferring direct-test.bin\u2026";
+                case DirectLabPhase.Declining:
+                    return "Declining the offer\u2026";
+                case DirectLabPhase.Verified:
+                    return "Verified. The generated test file matched the native SHA-256 and receipt.";
+                case DirectLabPhase.Declined:
+                    return "The test was declined or denied. Nothing was transferred.";
+                case DirectLabPhase.Cancelled:
+                    return "The test was cancelled. Nothing else is running.";
+                case DirectLabPhase.Error:
+                    {
+                        string text = "Stopped: " + (s.StatusResult ?? string.Empty);
+                        if (!string.IsNullOrEmpty(s.ErrorDetail) && (s.StatusResult == null || s.StatusResult.IndexOf(s.ErrorDetail, StringComparison.Ordinal) < 0))
+                            text += " (" + s.ErrorDetail + ")";
+                        return text;
+                    }
+                case DirectLabPhase.Closed:
+                    return "Session closed.";
+                default:
+                    return "Not armed. Nothing is listening or running.";
+            }
+        }
+
+        private void ApplyDirectLabSnapshot(DirectLabSnapshot s)
+        {
+            DirectLabUi ui = _directLabUi;
+            if (ui == null || s == null) return;
+            ui.ArmButton.Content = s.Armed ? "Disarm Direct lab" : "Arm Direct lab";
+            ui.StateText.Text = DescribeDirectLabPhase(s);
+            ui.EvidenceText.Visibility = s.Armed ? Visibility.Visible : Visibility.Collapsed;
+            if (s.Armed)
+            {
+                string evidence;
+                if (s.Phase == DirectLabPhase.Armed || s.Phase == DirectLabPhase.Disarmed)
+                    evidence = "Evidence: waiting for a session. Foreground ownership and the unforced Direct route are required before start and during.";
+                else
+                    evidence = "Evidence: " + (s.EvidenceHealthy ? "healthy" : (s.EvidenceReason ?? "unknown")) + " \u00B7 age "
+                        + s.EvidenceAgeMs.ToString(CultureInfo.InvariantCulture) + " ms";
+                if (s.IgnoredCount > 0 && !string.IsNullOrEmpty(s.LastIgnored))
+                    evidence += " \u00B7 ignored requests: " + s.IgnoredCount.ToString(CultureInfo.InvariantCulture) + " (" + s.LastIgnored + ")";
+                ui.EvidenceText.Text = evidence;
+            }
+
+            bool awaiting = s.Armed && s.Phase == DirectLabPhase.AwaitingConfirmation;
+            ui.ConfirmPanel.Visibility = awaiting ? Visibility.Visible : Visibility.Collapsed;
+            if (awaiting)
+            {
+                ui.ConfirmDetails.Text = "Session: " + s.SessionId
+                    + "\nRole: " + (s.Send ? "Send " : "Receive ") + DirectLabGeneratedFile.FileName
+                    + " (" + s.Bytes.ToString("N0", CultureInfo.InvariantCulture) + " bytes)"
+                    + "\nRoute: " + s.LocalIp + " \u2192 " + s.PeerIp + " : " + s.Port.ToString(CultureInfo.InvariantCulture)
+                    + "\nLocal pin: " + s.LocalPin
+                    + "\nOnly this generated file is used. No network settings are changed.";
+            }
+
+            bool offer = s.Armed && s.Phase == DirectLabPhase.OfferPending && s.OfferToken != 0;
+            ui.OfferPanel.Visibility = offer ? Visibility.Visible : Visibility.Collapsed;
+            if (offer)
+            {
+                _directLabOfferToken = s.OfferToken;
+                ui.OfferText.Text = "File: " + DirectLabText.SanitizeForDisplay(s.OfferName, 120) + " \u00B7 "
+                    + s.OfferBytes.ToString("N0", CultureInfo.InvariantCulture)
+                    + " bytes. Nothing is accepted until you choose Accept file.";
+            }
+            else
+            {
+                _directLabOfferToken = 0;
+            }
+
+            bool active = s.Armed && s.HasSession && !s.IsTerminal && s.Phase != DirectLabPhase.Armed && s.Phase != DirectLabPhase.Disarmed;
+            bool startedPhase = s.Phase == DirectLabPhase.Starting || s.Phase == DirectLabPhase.Listening
+                || s.Phase == DirectLabPhase.OfferPending || s.Phase == DirectLabPhase.Accepted
+                || s.Phase == DirectLabPhase.Transferring || s.Phase == DirectLabPhase.Declining;
+            ui.ProgressPanel.Visibility = active && startedPhase ? Visibility.Visible : Visibility.Collapsed;
+            if (active && startedPhase)
+            {
+                int total = Math.Max(1, s.Bytes);
+                long done = Math.Max(0, Math.Min(s.ProgressDone, s.Bytes));
+                ui.Progress.Maximum = total;
+                ui.Progress.Value = done;
+                double percent = s.Bytes > 0 ? (100.0 * done / s.Bytes) : 0.0;
+                ui.ProgressText.Text = done.ToString("N0", CultureInfo.InvariantCulture) + " / "
+                    + s.Bytes.ToString("N0", CultureInfo.InvariantCulture) + " bytes ("
+                    + percent.ToString("0", CultureInfo.InvariantCulture) + "%) \u00B7 "
+                    + (s.Send ? "Sending " : "Receiving ") + DirectLabGeneratedFile.FileName;
+            }
+            ui.CancelButton.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+
+            bool terminal = s.Armed && s.HasSession && s.IsTerminal;
+            ui.ResultPanel.Visibility = terminal ? Visibility.Visible : Visibility.Collapsed;
+            if (terminal)
+            {
+                if (s.Phase == DirectLabPhase.Verified)
+                {
+                    ui.ResultTitle.Text = "Verified";
+                    double seconds = s.ElapsedNs / 1000000000.0;
+                    ui.ResultDetail.Text = s.ResultBytes.ToString("N0", CultureInfo.InvariantCulture) + " bytes \u00B7 "
+                        + seconds.ToString("0.000", CultureInfo.InvariantCulture) + " s \u00B7 SHA-256 " + s.Sha256 + " \u00B7 "
+                        + (s.Send ? "sent" : "received") + " and independently verified.";
+                    ui.ReceiptBox.Text = s.ReceiptText ?? string.Empty;
+                    ui.ReceiptBox.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    if (s.Phase == DirectLabPhase.Declined) ui.ResultTitle.Text = "Declined";
+                    else if (s.Phase == DirectLabPhase.Cancelled) ui.ResultTitle.Text = "Cancelled";
+                    else if (s.Phase == DirectLabPhase.Closed) ui.ResultTitle.Text = "Closed";
+                    else ui.ResultTitle.Text = "Not verified";
+                    string detail = s.StatusResult ?? string.Empty;
+                    if (!string.IsNullOrEmpty(s.ErrorDetail) && detail.IndexOf(s.ErrorDetail, StringComparison.Ordinal) < 0)
+                        detail += " (" + s.ErrorDetail + ")";
+                    if (!string.IsNullOrEmpty(s.NativeError)) detail += " \u00B7 " + s.NativeError;
+                    ui.ResultDetail.Text = detail + " \u00B7 Nothing else was started or sent.";
+                    ui.ReceiptBox.Text = string.Empty;
+                    ui.ReceiptBox.Visibility = Visibility.Collapsed;
+                }
+            }
+            else
+            {
+                ui.ResultPanel.Visibility = Visibility.Collapsed;
+            }
+        }
+
         protected override void OnClosing(CancelEventArgs e)
         {
             if (_directCheck != null) _directCheck.Cancel();
@@ -5968,6 +6247,13 @@ namespace FastShare.Windows
                 _closing = true;
                 startInFlight = _sessionStarting;
                 if (startInFlight && _wifiStartCompletion != null) startCompletion = _wifiStartCompletion.Task;
+            }
+            DirectLabBridge directLab = _directLab;
+            _directLab = null;
+            if (directLab != null)
+            {
+                // Bounded: cancels and closes any active Direct lab session, then stops the worker.
+                try { directLab.Dispose(); } catch (Exception) { }
             }
             if (startInFlight && startCompletion != null)
             {
