@@ -62,7 +62,7 @@ from direct_bridge import (
 )
 from direct_fast_monitor import DIRECT_LAB_FOREGROUND_APP, FastMonitorManager
 from direct_file_live import LiveFile, peer_reference
-from direct_file_session import FileConsent, Stop
+from direct_file_session import FileConsent, Stop, expected_selection
 from direct_java_mailbox import (
     AndroidJavaFileMailboxSession,
     AndroidJavaRadioMailboxSession,
@@ -821,6 +821,19 @@ class DirectLabTrial:
         _require(result.get("signatures_verified") is True
                  and result.get("direct_counters_verified") is True,
                  "transfer_result_unverified")
+        try:
+            _, expected_digest = expected_selection(self.consent)
+        except Exception:
+            raise LabTrialError("consent_selection_invalid") from None
+        _require(
+            type(result.get("sender")) is str
+            and result.get("sender") == self.consent.sender
+            and type(result.get("bytes")) is int
+            and result.get("bytes") == self.consent.size
+            and type(result.get("sha256")) is str
+            and result.get("sha256") == expected_digest,
+            "transfer_result_mismatch",
+        )
         live = self._live_file
         live_report = getattr(live, "report", None) if live is not None else None
         _require(isinstance(live_report, Mapping), "bridge_report_missing")
@@ -843,13 +856,39 @@ class DirectLabTrial:
                  "restoration_boundary_not_invoked_once")
         _require(self._observer_prepared is True and self._observer_started is True,
                  "restoration_observer_not_prepared")
+
+        # Rebuild the transfer section from validated fields only. Unknown keys
+        # supplied by a result mapping must never be copied into the report.
+        transfer: dict[str, Any] = {
+            "bytes": self.consent.size,
+            "sender": self.consent.sender,
+            "sha256": expected_digest,
+            "signatures_verified": True,
+            "direct_counters_verified": True,
+        }
+        if "endpoint_elapsed_ns" in result:
+            elapsed = result["endpoint_elapsed_ns"]
+            _require(
+                _mapping_exact(elapsed, frozenset({"android", "windows"}))
+                and all(_is_int(elapsed.get(end)) and elapsed.get(end) > 0
+                        for end in ("android", "windows")),
+                "transfer_result_unverified",
+            )
+            transfer["endpoint_elapsed_ns"] = {
+                "android": elapsed["android"],
+                "windows": elapsed["windows"],
+            }
+        if "sustained_benchmark" in result:
+            _require(result.get("sustained_benchmark") is False,
+                     "transfer_result_unverified")
+            transfer["sustained_benchmark"] = False
         return {
             "schema": SCHEMA,
             "ok": True,
             "config": ALLOWED_CONFIG,
             "role": ALLOWED_ROLE,
             "session": self.consent.session,
-            "transfer": dict(result),
+            "transfer": transfer,
             "bridge": live_report,
             "qualification": self._qualification,
             "restoration": {

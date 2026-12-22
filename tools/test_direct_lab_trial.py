@@ -17,7 +17,7 @@ from direct_android_transport import ANDROID_PACKAGE
 from direct_bridge import BridgeAuthorization, BridgePolicy, DirectBridgeSupervisor
 from direct_fast_monitor import DIRECT_LAB_FOREGROUND_APP, FastMonitorManager
 from direct_file_live import peer_reference
-from direct_file_session import FileConsent, Stop
+from direct_file_session import FileConsent, Stop, fixture_hash
 from direct_java_mailbox import AndroidJavaFileMailboxSession, AndroidJavaRadioMailboxSession
 from direct_ledger import Ledger
 from direct_preservation_live import PreservationLiveProvider
@@ -31,6 +31,10 @@ APK = "/data/app/~~abc/com.fastshare.app.directlab-def/base.apk"
 WINRT = "WinRT\\Device\\TestAep"
 PID = 4321
 APP_PATH = DIRECT_LAB_FOREGROUND_APP
+SELECTED_NAME = "Quarterly Report Final.v2.PDF"
+SELECTED_HEX = SELECTED_NAME.encode("ascii").hex()
+SELECTED_DIGEST = "c" * 64
+OTHER_DIGEST = "d" * 64
 
 
 def good_qualification():
@@ -323,10 +327,22 @@ def make_env(tmpdir):
     return env
 
 
+def make_selected_env(tmpdir, sender):
+    env = make_env(tmpdir)
+    env.consent = FileConsent(
+        session=SESSION, config="B1-C", sender=sender, size=65536, port=45000,
+        expires=time.monotonic() + 60.0, peer_reference=env.peer_reference,
+        name_hex=SELECTED_HEX, sha256=SELECTED_DIGEST,
+    )
+    env.kwargs["consent"] = env.consent
+    return env
+
+
 def make_fake_run(record, *, simulate_restoration=True, ok=True,
                   cleanup_verified=True, restoration_verified=True,
                   report_config="B1-C", report_session=SESSION,
-                  signatures_verified=True, direct_counters_verified=True):
+                  signatures_verified=True, direct_counters_verified=True,
+                  result_overrides=None):
     def fake_run(self):
         record["run_calls"] = record.get("run_calls", 0) + 1
         record["live_file"] = self
@@ -339,15 +355,19 @@ def make_fake_run(record, *, simulate_restoration=True, ok=True,
             "bridge": {"cleanup": {"cleanup_verified": cleanup_verified}},
             "restoration": {"verified": restoration_verified},
         }
-        return {
+        result = {
             "bytes": self.consent.size,
             "sender": self.consent.sender,
-            "sha256": "0" * 64,
+            "sha256": (fixture_hash(self.consent.size)
+                       if self.consent.sha256 is None else self.consent.sha256),
             "signatures_verified": signatures_verified,
             "direct_counters_verified": direct_counters_verified,
             "endpoint_elapsed_ns": {"android": 1, "windows": 1},
             "sustained_benchmark": False,
         }
+        if result_overrides:
+            result.update(result_overrides)
+        return result
 
     return fake_run
 
@@ -616,8 +636,15 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(report["role"], ROLE_ANDROID_GO)
         self.assertEqual(report["session"], SESSION)
         self.assertEqual(report["qualification"], good_qualification())
-        self.assertTrue(report["transfer"]["signatures_verified"])
-        self.assertTrue(report["transfer"]["direct_counters_verified"])
+        self.assertEqual(report["transfer"], {
+            "bytes": 65536,
+            "sender": "android",
+            "sha256": fixture_hash(65536),
+            "signatures_verified": True,
+            "direct_counters_verified": True,
+            "endpoint_elapsed_ns": {"android": 1, "windows": 1},
+            "sustained_benchmark": False,
+        })
         self.assertTrue(report["restoration"]["baseline_prepared"])
         self.assertTrue(report["restoration"]["background_started"])
         self.assertEqual(report["restoration"]["cleanup_boundary_calls"], 1)
@@ -667,6 +694,99 @@ class TrialTests(unittest.TestCase):
         self.assertTrue(RecordingAndroidTransport.instances[0]._closed)
         self.assertTrue(RecordingWindowsTransport.instances[0]._closed)
         self.assertEqual(record["run_calls"], 1)
+
+    def test_selected_directions_bind_result_and_drop_unknown_keys(self):
+        for sender in ("android", "windows"):
+            with self.subTest(sender=sender):
+                FakeWindowsChannel.instances = []
+                RecordingAndroidTransport.instances = []
+                RecordingWindowsTransport.instances = []
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                e = make_selected_env(tmp.name, sender)
+                record = {}
+                elapsed = {"android": 123456789, "windows": 987654321}
+                self.patches(fake_run=make_fake_run(
+                    record,
+                    result_overrides={
+                        "endpoint_elapsed_ns": elapsed,
+                        "unknown_result_key": "must_not_be_copied",
+                        "authorization": "unexpected",
+                    },
+                ))
+                report = trial_mod.run_direct_lab_trial(**e.kwargs)
+
+                self.assertIs(report["ok"], True)
+                self.assertEqual(report["transfer"], {
+                    "bytes": e.consent.size,
+                    "sender": sender,
+                    "sha256": SELECTED_DIGEST,
+                    "signatures_verified": True,
+                    "direct_counters_verified": True,
+                    "endpoint_elapsed_ns": elapsed,
+                    "sustained_benchmark": False,
+                })
+                self.assertNotIn("unknown_result_key", report["transfer"])
+                self.assertNotIn("authorization", report["transfer"])
+                self.assertIs(report["cleanup"]["cleanup_verified"], True)
+                self.assertIs(report["restoration"]["verified"], True)
+                self.assertEqual(report["restoration"]["cleanup_boundary_calls"], 1)
+                self.assertEqual(e.selection_calls, [(SESSION, SERIAL, WINRT)])
+                self.assertEqual(e.observer.calls, [
+                    "prepare_baseline", "start", "mark_cleanup_complete",
+                    "wait_ready", ("observe", "restoration"), "close",
+                ])
+                self.assertEqual(e.provider.calls, ["restoration"])
+                self.assertTrue(e.provider.closed)
+                self.assertTrue(e.manager.closed)
+                self.assertEqual(e.observer.close_calls, 1)
+                live = record["live_file"]
+                self.assertTrue(live.channels["windows"].closed)
+                self.assertTrue(live.channels["android"].pipe._closed)
+                self.assertTrue(RecordingAndroidTransport.instances[0]._closed)
+                self.assertTrue(RecordingWindowsTransport.instances[0]._closed)
+
+    def test_late_transfer_result_mismatches_fail_closed(self):
+        cases = [
+            ("generated_sender", None, {"sender": "windows"}),
+            ("generated_bytes", None, {"bytes": 65535}),
+            ("generated_digest", None, {"sha256": OTHER_DIGEST}),
+            ("selected_digest", "windows", {"sha256": fixture_hash(65536)}),
+        ]
+        for name, selected_sender, overrides in cases:
+            with self.subTest(case=name):
+                FakeWindowsChannel.instances = []
+                RecordingAndroidTransport.instances = []
+                RecordingWindowsTransport.instances = []
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                e = (make_env(tmp.name) if selected_sender is None
+                     else make_selected_env(tmp.name, selected_sender))
+                record = {}
+                trial = trial_mod.DirectLabTrial(**e.kwargs)
+                self.patches(fake_run=make_fake_run(
+                    record, result_overrides=overrides,
+                ))
+                with self.assertRaises(trial_mod.LabTrialError) as caught:
+                    trial.run()
+
+                self.assertEqual(caught.exception.code, "transfer_result_mismatch")
+                self.assertIsNone(trial.report)
+                self.assertEqual(record["run_calls"], 1)
+                self.assertIn("restoration_observation", record)
+                self.assertEqual(e.observer.calls, [
+                    "prepare_baseline", "start", "mark_cleanup_complete",
+                    "wait_ready", ("observe", "restoration"), "close",
+                ])
+                self.assertEqual(e.provider.calls, ["restoration"])
+                self.assertTrue(e.provider.closed)
+                self.assertTrue(e.manager.closed)
+                self.assertEqual(e.observer.close_calls, 1)
+                live = record["live_file"]
+                self.assertTrue(live.channels["windows"].closed)
+                self.assertTrue(live.channels["android"].pipe._closed)
+                self.assertTrue(RecordingAndroidTransport.instances[0]._closed)
+                self.assertTrue(RecordingWindowsTransport.instances[0]._closed)
 
     def test_one_shot_reuse_is_rejected(self):
         record = {}
