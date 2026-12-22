@@ -160,7 +160,10 @@ public final class WifiDirectBenchAdapter implements AutoCloseable {
         backend.core = core;
         activeBackend = backend;
         activeCore = core;
-        StartResult result = core.start(config, authorization, lease, selectedPeerAddress,
+        // The bridge wire uses an empty string for an Android group-owner
+        // session; the pure core requires null (no selected client peer).
+        String peerForCore = WifiDirectSessionCore.normalizeWirePeer(selectedPeerAddress);
+        StartResult result = core.start(config, authorization, lease, peerForCore,
                 readEnvironment());
         if (!result.accepted) {
             activeBackend = null;

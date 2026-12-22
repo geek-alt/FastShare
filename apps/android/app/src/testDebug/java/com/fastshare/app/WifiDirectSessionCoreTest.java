@@ -705,6 +705,143 @@ public class WifiDirectSessionCoreTest {
     }
 
     @Test
+    public void lateCreatedGroupAfterSuccessIsNotDeclaredVerifiedAbsent() {
+        // createGroup success can arrive before the new group is visible in
+        // requestGroupInfo. Cleanup must not finish with a false
+        // "verified_no_owned_group" while the test-owned group may still appear.
+        Harness cancelAfterCreate = new Harness();
+        assertTrue(cancelAfterCreate.startB1().accepted);
+        cancelAfterCreate.core.onGroupFacts(GroupFacts.absent());
+        cancelAfterCreate.core.onConnectionState(false);
+        cancelAfterCreate.core.onCreateGroupResult(true, 0);
+        assertEquals(WifiDirectSessionCore.State.VERIFYING_GROUP, cancelAfterCreate.core.state());
+        assertTrue(cancelAfterCreate.core.cancel("user_cancel"));
+        assertEquals(WifiDirectSessionCore.State.CLEANING, cancelAfterCreate.core.state());
+        int factsAtCleanup = cancelAfterCreate.backend.count("requestGroupFacts");
+        cancelAfterCreate.core.onGroupFacts(GroupFacts.absent());
+        assertEquals("cleanup must wait for a late-visible created group",
+                WifiDirectSessionCore.State.CLEANING, cancelAfterCreate.core.state());
+        assertTrue(cancelAfterCreate.outcomes.isEmpty());
+        assertEquals(0, cancelAfterCreate.backend.count("removeGroup"));
+
+        // Bounded polling continues while waiting for the group to appear.
+        cancelAfterCreate.clock.advance(WifiDirectSessionCore.GROUP_POLL_INTERVAL_MS);
+        cancelAfterCreate.core.onTick();
+        assertEquals(factsAtCleanup + 1, cancelAfterCreate.backend.count("requestGroupFacts"));
+        cancelAfterCreate.core.onGroupFacts(GroupFacts.absent());
+        assertEquals(WifiDirectSessionCore.State.CLEANING, cancelAfterCreate.core.state());
+        assertTrue(cancelAfterCreate.outcomes.isEmpty());
+
+        // Late group appears: verify scope, then remove only after fresh facts.
+        cancelAfterCreate.core.onGroupFacts(ownedB1());
+        assertEquals(1, cancelAfterCreate.backend.count("removeGroup"));
+        cancelAfterCreate.core.onRemoveGroupResult(true, 0);
+        cancelAfterCreate.core.onGroupFacts(GroupFacts.absent());
+        Outcome lateRemoved = cancelAfterCreate.onlyOutcome();
+        assertEquals("cancelled", lateRemoved.status);
+        assertEquals("user_cancel", lateRemoved.reason);
+        assertEquals("owned_group_absent_confirmed", lateRemoved.cleanup);
+        assertTrue(lateRemoved.scopeVerifiedBeforeTeardown);
+        assertTrue(lateRemoved.removeGroupCalled);
+        assertTrue(lateRemoved.removeGroupSucceeded);
+        assertFalse(lateRemoved.reachedActive);
+
+        // Lease expiry while verifying a just-created group takes the same path.
+        Harness leaseAfterCreate = new Harness();
+        assertTrue(leaseAfterCreate.startB1().accepted);
+        leaseAfterCreate.core.onGroupFacts(GroupFacts.absent());
+        leaseAfterCreate.core.onConnectionState(false);
+        leaseAfterCreate.core.onCreateGroupResult(true, 0);
+        leaseAfterCreate.lease.revoke();
+        leaseAfterCreate.core.onTick();
+        assertEquals(WifiDirectSessionCore.State.CLEANING, leaseAfterCreate.core.state());
+        leaseAfterCreate.core.onGroupFacts(GroupFacts.absent());
+        assertEquals(WifiDirectSessionCore.State.CLEANING, leaseAfterCreate.core.state());
+        assertTrue(leaseAfterCreate.outcomes.isEmpty());
+        leaseAfterCreate.clock.advance(WifiDirectSessionCore.GROUP_POLL_INTERVAL_MS);
+        leaseAfterCreate.core.onTick();
+        leaseAfterCreate.core.onGroupFacts(ownedB1());
+        assertEquals(1, leaseAfterCreate.backend.count("removeGroup"));
+        leaseAfterCreate.core.onRemoveGroupResult(true, 0);
+        leaseAfterCreate.core.onGroupFacts(GroupFacts.absent());
+        Outcome expired = leaseAfterCreate.onlyOutcome();
+        assertEquals("lease_expired", expired.status);
+        assertEquals("lease_expired", expired.reason);
+        assertEquals("owned_group_absent_confirmed", expired.cleanup);
+        assertTrue(expired.removeGroupCalled);
+        assertFalse(expired.reachedActive);
+
+        // If the created group never becomes visible, cleanup ends with a
+        // bounded timeout and never claims verified absence or removes a group.
+        Harness neverVisible = new Harness();
+        assertTrue(neverVisible.startB1().accepted);
+        neverVisible.core.onGroupFacts(GroupFacts.absent());
+        neverVisible.core.onConnectionState(false);
+        neverVisible.core.onCreateGroupResult(true, 0);
+        assertTrue(neverVisible.core.cancel("user_cancel"));
+        neverVisible.core.onGroupFacts(GroupFacts.absent());
+        assertEquals(WifiDirectSessionCore.State.CLEANING, neverVisible.core.state());
+        assertTrue(neverVisible.outcomes.isEmpty());
+        neverVisible.clock.advance(WifiDirectSessionCore.CLEANUP_STEP_TIMEOUT_MS + 1);
+        neverVisible.core.onTick();
+        Outcome timedOut = neverVisible.onlyOutcome();
+        assertEquals("cancelled", timedOut.status);
+        assertEquals("scope_verification_timeout", timedOut.cleanup);
+        assertFalse(timedOut.scopeVerifiedBeforeTeardown);
+        assertFalse(timedOut.removeGroupCalled);
+        assertEquals(0, neverVisible.backend.count("removeGroup"));
+    }
+
+    @Test
+    public void lateCreateResultDuringCleanupWaitsForVisibilityAndHandlesFailure() {
+        // Cancel while createGroup is still pending; the late success result
+        // re-enters scope verification, and absent facts still must not be
+        // reported as verified absence until the group appears or times out.
+        Harness lateSuccess = new Harness();
+        assertTrue(lateSuccess.startB1().accepted);
+        lateSuccess.core.onGroupFacts(GroupFacts.absent());
+        lateSuccess.core.onConnectionState(false);
+        assertTrue(lateSuccess.core.cancel("user_cancel"));
+        lateSuccess.core.onGroupFacts(GroupFacts.absent());
+        assertEquals(WifiDirectSessionCore.State.CLEANING, lateSuccess.core.state());
+        assertTrue(lateSuccess.outcomes.isEmpty());
+        lateSuccess.core.onCreateGroupResult(true, 0);
+        int factsAfterCreate = lateSuccess.backend.count("requestGroupFacts");
+        lateSuccess.core.onGroupFacts(GroupFacts.absent());
+        assertEquals("late create success followed by absent facts must keep waiting",
+                WifiDirectSessionCore.State.CLEANING, lateSuccess.core.state());
+        assertTrue(lateSuccess.outcomes.isEmpty());
+        assertEquals(0, lateSuccess.backend.count("removeGroup"));
+        lateSuccess.clock.advance(WifiDirectSessionCore.GROUP_POLL_INTERVAL_MS);
+        lateSuccess.core.onTick();
+        assertEquals(factsAfterCreate + 1, lateSuccess.backend.count("requestGroupFacts"));
+        lateSuccess.core.onGroupFacts(ownedB1());
+        assertEquals(1, lateSuccess.backend.count("removeGroup"));
+        lateSuccess.core.onRemoveGroupResult(true, 0);
+        lateSuccess.core.onGroupFacts(GroupFacts.absent());
+        Outcome removed = lateSuccess.onlyOutcome();
+        assertEquals("cancelled", removed.status);
+        assertEquals("owned_group_absent_confirmed", removed.cleanup);
+        assertTrue(removed.scopeVerifiedBeforeTeardown);
+        assertTrue(removed.removeGroupCalled);
+        assertFalse(removed.reachedActive);
+
+        // A late create failure ends cleanup immediately with verified absence.
+        Harness lateFailure = new Harness();
+        assertTrue(lateFailure.startB1().accepted);
+        lateFailure.core.onGroupFacts(GroupFacts.absent());
+        lateFailure.core.onConnectionState(false);
+        assertTrue(lateFailure.core.cancel("user_cancel"));
+        lateFailure.core.onCreateGroupResult(false, 7);
+        lateFailure.core.onGroupFacts(GroupFacts.absent());
+        Outcome failed = lateFailure.onlyOutcome();
+        assertEquals("cancelled", failed.status);
+        assertEquals("verified_no_owned_group", failed.cleanup);
+        assertFalse(failed.removeGroupCalled);
+        assertEquals(0, lateFailure.backend.count("removeGroup"));
+    }
+
+    @Test
     public void checkTimeoutChannelLossAndAdapterCloseReasonsAreTerminal() {
         // Precheck timeout before any state-changing radio operation.
         Harness check = new Harness();
@@ -873,5 +1010,37 @@ public class WifiDirectSessionCoreTest {
         assertEquals(1, live.backend.count("requestSelectedPeerPresence"));
         live.core.onSelectedPeerPresence(true);
         assertEquals(0, live.backend.count("connectSelectedPeer"));
+    }
+
+    @Test
+    public void emptyWirePeerNormalizesToNullOnlyForGroupOwner() {
+        assertNull(WifiDirectSessionCore.normalizeWirePeer(null));
+        assertNull(WifiDirectSessionCore.normalizeWirePeer(""));
+        assertEquals(PEER, WifiDirectSessionCore.normalizeWirePeer(PEER));
+
+        // The Go bridge wire sends peer="" for Android group-owner configs;
+        // normalizing it lets the pure core accept null (no selected client)
+        // instead of refusing the session as a B1 selected peer.
+        Harness go = new Harness();
+        long t = go.clock.now;
+        assertEquals("selected_peer_not_allowed_for_b1", go.core.start(Config.B1_C_ANDROID_GO_AUTO,
+                Authorization.issue(B1, t, 1000), new MonitoringLease(t, 1000), "", goodEnv()).reason);
+        assertTrue(go.backend.calls.isEmpty());
+        assertTrue(go.core.start(Config.B1_C_ANDROID_GO_AUTO,
+                Authorization.issue(B1, t, 1000), new MonitoringLease(t, 1000),
+                WifiDirectSessionCore.normalizeWirePeer(""), goodEnv()).accepted);
+        assertEquals(Collections.singletonList("requestGroupFacts"), go.backend.calls);
+
+        // Join configs still require a MAC and never turn an empty peer into null acceptance.
+        Harness join = new Harness();
+        long jt = join.clock.now;
+        assertEquals("selected_peer_address_required", join.core.start(Config.B1_D_JOIN_AUTO,
+                Authorization.issue(B2, jt, 1000), new MonitoringLease(jt, 1000),
+                WifiDirectSessionCore.normalizeWirePeer(""), goodEnv()).reason);
+        assertTrue(join.backend.calls.isEmpty());
+        assertTrue(join.core.start(Config.B1_D_JOIN_AUTO,
+                Authorization.issue(B2, jt, 1000), new MonitoringLease(jt, 1000),
+                WifiDirectSessionCore.normalizeWirePeer(PEER), goodEnv()).accepted);
+        assertEquals(Collections.singletonList("requestGroupFacts"), join.backend.calls);
     }
 }

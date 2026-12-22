@@ -114,6 +114,15 @@ final class WifiDirectSessionCore {
         this.listener = listener;
     }
 
+    /**
+     * The bridge wire uses an empty string for an Android group-owner session
+     * (no selected peer); the pure core requires null for that case. Join peers
+     * are returned unchanged.
+     */
+    static String normalizeWirePeer(String selectedPeer) {
+        return selectedPeer == null || selectedPeer.isEmpty() ? null : selectedPeer;
+    }
+
     State state() {
         return state;
     }
@@ -619,6 +628,13 @@ final class WifiDirectSessionCore {
                 // Wait (bounded by tick timeout) for the in-flight create result.
                 return;
             }
+            if (createRequested && createSucceeded && !groupEstablished) {
+                // createGroup success can arrive just before the new group is
+                // visible in requestGroupInfo. Do not declare verified absence
+                // while a late test-owned group may still appear; tickCleanup
+                // keeps polling for the bounded cleanup step.
+                return;
+            }
             cleanupResult = "verified_no_owned_group";
             finishCleanup();
         } else {
@@ -637,9 +653,13 @@ final class WifiDirectSessionCore {
                 }
                 break;
             case VERIFY_SCOPE:
-                if (createResultPending) {
+                boolean waitingForLateGroup = createResultPending
+                        || (createRequested && createSucceeded && !groupEstablished);
+                if (waitingForLateGroup) {
                     if (elapsed >= CLEANUP_STEP_TIMEOUT_MS) {
-                        cleanupResult = "scope_verification_timeout_create_pending";
+                        cleanupResult = createResultPending
+                                ? "scope_verification_timeout_create_pending"
+                                : "scope_verification_timeout";
                         finishCleanup();
                     } else if (now - lastGroupPollAtMs >= GROUP_POLL_INTERVAL_MS) {
                         lastGroupPollAtMs = now;
