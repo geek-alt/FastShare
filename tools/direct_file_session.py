@@ -12,7 +12,7 @@ import math
 import re
 import time
 
-from direct_ledger import CAP, CONFIGS, Ledger
+from direct_ledger import CAP, FILE_CAP, CONFIGS, Ledger
 from verify_receipt import verify
 
 ENDS = ("android", "windows")
@@ -85,7 +85,8 @@ class FileConsent:
         require(isinstance(self.session, str) and re.fullmatch("[0-9a-f]{32}", self.session)
                 and int(self.session, 16), "session")
         require(self.config in CONFIGS and self.sender in ENDS, "role")
-        require(type(self.size) is int and 0 < self.size <= CAP, "size")
+        limit = FILE_CAP if self.config == "B1-C" and self.name_hex is not None else CAP
+        require(type(self.size) is int and 0 < self.size <= limit, "size")
         require(type(self.port) is int and 1024 <= self.port <= 65535, "port")
         require(type(self.expires) in (float, int) and math.isfinite(self.expires), "expiry")
         require(isinstance(self.peer_reference, str) and self.peer_reference.strip(), "peer")

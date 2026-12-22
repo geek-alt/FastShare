@@ -51,6 +51,7 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from direct_live_collector import PROBE_FAILURES
 import direct_watchdog as _watchdog
 from direct_fast_monitor import (
     MAX_COLLECTION_MS,
@@ -442,6 +443,14 @@ def _validate_provider_observation(
         base = "unknown"
         if isinstance(raw_reason, str):
             base = _safe_token(raw_reason.split(":", 1)[0])
+        if name == "internet" and base == "internet_unknown":
+            # Use only the source paired with this failed observation. Never
+            # consult a later callback or forward arbitrary exception text.
+            detail = obs
+            for key in ("sources", "callbacks", "liveness", "reason"):
+                detail = detail.get(key) if isinstance(detail, Mapping) else None
+            if type(detail) is str and detail in PROBE_FAILURES:
+                base = detail
         return "preservation:" + name + ":" + base, "watchdog_failures"
     return None, None
 

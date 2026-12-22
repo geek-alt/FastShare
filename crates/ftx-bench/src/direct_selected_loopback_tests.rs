@@ -57,7 +57,7 @@ const MAX_TRANSFER_WAIT: Duration = Duration::from_secs(20);
 const PARENT_WAIT: Duration = Duration::from_secs(35);
 const TICK: Duration = Duration::from_millis(30);
 const AGE_MS: &str = "20";
-const MAX_FILE_BYTES: u64 = 10_000_000;
+const MAX_FILE_BYTES: u64 = crate::direct::FILE_BYTES_MAX as u64;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
 

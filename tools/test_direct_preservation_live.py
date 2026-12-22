@@ -1328,6 +1328,17 @@ class CrossCycleLivenessGateTests(ProviderFixtureBase):
         self.assertEqual(dw._eval_internet(snap["fields"]["internet"]), "internet_unknown")
         self.assertEqual(report["prior_snapshot_passive_fresh"], False)
 
+    def test_liveness_slot_deadline_is_independent_and_reports_probe_failure(self):
+        provider = self.make(liveness_timeout_s=.270, callback_timeout_s=.200,
+                             liveness_probe=lambda _: dict(status="unknown", dns="unknown",
+                                                           external_tcp="unknown", reason="callback_deadline"))
+        self.provider = provider
+        self.assertEqual(provider._liveness_slot.timeout_s, .270)
+        self.assertEqual(provider._vpn_policy_slot.timeout_s, .200)
+        result, source = provider._evaluate_liveness("during", [], preconditions_ok=True)
+        self.assertEqual(result["status"], "unknown")
+        self.assertEqual(source["reason"], "callback_deadline")
+
     def test_liveness_invocation_revalidates_original_passive_timestamps_and_conditions(self):
         calls = []
 

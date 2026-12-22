@@ -9,7 +9,8 @@ from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 
-CAP = 10_000_000
+CAP = 10_000_000  # aggregate limit for configurations other than B1-C
+FILE_CAP = 100_000_000_000  # decimal GB; one B1-C selected file
 EACH = 65_536
 CONFIGS = ("B1-A", "B1-B", "B1-C", "B1-D")
 
@@ -54,13 +55,16 @@ class Ledger:
         self.config = config
 
     def _read(self, db):
-        if db.execute("PRAGMA user_version").fetchone() != (1,):
+        version = db.execute("PRAGMA user_version").fetchone()
+        if version not in ((1,), (2,)):
             raise RuntimeError("unknown ledger version")
         rows = db.execute("SELECT config,aw,wa FROM totals ORDER BY config").fetchall()
         if tuple(r[0] for r in rows) != CONFIGS:
             raise RuntimeError("incomplete ledger")
-        for _, aw, wa in rows:
-            if type(aw) is not int or type(wa) is not int or min(aw, wa) < 0 or aw + wa > CAP:
+        for config, aw, wa in rows:
+            capped = version == (1,) or config != "B1-C"
+            if (type(aw) is not int or type(wa) is not int or min(aw, wa) < 0
+                    or (capped and aw + wa > CAP)):
                 raise RuntimeError("invalid ledger totals")
         return rows[CONFIGS.index(self.config)][1:]
 
@@ -94,7 +98,23 @@ class Ledger:
     def _reserve(self, aw, wa, token=None):
         with closing(_open(self.path)) as db, db:
             a, w = self._read(db)
-            if a + w + aw + wa > CAP:
+            if self.config == "B1-C":
+                if aw + wa > FILE_CAP:
+                    raise CapExceeded("per-file payload cap exceeded")
+                if db.execute("PRAGMA user_version").fetchone() == (1,):
+                    # Upgrade only on a real reservation, inside BEGIN IMMEDIATE.
+                    # Never touch the attempts table. Any failure rolls back both
+                    # the migration and charge, including a duplicate session.
+                    db.execute("""CREATE TABLE totals_v2(
+                        config TEXT PRIMARY KEY, aw INTEGER NOT NULL CHECK(aw>=0),
+                        wa INTEGER NOT NULL CHECK(wa>=0),
+                        CHECK(config='B1-C' OR aw+wa<=10000000)
+                    ) STRICT""")
+                    db.execute("INSERT INTO totals_v2 SELECT config,aw,wa FROM totals")
+                    db.execute("DROP TABLE totals")
+                    db.execute("ALTER TABLE totals_v2 RENAME TO totals")
+                    db.execute("PRAGMA user_version=2")
+            elif a + w + aw + wa > CAP:
                 raise CapExceeded("aggregate payload cap exceeded")
             if token is not None:
                 db.execute("INSERT INTO attempts VALUES (?)", (token,))

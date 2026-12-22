@@ -157,6 +157,12 @@ _UNAVAILABLE_RE = re.compile(
     re.IGNORECASE,
 )
 
+PROBE_FAILURES = frozenset({
+    "callback_deadline", "callback_timeout", "passive_not_ready", "rate_limited",
+    "window_expired", "window_exhausted", "in_flight", "state_unavailable",
+    "clock_inconsistent", "socket_unavailable", "probe_error",
+})
+
 _SOURCE_REASONS = frozenset(
     {
         "not_injected",

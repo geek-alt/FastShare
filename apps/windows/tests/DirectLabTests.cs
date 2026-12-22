@@ -279,7 +279,7 @@ namespace FastShare.Windows.Tests
             string[] bad = new string[]
             {
                 null, "", " ", "idle ", " idle", "idle  extra", "idle idle", "IDLE", "unknown",
-                "offer", "offer " + OfferNameHex, "offer " + OfferNameHex + " 0", "offer " + OfferNameHex + " 10000001",
+                "offer", "offer " + OfferNameHex, "offer " + OfferNameHex + " 0", "offer " + OfferNameHex + " 100000000001",
                 "offer " + OfferNameHex.ToUpperInvariant() + " 1000", "offer 6 10", "offer zz 10",
                 "offer 00 10", "offer c328 10", "offer " + OfferNameHex + " 1000 extra",
                 "progress 1001 1000", "progress 0 0", "progress 01 10", "progress -1 10", "progress 10", "progress a b",

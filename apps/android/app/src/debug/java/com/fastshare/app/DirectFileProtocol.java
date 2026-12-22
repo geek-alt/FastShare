@@ -27,6 +27,11 @@ final class DirectFileProtocol {
     // Leaves room for the JSON wrapper inside the USB mailbox's 65536-byte cap.
     static final int MAX_RESPONSE_CHARS = 65000;
     static final int MAX_BYTES = 10_000_000;
+    static final long MAX_FILE_BYTES = 100_000_000_000L;
+
+    private static Long parsePayload(String text) {
+        return parseUnsigned(text, 1L, MAX_FILE_BYTES);
+    }
     static final int MAX_MONITOR_AGE_MS = 500;
     static final String REQUIRED_FLAGS = "11111";
 
@@ -83,7 +88,7 @@ final class DirectFileProtocol {
         final String peerIp;
         final int port;
         final String peerPin;
-        final int bytes;
+        final long bytes;
         final long androidSeq;
         final long windowsSeq;
         final long issuedMs;
@@ -95,7 +100,7 @@ final class DirectFileProtocol {
         final String sha256;
 
         Request(String session, int seq, String op, boolean send, String localIp,
-                String peerIp, int port, String peerPin, int bytes, long androidSeq,
+                String peerIp, int port, String peerPin, long bytes, long androidSeq,
                 long windowsSeq, long issuedMs, long ageMs, String flags,
                 String nameHex, String sha256) {
             this.session = session;
@@ -320,7 +325,7 @@ final class DirectFileProtocol {
             return null;
         }
         if (!isPositiveInt(seq) || port < 1L || port > 65535L
-                || bytes < 1L || bytes > MAX_BYTES
+                || bytes < 1L || bytes > (hasNameHex ? MAX_FILE_BYTES : MAX_BYTES)
                 || !isPositiveInt(androidSeq) || !isPositiveInt(windowsSeq)
                 || issuedMs < 0L || ageMs < 0L) {
             return null;
@@ -339,7 +344,7 @@ final class DirectFileProtocol {
             return null;
         }
         return new Request(session, seq.intValue(), op, send.booleanValue(), localIp, peerIp,
-                port.intValue(), peerPin, bytes.intValue(), androidSeq.longValue(),
+                port.intValue(), peerPin, bytes.longValue(), androidSeq.longValue(),
                 windowsSeq.longValue(), issuedMs.longValue(), ageMs.longValue(), flags,
                 nameHex, sha256);
     }
@@ -435,7 +440,7 @@ final class DirectFileProtocol {
                     || !LOWER_HEX.matcher(hexName).matches()) {
                 return null;
             }
-            Long offered = parseUnsigned(parts[2], 1L, MAX_BYTES);
+            Long offered = parsePayload(parts[2]);
             if (offered == null) {
                 return null;
             }
@@ -447,8 +452,8 @@ final class DirectFileProtocol {
                     0L, 0L, null, null, null);
         }
         if (KIND_PROGRESS.equals(parts[0]) && parts.length == 3) {
-            Long done = parseUnsigned(parts[1], 0L, MAX_BYTES);
-            Long total = parseUnsigned(parts[2], 1L, MAX_BYTES);
+            Long done = parseUnsigned(parts[1], 0L, MAX_FILE_BYTES);
+            Long total = parsePayload(parts[2]);
             if (done == null || total == null || done.longValue() > total.longValue()) {
                 return null;
             }
@@ -456,7 +461,7 @@ final class DirectFileProtocol {
                     total.longValue(), 0L, 0L, null, null, null);
         }
         if (KIND_DONE.equals(parts[0]) && parts.length == 5) {
-            Long doneBytes = parseUnsigned(parts[1], 1L, MAX_BYTES);
+            Long doneBytes = parsePayload(parts[1]);
             Long elapsedNs = parseUnsigned(parts[2], 0L, Long.MAX_VALUE);
             String sha = parts[3];
             String receiptHex = parts[4];

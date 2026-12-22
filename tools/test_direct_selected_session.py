@@ -8,7 +8,7 @@ from pathlib import Path
 
 from direct_file_session import (ENDS, FileConsent, FileSession, Pair, Stop, fixture_hash,
                                  offer_status, validate_selection, verify_result)
-from direct_ledger import CAP, CapExceeded, Ledger, create
+from direct_ledger import CAP, FILE_CAP, CapExceeded, Ledger, create
 from test_direct_file_session import Channel, signed_fixture
 
 SELECTED_NAME = "Quarterly Report Final.v2.PDF"
@@ -125,13 +125,13 @@ class ConsentTests(unittest.TestCase):
                 with self.assertRaises(Stop):
                     replace(valid, **kwargs)
 
-    def test_selected_size_limits_match_generated_mode(self):
-        for size in (1, CAP):
+    def test_selected_size_limits(self):
+        for size in (1, CAP, 2**31, FILE_CAP):
             with self.subTest(size=size):
                 c = FileConsent(self.session, "B1-C", "windows", size, 40201, 60., "peer",
                                 SELECTED_HEX, SELECTED_DIGEST)
                 self.assertEqual(c.size, size)
-        for size in (0, -1, CAP + 1, 1.0, "1"):
+        for size in (0, -1, FILE_CAP + 1, 1.0, "1"):
             with self.subTest(size=size):
                 with self.assertRaises(Stop):
                     FileConsent(self.session, "B1-C", "windows", size, 40201, 60., "peer",
@@ -436,7 +436,8 @@ class SelectedSessionTests(unittest.TestCase):
         self.assert_failed_with_cancel("sample_replay", ledger_totals=(0, 0))
 
     def test_selected_ledger_guardrails(self):
-        self.ledger = self.fresh_ledger()
+        self.ledger = self.fresh_ledger("B1-D")
+        self.c = self.selected_consent(config="B1-D")
         self.ledger.reserve_send("windows_to_android", CAP - self.c.size + 1)
         before = self.ledger.totals()
         self.start_session(self.c)

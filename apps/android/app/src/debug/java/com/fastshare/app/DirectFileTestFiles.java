@@ -91,7 +91,7 @@ final class DirectFileTestFiles {
         return path;
     }
 
-    static Path prepareSendFixture(File filesDir, String session, int bytes) throws IOException {
+    static Path prepareSendFixture(File filesDir, String session, long bytes) throws IOException {
         if (bytes < 1 || bytes > DirectFileProtocol.MAX_BYTES) {
             throw new IOException("invalid_bytes");
         }
@@ -105,10 +105,10 @@ final class DirectFileTestFiles {
         try {
             try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(temp,
                     StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE))) {
-                byte[] chunk = new byte[Math.min(CHUNK, bytes)];
+                byte[] chunk = new byte[(int) Math.min(CHUNK, bytes)];
                 int written = 0;
                 while (written < bytes) {
-                    int length = Math.min(chunk.length, bytes - written);
+                    int length = (int) Math.min(chunk.length, bytes - written);
                     for (int i = 0; i < length; i++) {
                         chunk[i] = (byte) ((written + i) % PATTERN_MODULUS);
                     }
@@ -180,7 +180,7 @@ final class DirectFileTestFiles {
         return out.toString();
     }
 
-    static VerifiedFixture verifySend(File filesDir, String session, int bytes,
+    static VerifiedFixture verifySend(File filesDir, String session, long bytes,
             String expectedSha256) throws IOException {
         if (expectedSha256 == null || !expectedSha256.equals(patternSha256(bytes))) {
             throw new IOException("unexpected_fixture_hash");
@@ -190,7 +190,7 @@ final class DirectFileTestFiles {
     }
 
     /** Independent SHA-256 of the deterministic byte[i] = i % 251 fixture. */
-    static String patternSha256(int bytes) throws IOException {
+    static String patternSha256(long bytes) throws IOException {
         if (bytes < 1 || bytes > DirectFileProtocol.MAX_BYTES) {
             throw new IOException("invalid_bytes");
         }
@@ -200,10 +200,10 @@ final class DirectFileTestFiles {
         } catch (NoSuchAlgorithmException error) {
             throw new IllegalStateException("sha256_unavailable");
         }
-        byte[] chunk = new byte[Math.min(CHUNK, bytes)];
+        byte[] chunk = new byte[(int) Math.min(CHUNK, bytes)];
         int written = 0;
         while (written < bytes) {
-            int length = Math.min(chunk.length, bytes - written);
+            int length = (int) Math.min(chunk.length, bytes - written);
             for (int i = 0; i < length; i++) {
                 chunk[i] = (byte) ((written + i) % PATTERN_MODULUS);
             }
@@ -219,7 +219,7 @@ final class DirectFileTestFiles {
         return out.toString();
     }
 
-    static VerifiedFixture verifyReceived(File filesDir, String session, int bytes,
+    static VerifiedFixture verifyReceived(File filesDir, String session, long bytes,
             String expectedSha256, String expectedReceipt) throws IOException {
         return verifyReceived(filesDir, session, bytes, expectedSha256, SEND_NAME,
                 expectedReceipt);
@@ -230,7 +230,7 @@ final class DirectFileTestFiles {
      * re-read, its size and SHA-256 must equal the locally selected values and
      * the verified fixture carries the validated original basename.
      */
-    static VerifiedFixture verifySelectedSend(File filesDir, String session, int bytes,
+    static VerifiedFixture verifySelectedSend(File filesDir, String session, long bytes,
             String expectedSha256, String originalName) throws IOException {
         if (!DirectFileProtocol.isSelectedName(originalName)
                 || expectedSha256 == null || !DirectFileProtocol.isLowerHex64(expectedSha256)) {
@@ -241,7 +241,7 @@ final class DirectFileTestFiles {
     }
 
     /** Verifies the staged selection snapshot before it is bound to a session. */
-    static VerifiedFixture verifyStagedSelection(File filesDir, int bytes,
+    static VerifiedFixture verifyStagedSelection(File filesDir, long bytes,
             String expectedSha256, String originalName) throws IOException {
         if (!DirectFileProtocol.isSelectedName(originalName)
                 || expectedSha256 == null || !DirectFileProtocol.isLowerHex64(expectedSha256)) {
@@ -302,7 +302,7 @@ final class DirectFileTestFiles {
      * named exactly the validated original basename, match the negotiated
      * size/SHA-256 and sit beside the exact saved receipt when present.
      */
-    static VerifiedFixture verifyReceived(File filesDir, String session, int bytes,
+    static VerifiedFixture verifyReceived(File filesDir, String session, long bytes,
             String expectedSha256, String expectedName, String expectedReceipt)
             throws IOException {
         boolean fixtureName = SEND_NAME.equals(expectedName);
@@ -352,7 +352,7 @@ final class DirectFileTestFiles {
      * payload and receipt, then copies exactly the expected bytes while
      * hashing them again so a changed source never finishes a save.
      */
-    static VerifiedFixture saveVerifiedReceived(File filesDir, String session, int bytes,
+    static VerifiedFixture saveVerifiedReceived(File filesDir, String session, long bytes,
             String expectedSha256, String expectedName, String expectedReceipt,
             OutputStream out) throws IOException {
         VerifiedFixture verified = verifyReceived(filesDir, session, bytes, expectedSha256,
@@ -451,7 +451,7 @@ final class DirectFileTestFiles {
         }
     }
 
-    private static VerifiedFixture verifySingle(File file, int bytes, String expectedSha256,
+    private static VerifiedFixture verifySingle(File file, long bytes, String expectedSha256,
             String expectedName) throws IOException {
         if (expectedSha256 == null || !DirectFileProtocol.isLowerHex64(expectedSha256)) {
             throw new IOException("invalid_expected_hash");
@@ -463,7 +463,7 @@ final class DirectFileTestFiles {
     }
 
     /** Size + SHA-256 re-read for a private regular file with no path semantics. */
-    private static VerifiedFixture verifyStagedFile(File file, int bytes, String expectedSha256,
+    private static VerifiedFixture verifyStagedFile(File file, long bytes, String expectedSha256,
             String displayName) throws IOException {
         if (expectedSha256 == null || !DirectFileProtocol.isLowerHex64(expectedSha256)) {
             throw new IOException("invalid_expected_hash");

@@ -253,6 +253,20 @@ class AuthorizationValidationTests(ProbeTestBase):
 
 
 class PlatformAndBasicContractTests(ProbeTestBase):
+    def test_lab_socket_budget_handles_slow_completion_and_rejects_expiry(self):
+        from direct_lab_run import LAB_PROBE_TIMEOUT_S
+        for elapsed, expected in ((0.180, "passed"), (0.225, "unknown")):
+            wall, mono = FakeClock(1000), FakeClock(100)
+            sockets = SocketFactory(connect_hook=lambda *_: self.advance(wall, mono, elapsed))
+            probe, *_ = self.make_probe(wall=wall, mono=mono, sockets=sockets,
+                                        reference=SECRET_APPROVAL + str(int(elapsed * 1000)),
+                                        callback_timeout_s=LAB_PROBE_TIMEOUT_S)
+            result = probe()
+            self.assertEqual(result["status"], expected)
+            if expected == "unknown":
+                self.assertEqual(result["reason"], "callback_deadline")
+            self.assertEqual(probe.usage()["checks"], 1)
+
     def test_non_windows_is_fail_closed_without_traffic_or_state(self):
         class TripwireResolver:
             def __call__(self, *args, **kwargs):
@@ -676,6 +690,20 @@ class SingleCheckAndDeadlineTests(ProbeTestBase):
         self.assertEqual(later["status"], "failed")
         self.assertEqual(later["observed_at"] > 0.0, True)
         self.assertEqual(len(sockets.instances), 2)
+
+    def test_expired_wait_cancels_dns_even_if_clock_has_not_ticked(self):
+        release = threading.Event()
+        resolver = FakeResolver(hook=lambda *_a, **_kw: release.wait(1.0) and VALID_INFOS)
+        probe, _, _, _, sockets = self.make_probe(resolver=resolver, callback_timeout_s=.04)
+        try:
+            self.assertEqual(probe()["reason"], "callback_deadline")
+        finally:
+            release.set()
+        deadline = time.perf_counter() + 1
+        while probe._inflight and time.perf_counter() < deadline:
+            time.sleep(.005)
+        self.assertFalse(probe._inflight)
+        self.assertEqual(sockets.calls, [])
 
     def test_inflight_lookup_blocks_second_check_and_never_connects_late(self):
         release = threading.Event()

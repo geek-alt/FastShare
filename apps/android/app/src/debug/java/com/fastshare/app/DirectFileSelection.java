@@ -45,12 +45,12 @@ final class DirectFileSelection {
 
     static final class Selection {
         final int version;
-        final int bytes;
+        final long bytes;
         final String name;
         final String nameHex;
         final String sha256;
 
-        Selection(int version, int bytes, String name, String nameHex, String sha256) {
+        Selection(int version, long bytes, String name, String nameHex, String sha256) {
             this.version = version;
             this.bytes = bytes;
             this.name = name;
@@ -95,7 +95,7 @@ final class DirectFileSelection {
         String sha256 = DirectFileProtocol.asString(map.get("sha256"));
         if (version == null || version.longValue() != VERSION
                 || bytes == null || bytes.longValue() < 1L
-                || bytes.longValue() > DirectFileProtocol.MAX_BYTES
+                || bytes.longValue() > DirectFileProtocol.MAX_FILE_BYTES
                 || nameHex == null || sha256 == null
                 || !DirectFileProtocol.isLowerHex64(sha256)) {
             return null;
@@ -104,7 +104,7 @@ final class DirectFileSelection {
         if (name == null) {
             return null;
         }
-        return new Selection(VERSION, bytes.intValue(), name, nameHex, sha256);
+        return new Selection(VERSION, bytes.longValue(), name, nameHex, sha256);
     }
 
     /**
@@ -127,11 +127,19 @@ final class DirectFileSelection {
     /**
      * Copies a picked document into the private bounded snapshot and then
      * atomically publishes selection.json. Rejects non-portable names, empty
-     * files and anything over the existing 10,000,000-byte cap. The caller
+     * files and anything over the existing 100 GB per-file limit. The caller
      * closes {@code in}; this method never closes it.
      */
     static Selection stage(File filesDir, String displayName, InputStream in)
             throws IOException {
+        return stage(filesDir, displayName, in, DirectFileProtocol.MAX_FILE_BYTES);
+    }
+
+    static Selection stage(File filesDir, String displayName, InputStream in, long limit)
+            throws IOException {
+        if (limit <= 0 || limit > DirectFileProtocol.MAX_FILE_BYTES) {
+            throw new IOException("invalid_limit");
+        }
         if (filesDir == null) {
             throw new IOException("files_dir_required");
         }
@@ -174,7 +182,7 @@ final class DirectFileSelection {
         } catch (NoSuchAlgorithmException error) {
             throw new IllegalStateException("sha256_unavailable");
         }
-        int total = 0;
+        long total = 0;
         boolean staged = false;
         try {
             try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(temp,
@@ -183,7 +191,7 @@ final class DirectFileSelection {
                 int read;
                 while ((read = in.read(buffer)) > 0) {
                     total += read;
-                    if (total > DirectFileProtocol.MAX_BYTES) {
+                    if (total > limit) {
                         throw new IOException("file_too_large");
                     }
                     digest.update(buffer, 0, read);
@@ -269,7 +277,7 @@ final class DirectFileSelection {
      * its verified private snapshot to the session workspace. Any mismatch or
      * tampering fails closed; the caller invalidates the remaining staging.
      */
-    static Selection consumeForSend(File filesDir, String session, int bytes,
+    static Selection consumeForSend(File filesDir, String session, long bytes,
             String nameHex, String sha256) throws IOException {
         Selection selection = consume(filesDir);
         if (selection == null) {

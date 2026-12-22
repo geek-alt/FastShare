@@ -25,6 +25,16 @@ public final class DirectFileProtocolTest {
                 + flags + "\"}";
     }
 
+    @Test public void largePayloadRequiresSelection() {
+        String generated = openRequest().replace("\"bytes\":1024", "\"bytes\":100000000000");
+        String selected = generated.replace("}", ",\"name_hex\":\"612e6d6b76\",\"sha256\":\"" + HASH + "\"}");
+        assertEquals(100_000_000_000L, DirectFileProtocol.parseRequest(selected).bytes);
+        assertNull(DirectFileProtocol.parseRequest(selected.replace("100000000000", "100000000001")));
+        assertEquals(2_147_483_648L, DirectFileProtocol.parseRequest(selected.replace("100000000000", "2147483648")).bytes);
+        assertNull(DirectFileProtocol.parseRequest(generated.replace("true", "false")));
+        assertNotNull(DirectFileProtocol.parseRequest(selected.replace("true", "false")));
+    }
+
     private static String openRequest() {
         return request(SESSION, 1, "open", true, "192.168.49.1", "192.168.49.2", 47800,
                 "", 1024, 10, 10, 1000, 20, "11111");

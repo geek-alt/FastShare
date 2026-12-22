@@ -26,7 +26,7 @@ from typing import Any, Callable, Mapping
 
 from direct_android_transport import validate_usb_serial
 from direct_file_session import validate_selection
-from direct_ledger import CAP
+from direct_ledger import FILE_CAP
 
 __all__ = [
     "ANDROID_PACKAGE",
@@ -134,7 +134,7 @@ def parse_selection(raw: str | bytes | bytearray) -> SelectedFile:
     if type(version) is not int or version != SELECTION_VERSION:
         raise SelectedFileError("selection_version_invalid")
     size = data["bytes"]
-    if type(size) is not int or not (1 <= size <= CAP):
+    if type(size) is not int or not (1 <= size <= FILE_CAP):
         raise SelectedFileError("selection_size_invalid")
     name_hex = data["name_hex"]
     sha256 = data["sha256"]

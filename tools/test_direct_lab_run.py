@@ -774,7 +774,8 @@ class OperatorConsoleTests(unittest.TestCase):
         self.assertIsInstance(authorization, ProbeAuthorization)
         self.assertEqual(authorization.approval_reference, LIVENESS_REF)
         self.assertIs(authorization.operator_approved, True)
-        self.assertEqual(probe_kwargs, {})
+        self.assertEqual(probe_kwargs, {"callback_timeout_s": 0.220})
+        self.assertAlmostEqual(provider.kwargs["liveness_timeout_s"], 0.270)
         self.assertNotEqual(LIVENESS_REF, RADIO_REF)
 
         # Checked before prompts, after readiness pre-arm, and in the live gate.
@@ -1139,7 +1140,7 @@ class OperatorConsoleTests(unittest.TestCase):
         )
         self.assertEqual(len(self.probes), 1)
         self.assertEqual(len(self.probes[0].calls), 2)
-        self.assertEqual(self.probe_factory_calls[0][1], {})
+        self.assertEqual(self.probe_factory_calls[0][1], {"callback_timeout_s": 0.220})
         self.assertTrue(FakeProvider.instances[0].closed)
         self.assertTrue(FakeManager.instances[0].closed)
         self.assertTrue(FakeActivityLog.instances[0].closed)
@@ -1404,7 +1405,7 @@ class OperatorConsoleTests(unittest.TestCase):
         provider = FakeProvider.instances[0]
         self.assertEqual(provider.kwargs["tcp_warmup_s"], 30.0)
         self.assertEqual(len(self.probe_factory_calls), 1)
-        self.assertEqual(self.probe_factory_calls[0][1], {})
+        self.assertEqual(self.probe_factory_calls[0][1], {"callback_timeout_s": 0.220})
         self.assertEqual(len(self.probes), 1)
 
         summary = json.loads(self.outputs[-1])
@@ -1500,7 +1501,7 @@ class OperatorConsoleTests(unittest.TestCase):
             ("duplicate", duplicate, "selection_invalid"),
             ("version", document(version=2), "selection_version_invalid"),
             ("zero", document(bytes=0), "selection_size_invalid"),
-            ("over_cap", document(bytes=direct_ledger.CAP + 1), "selection_size_invalid"),
+            ("over_cap", document(bytes=direct_ledger.FILE_CAP + 1), "selection_size_invalid"),
             (
                 "reserved",
                 document(name_hex="CON.txt".encode("ascii").hex()),
@@ -1568,59 +1569,22 @@ class OperatorConsoleTests(unittest.TestCase):
                 self.assertIn("12345", prompt)
                 self.assertIn("a" * 64, prompt)
 
-    def test_selected_remaining_ledger_budget_is_enforced_before_monitors(self):
-        self._write_selection(size=101)
-        Ledger(self.ledger_path, "B1-C").reserve_send(
-            "android_to_windows", direct_ledger.CAP - 100
-        )
-        before = self.ledger_path.read_bytes()
+    def test_selected_per_file_limit_independent_of_prior_b1c_charges(self):
+        ledger = Ledger(self.ledger_path, "B1-C")
+        ledger.reserve_send("android_to_windows", direct_ledger.FILE_CAP)
+        self._write_selection(size=direct_ledger.FILE_CAP)
+        self._selected_report(direct_ledger.FILE_CAP, "windows")
         with mock.patch.dict(os.environ, {"LOCALAPPDATA": self.tmp.name}):
             rc = self._main_selected(self._selected_answers())
-        self.assertEqual(rc, 1)
-        self.assertEqual(self.outputs[-1], "ERROR selection_budget_exceeded")
-        self.assertEqual(self.calibrated_calls, [])
-        self.assertEqual(self.trial_calls, [])
-        self.assertEqual(self.probe_factory_calls, [])
-        self.assertEqual(self.ledger_path.read_bytes(), before)
-        self.assertEqual(
-            Ledger(self.ledger_path, "B1-C").totals(),
-            (direct_ledger.CAP - 100, 0),
-        )
+        self.assertEqual(rc, 0, self.outputs)
+        self.assertEqual(json.loads(self.outputs[-1])["bytes"], direct_ledger.FILE_CAP)
 
-    def test_selected_exact_remaining_budget_and_exhausted_budget(self):
-        second = Path(self.tmp.name) / "ledger-second.sqlite"
-        REAL_LEDGER_CREATE(second)
-        Ledger(second, "B1-C").reserve_send(
-            "windows_to_android", direct_ledger.CAP - 100
-        )
-        self._write_selection(size=100, sha256="d" * 64)
-        self._selected_report(100, "windows")
-        with mock.patch.dict(os.environ, {"LOCALAPPDATA": self.tmp.name}):
-            rc = self._main_selected(
-                self._selected_answers(sender="windows", ledger_path=second)
-            )
-        self.assertEqual(rc, 0)
-        self.assertEqual(json.loads(self.outputs[-1])["bytes"], 100)
-
-        reset_fakes()
-        self.outputs = []
-        self.calibrated_calls = []
-        self.trial_calls = []
-        self.probe_factory_calls = []
-        self.script = None
-        third = Path(self.tmp.name) / "ledger-third.sqlite"
-        REAL_LEDGER_CREATE(third)
-        Ledger(third, "B1-C").reserve_send("android_to_windows", direct_ledger.CAP)
-        self._write_selection(size=1, sha256="e" * 64)
-        with mock.patch.dict(os.environ, {"LOCALAPPDATA": self.tmp.name}):
-            rc = self._main_selected(
-                self._selected_answers(sender="windows", ledger_path=third)
-            )
-        self.assertEqual(rc, 1)
-        self.assertEqual(self.outputs[-1], "ERROR selection_budget_exceeded")
-        self.assertEqual(self.calibrated_calls, [])
-        self.assertEqual(self.trial_calls, [])
-        self.assertEqual(self.probe_factory_calls, [])
+    def test_windows_go_still_enforces_remaining_budget(self):
+        ledger = Ledger(self.ledger_path, "B1-D")
+        ledger.reserve_send("android_to_windows", direct_ledger.CAP - 100)
+        direct_lab_run._require_selected_budget(ledger, 100)
+        with self.assertRaisesRegex(direct_lab_run.LabRunError, "selection_budget_exceeded"):
+            direct_lab_run._require_selected_budget(ledger, 101)
 
     def test_selected_metadata_rechecked_before_arming_probe_no_downgrade(self):
         self._write_selection(name="Report Notes.txt", size=12345, sha256="a" * 64)

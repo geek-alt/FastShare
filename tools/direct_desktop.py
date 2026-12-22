@@ -35,7 +35,7 @@ from typing import Any
 
 import direct_lab_run
 from direct_file_session import validate_selection
-from direct_ledger import CAP
+from direct_ledger import FILE_CAP
 
 __all__ = [
     "APPROVAL_PREFIX",
@@ -109,7 +109,7 @@ _SELECTED_FILE_MIDDLE = ", size "
 _SELECTED_FILE_TAIL = " bytes, SHA-256 "
 _LABEL_RE = re.compile(r"[0-9a-f]{16}")
 _ERROR_RE = re.compile(r"ERROR [a-z][a-z0-9_]*(?::[a-z0-9_]+){0,4}")
-_SIZE_RE = re.compile(r"[1-9][0-9]{0,7}")
+_SIZE_RE = re.compile(r"[1-9][0-9]{0,11}")
 _APPROVAL_REF_RE = re.compile(r"[\x21-\x7e]{1,512}")
 
 _SUMMARY_KEYS = frozenset(
@@ -186,7 +186,7 @@ def parse_selected_file_prompt(prompt: Any) -> FileApproval | None:
     if not separator or _SIZE_RE.fullmatch(size_text) is None:
         return None
     size = int(size_text)
-    if not (1 <= size <= CAP):
+    if not (1 <= size <= FILE_CAP):
         return None
     try:
         encoded = name.encode("ascii").hex()

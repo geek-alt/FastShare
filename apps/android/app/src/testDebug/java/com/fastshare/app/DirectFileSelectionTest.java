@@ -224,7 +224,7 @@ public final class DirectFileSelectionTest {
 
         final long over = DirectFileProtocol.MAX_BYTES + 1L;
         try {
-            DirectFileSelection.stage(filesDir, "over.bin", new ZeroStream(over));
+            DirectFileSelection.stage(filesDir, "over.bin", new ZeroStream(over), DirectFileProtocol.MAX_BYTES);
             fail("over cap");
         } catch (IOException expected) {
             assertEquals("file_too_large", expected.getMessage());
@@ -234,7 +234,7 @@ public final class DirectFileSelectionTest {
         assertFalse(DirectFileSelection.selectionFile(filesDir).exists());
 
         DirectFileSelection.Selection atCap = DirectFileSelection.stage(filesDir, "cap.bin",
-                new ZeroStream(DirectFileProtocol.MAX_BYTES));
+                new ZeroStream(DirectFileProtocol.MAX_BYTES), DirectFileProtocol.MAX_BYTES);
         assertEquals(DirectFileProtocol.MAX_BYTES, atCap.bytes);
         assertEquals(DirectFileProtocol.MAX_BYTES,
                 DirectFileTestFiles.stagedSnapshot(filesDir).length());
@@ -288,7 +288,7 @@ public final class DirectFileSelectionTest {
                 good.replace("\"version\":1", "\"version\":2"),
                 good.replace("\"version\":1", "\"version\":0"),
                 good.replace("\"bytes\":5", "\"bytes\":0"),
-                good.replace("\"bytes\":5", "\"bytes\":10000001"),
+                good.replace("\"bytes\":5", "\"bytes\":100000000001"),
                 good.replace("\"bytes\":5", "\"bytes\":\"5\""),
                 good.replace("\"version\":1", "\"version\":\"1\""),
                 good.replace(hash, hash.toUpperCase()),

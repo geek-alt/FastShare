@@ -11,7 +11,7 @@ from unittest import mock
 
 import direct_selected
 from direct_file_session import GENERATED_NAME
-from direct_ledger import CAP
+from direct_ledger import FILE_CAP
 
 ADB = r"C:\private-tools\adb.exe"
 SERIAL = "USB-LAB-1"
@@ -52,7 +52,7 @@ class ParseSelectionTests(unittest.TestCase):
             ),
         )
         self.assertEqual(
-            direct_selected.parse_selection(raw_metadata(bytes=CAP)).size, CAP
+            direct_selected.parse_selection(raw_metadata(bytes=FILE_CAP)).size, FILE_CAP
         )
         self.assertEqual(
             direct_selected.parse_selection(
@@ -117,7 +117,7 @@ class ParseSelectionTests(unittest.TestCase):
             (raw_metadata(version="1"), "selection_version_invalid"),
             (raw_metadata(bytes=0), "selection_size_invalid"),
             (raw_metadata(bytes=-1), "selection_size_invalid"),
-            (raw_metadata(bytes=CAP + 1), "selection_size_invalid"),
+            (raw_metadata(bytes=FILE_CAP + 1), "selection_size_invalid"),
             (raw_metadata(bytes=True), "selection_size_invalid"),
             (raw_metadata(bytes=1.5), "selection_size_invalid"),
             (raw_metadata(bytes="10"), "selection_size_invalid"),

@@ -1,7 +1,7 @@
 //! Real Direct file data plane over one pinned receipt-TLS connection.
 //!
 //! One `FileTrial` moves exactly one real regular file of `bytes` bytes
-//! (`1..=10_000_000`) on one direct `Route`. The sender is the TCP client; the
+//! (up to 100 GB per selected file) on one direct `Route`. The sender is the TCP client; the
 //! receiver is the TCP listener bound to `route.local:route.port`. There is no
 //! DNS, alternate route, plaintext fallback, retry or network/permission
 //! configuration in this module.
@@ -19,7 +19,7 @@
 //!
 //! Budget contract: before any socket bind/connect, `Lease::reserve_file`
 //! atomically charges the exact declared payload `bytes` once through the
-//! single-use lease callback. Invalid sizes (0 or > 10,000,000) and repeated
+//! single-use lease callback. Invalid sizes outside the approved sizes and repeated
 //! reservations fail closed without invoking the callback. The diagnostic
 //! `reserve_pair` 131,072-byte behavior is unchanged and shares the same
 //! one-shot callback, so one lease can never fuel both a diagnostic trial and

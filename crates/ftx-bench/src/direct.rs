@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 pub const EACH: usize = 65536;
 /// Maximum payload bytes a single Direct file-data-plane attempt may precharge.
-pub const FILE_BYTES_MAX: usize = 10_000_000;
+pub const FILE_BYTES_MAX: usize = 100_000_000_000;
 #[cfg(test)]
 pub(crate) static LOOPBACK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Maximum age of an observation on the local monotonic clock.

@@ -22,7 +22,7 @@
 //! The shared process ledger pre-debits the exact requested payload size
 //! before the worker exists. The `Lease` debit closure accepts only that
 //! exact session and reserved size, exactly once. Failed attempts are never
-//! refunded; the aggregate ledger cap is 10,000,000 bytes.
+//! refunded; the coordinator maintains durable per-configuration totals.
 //!
 //! Production Direct file endpoints must be two distinct private IPv4
 //! addresses on the fixed file port 45000, for either the Android GO (B1-C)
@@ -42,10 +42,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-/// Irrevocable aggregate ledger allowance for file payload bytes.
-const BUDGET_CAP_BYTES: usize = 10_000_000;
-/// Largest payload one attempt may reserve (`FILE_BYTES_MAX`).
-const MAX_FILE_BYTES: u64 = 10_000_000;
+/// Per-file limit; session replay protection remains independent of file size.
+const MAX_FILE_BYTES: u64 = crate::direct::FILE_BYTES_MAX as u64;
+fn valid_size(bytes: u64) -> bool {
+    (1..=MAX_FILE_BYTES).contains(&bytes)
+}
 /// Freshness bound for ages expressed by the command grammar.
 const MAX_AGE_MS: u64 = 500;
 /// How often a blocked explicit approval re-checks the lease.
@@ -169,20 +170,15 @@ fn ledger() -> &'static Mutex<LedgerState> {
 
 /// Charge one live payload reservation before its worker is created.
 fn predebit(session: [u8; 16], bytes: usize) -> Result<(), &'static str> {
-    if session == [0; 16] || bytes == 0 || bytes as u64 > MAX_FILE_BYTES {
+    if session == [0; 16] || !valid_size(bytes as u64) {
         return Err("invalid");
     }
     let mut ledger = lock(ledger());
     if ledger.predebts.contains_key(&session) {
         return Err("replay");
     }
-    let Some(next) = ledger.charged.checked_add(bytes) else {
-        return Err("budget");
-    };
-    if next > BUDGET_CAP_BYTES {
-        return Err("budget");
-    }
-    ledger.charged = next;
+    // The durable supervisor owns configuration-specific aggregate limits.
+    ledger.charged = ledger.charged.checked_add(bytes).ok_or("budget")?;
     ledger.predebts.insert(
         session,
         Predebit {
@@ -195,7 +191,7 @@ fn predebit(session: [u8; 16], bytes: usize) -> Result<(), &'static str> {
 
 /// Local `Lease` debit closure: exact reserved session and size, once only.
 fn consume_predebit(expected: [u8; 16], actual: [u8; 16], bytes: usize) -> bool {
-    if expected == [0; 16] || expected != actual || bytes == 0 || bytes as u64 > MAX_FILE_BYTES {
+    if expected == [0; 16] || expected != actual || !valid_size(bytes as u64) {
         return false;
     }
     let mut ledger = lock(ledger());
@@ -474,7 +470,7 @@ fn parse_start(parts: &[&str]) -> Option<StartRequest> {
     }
     let peer_pin = parse_fixed_hex::<32>(parts[6])?;
     let bytes = parse_u64_decimal(parts[7])?;
-    if bytes == 0 || bytes > MAX_FILE_BYTES {
+    if !valid_size(bytes) {
         return None;
     }
     let path = parse_path(parts[8])?;
@@ -493,6 +489,9 @@ fn parse_start(parts: &[&str]) -> Option<StartRequest> {
     } else {
         None
     };
+    if bytes > 10_000_000 && selected.is_none() {
+        return None;
+    }
     let route = Route { local, peer, port };
     Some(StartRequest {
         session,
@@ -907,7 +906,7 @@ impl WorkerHooks {
     fn approve_wait(&self, name: &str, bytes: u64) -> bool {
         let mut state = lock(&self.session.state);
         let expected_name = self.selected_name.as_deref().unwrap_or("direct-test.bin");
-        if name != expected_name || bytes == 0 || bytes > MAX_FILE_BYTES {
+        if name != expected_name || !valid_size(bytes) {
             fail_locked(&mut state, "invalid");
             self.session.wake.notify_all();
             return false;
@@ -1003,7 +1002,7 @@ impl FileHooks for WorkerHooks {
         ) {
             return;
         }
-        if total == 0 || total > MAX_FILE_BYTES || done > total {
+        if !valid_size(total) || done > total {
             return;
         }
         state.phase = Phase::Progress { done, total };
@@ -1457,7 +1456,7 @@ mod tests {
         assert_eq!(command(&replace(5, "65536")), "error invalid");
         assert_eq!(command(&replace(6, &"AA".repeat(32))), "error invalid");
         assert_eq!(command(&replace(7, "0")), "error invalid");
-        assert_eq!(command(&replace(7, "10000001")), "error invalid");
+        assert_eq!(command(&replace(7, "100000000001")), "error invalid");
         assert_eq!(command(&replace(8, &hex::encode("a\0b"))), "error invalid");
         assert_eq!(command(&replace(11, "050")), "error invalid");
         assert_eq!(command(&replace(11, "+50")), "error invalid");
@@ -1546,7 +1545,12 @@ mod tests {
         assert_eq!(predebit(b, 10_000_000 - 4096), Ok(()));
         assert!(consume_predebit(b, b, 10_000_000 - 4096));
         let c = [3u8; 16];
-        assert_eq!(predebit(c, 1), Err("budget"));
+        for session in [c, [4; 16]] {
+            let bytes = MAX_FILE_BYTES as usize;
+            assert_eq!(predebit(session, bytes), Ok(()));
+            assert!(consume_predebit(session, session, bytes));
+            assert_eq!(predebit(session, bytes), Err("replay"));
+        }
     }
 
     #[test]
@@ -2152,7 +2156,7 @@ mod tests {
         };
         // Size range and guard/cap semantics are unchanged in selected mode.
         assert_eq!(command(&with_index(7, "0")), "error invalid");
-        assert_eq!(command(&with_index(7, "10000001")), "error invalid");
+        assert_eq!(command(&with_index(7, "100000000001")), "error invalid");
         assert_eq!(command(&with_index(9, "0")), "error guard");
         assert_eq!(command(&with_index(10, "0")), "error guard");
         assert_eq!(command(&with_index(11, "500")), "error guard");

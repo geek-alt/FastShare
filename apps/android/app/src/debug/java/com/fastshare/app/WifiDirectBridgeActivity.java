@@ -92,7 +92,7 @@ public final class WifiDirectBridgeActivity extends Activity {
     private String pendingSaveName;
     private String pendingSaveSha256;
     private String pendingSaveReceipt;
-    private int pendingSaveBytes;
+    private long pendingSaveBytes;
     private String localMessage = "";
     private boolean ticking;
 
@@ -852,7 +852,7 @@ public final class WifiDirectBridgeActivity extends Activity {
             String name = pendingSaveName;
             String sha256 = pendingSaveSha256;
             String receipt = pendingSaveReceipt;
-            int bytes = pendingSaveBytes;
+            long bytes = pendingSaveBytes;
             clearPendingSave();
             if (resultCode != RESULT_OK || target == null
                     || !"content".equals(target.getScheme())) {

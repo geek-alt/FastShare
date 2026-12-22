@@ -2224,6 +2224,7 @@ class PreservationLiveProvider:
         max_age_ms: int = DEFAULT_MAX_AGE_MS,
         max_wait_s: float = DEFAULT_MAX_WAIT_S,
         callback_timeout_s: float = DEFAULT_CALLBACK_TIMEOUT_S,
+        liveness_timeout_s: float | None = None,
         android_read_timeout_s: float = DEFAULT_ANDROID_READ_TIMEOUT_S,
         tcp_warmup_samples: int = DEFAULT_TCP_WARMUP_SAMPLES,
         tcp_warmup_s: float = MIN_WARMUP_S,
@@ -2264,6 +2265,10 @@ class PreservationLiveProvider:
             raise PreservationConfigError("max_wait_invalid")
         if not _is_number(callback_timeout_s) or not (0.01 <= float(callback_timeout_s) <= 0.5):
             raise PreservationConfigError("callback_timeout_invalid")
+        if liveness_timeout_s is None:
+            liveness_timeout_s = callback_timeout_s
+        if not _is_number(liveness_timeout_s) or not 0.01 <= liveness_timeout_s <= 0.5:
+            raise PreservationConfigError("liveness_timeout_invalid")
         if not _is_number(android_read_timeout_s) or not (0.01 <= float(android_read_timeout_s) <= 0.5):
             raise PreservationConfigError("android_read_timeout_invalid")
         if not _is_int(tcp_warmup_samples) or not (2 <= tcp_warmup_samples <= 10):
@@ -2363,7 +2368,7 @@ class PreservationLiveProvider:
             for p in PLATFORMS
         }
         self._vpn_policy_slot = _CallbackSlot("android_vpn_policy", android_vpn_policy_observer, self._callback_timeout_s)
-        self._liveness_slot = _CallbackSlot("liveness", liveness_probe, self._callback_timeout_s)
+        self._liveness_slot = _CallbackSlot("liveness", liveness_probe, float(liveness_timeout_s))
         self._restoration_observer = restoration_observer
 
         self._life_lock = threading.RLock()
@@ -2605,10 +2610,11 @@ class PreservationLiveProvider:
             return
         while not self._stop_event.is_set():
             try:
-                self._run_cycle()
+                probe_elapsed = self._run_cycle() or 0.0
             except Exception as exc:
+                probe_elapsed = 0.0
                 self._last_cycle_error = "cycle_error:" + type(exc).__name__
-            if self._stop_event.wait(self._sample_interval_s):
+            if self._stop_event.wait(max(0.0, self._sample_interval_s - probe_elapsed)):
                 break
 
     def _context(self, phase: str, platform: str | None = None) -> dict[str, Any]:
@@ -3036,11 +3042,15 @@ class PreservationLiveProvider:
                         return parsed, lc._status_entry("ok")
                     if parsed["status"] == "failed":
                         return parsed, lc._unknown_entry("unavailable_evidence")
+                    if self._liveness_authorization is None and isinstance(value, Mapping):
+                        reason = value.get("reason")
+                        if type(reason) is str and reason in lc.PROBE_FAILURES:
+                            return unknown, lc._status_entry("unknown", reason)
                     # unknown -> may fall through to authorized bounded probe
                 else:
                     return unknown, lc._unknown_entry("invalid_evidence")
             elif outcome in ("timeout", "failed"):
-                return unknown, lc._unknown_entry("unavailable_evidence")
+                return unknown, lc._status_entry("unknown", "callback_timeout" if outcome == "timeout" else "unavailable_evidence")
         # 2) Explicitly authorized bounded DNS/TCP over current VPN only.
         auth = self._liveness_authorization
         if auth is None:
@@ -3201,7 +3211,7 @@ class PreservationLiveProvider:
                 out[platform] = {"ready": False, "fresh": False, "healthy": False, "failed": True}
         return out
 
-    def _run_cycle(self) -> None:
+    def _run_cycle(self) -> float | None:
         if self._stop_event.is_set():
             return
         phase = self._active_phase
@@ -3446,12 +3456,15 @@ class PreservationLiveProvider:
             )
         except (TypeError, ValueError):
             passive_oldest_at = None
+        probe_begin = time.perf_counter()
         liveness, liveness_source = self._evaluate_liveness(
             phase, timestamps, preconditions_ok=preconditions_ok,
             passive_timestamps=passive_timestamps,
             passive_oldest_at=passive_oldest_at,
             current_tcp_ok=tcp_current_ok,
         )
+
+        probe_elapsed = time.perf_counter() - probe_begin
 
         # Mobile / thermal / permissions / location.  Cellular counters and
         # interface set must remain strictly unchanged for the provider lifetime.
@@ -3622,6 +3635,10 @@ class PreservationLiveProvider:
                 "fresh": bool(fresh_at_completion),
             }
             self._cond.notify_all()
+
+        # Time in the synchronous callback already spaced these observations.
+        # Keep the original sample timestamps and all freshness checks.
+        return probe_elapsed
 
     # -- authorization / restoration --------------------------------------
 

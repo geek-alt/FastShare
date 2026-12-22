@@ -28,6 +28,11 @@ namespace FastShare.Windows
         internal const int Sha256HexLength = 64;
         internal const string Flags = "11111";
         internal const int MaxTestBytes = 10000000;
+        internal const long MaxFileBytes = 100000000000L;
+        internal static bool ValidSize(long bytes)
+        {
+            return bytes >= 1 && bytes <= MaxFileBytes;
+        }
         internal const int RequestMaxAgeMs = 500;
 
         internal static bool IsLowerHex(string value, int exactLength)
@@ -179,7 +184,7 @@ namespace FastShare.Windows
         internal string PeerIp;
         internal int Port;
         internal string PeerPin;
-        internal int Bytes;
+        internal long Bytes;
         internal long AndroidSeq;
         internal long WindowsSeq;
         internal long IssuedMs;
@@ -293,8 +298,9 @@ namespace FastShare.Windows
 
             long bytes;
             if (!ReadInteger(values, "bytes", out bytes, out error)) return false;
-            if (bytes < 1 || bytes > DirectLabText.MaxTestBytes) { error = "invalid_bytes"; return false; }
-            r.Bytes = (int)bytes;
+            if (!DirectLabText.ValidSize(bytes) || (bytes > DirectLabText.MaxTestBytes && !hasNameHex))
+            { error = "invalid_bytes"; return false; }
+            r.Bytes = bytes;
 
             long androidSeq;
             if (!ReadInteger(values, "android_seq", out androidSeq, out error)) return false;
@@ -507,7 +513,7 @@ namespace FastShare.Windows
         }
 
         internal static bool TryStart(string session, bool send, string localIp, string peerIp, int port, string peerPin,
-            int bytes, string path, long androidSeq, long windowsSeq, long ageMs, string flags, out string command, out string error)
+            long bytes, string path, long androidSeq, long windowsSeq, long ageMs, string flags, out string command, out string error)
         {
             return TryStart(session, send, localIp, peerIp, port, peerPin, bytes, path, androidSeq, windowsSeq, ageMs, flags, null, null, out command, out error);
         }
@@ -515,7 +521,7 @@ namespace FastShare.Windows
         // Selected-file mode appends exactly two final tokens (NAME_HEX SHA256) to the
         // normal start command. Generated mode passes null for both and is unchanged.
         internal static bool TryStart(string session, bool send, string localIp, string peerIp, int port, string peerPin,
-            int bytes, string path, long androidSeq, long windowsSeq, long ageMs, string flags, string selectionNameHex,
+            long bytes, string path, long androidSeq, long windowsSeq, long ageMs, string flags, string selectionNameHex,
             string selectionSha256, out string command, out string error)
         {
             command = null;
@@ -528,7 +534,7 @@ namespace FastShare.Windows
             }
             if (port < 1 || port > 65535) { error = "invalid_port"; return false; }
             if (!DirectLabText.IsLowerHex(peerPin, DirectLabText.PinHexLength)) { error = "invalid_peer_pin"; return false; }
-            if (bytes < 1 || bytes > DirectLabText.MaxTestBytes) { error = "invalid_bytes"; return false; }
+            if (!DirectLabText.ValidSize(bytes) || (bytes > DirectLabText.MaxTestBytes && selectionNameHex == null)) { error = "invalid_bytes"; return false; }
             if (androidSeq < 0 || androidSeq > int.MaxValue || windowsSeq < 0 || windowsSeq > int.MaxValue) { error = "invalid_samples"; return false; }
             if (ageMs < 0 || ageMs > int.MaxValue) { error = "invalid_age"; return false; }
             if (!string.Equals(flags, DirectLabText.Flags, StringComparison.Ordinal)) { error = "invalid_flags"; return false; }
@@ -637,7 +643,7 @@ namespace FastShare.Windows
         internal DirectLabNativeStatusKind Kind;
         internal string Raw;
         internal string OfferName;
-        internal int OfferBytes;
+        internal long OfferBytes;
         internal long ProgressDone;
         internal long ProgressTotal;
         internal long DoneBytes;
@@ -692,10 +698,10 @@ namespace FastShare.Windows
                         string name;
                         if (!DirectLabText.TryHexDecodeUtf8(parts[1], 1024, out name, out error)) return false;
                         long bytes;
-                        if (!DirectLabText.TryParseDecimal(parts[2], 1, DirectLabText.MaxTestBytes, out bytes)) { error = "invalid_offer_bytes"; return false; }
+                        if (!DirectLabText.TryParseDecimal(parts[2], 1, DirectLabText.MaxFileBytes, out bytes) || !DirectLabText.ValidSize(bytes)) { error = "invalid_offer_bytes"; return false; }
                         parsed.Kind = DirectLabNativeStatusKind.Offer;
                         parsed.OfferName = name;
-                        parsed.OfferBytes = (int)bytes;
+                        parsed.OfferBytes = bytes;
                         status = parsed;
                         return true;
                     }
@@ -703,8 +709,8 @@ namespace FastShare.Windows
                     {
                         if (parts.Length != 3) { error = "invalid_status_arity"; return false; }
                         long done, total;
-                        if (!DirectLabText.TryParseDecimal(parts[1], 0, DirectLabText.MaxTestBytes, out done)) { error = "invalid_progress_done"; return false; }
-                        if (!DirectLabText.TryParseDecimal(parts[2], 1, DirectLabText.MaxTestBytes, out total)) { error = "invalid_progress_total"; return false; }
+                        if (!DirectLabText.TryParseDecimal(parts[1], 0, DirectLabText.MaxFileBytes, out done)) { error = "invalid_progress_done"; return false; }
+                        if (!DirectLabText.TryParseDecimal(parts[2], 1, DirectLabText.MaxFileBytes, out total) || !DirectLabText.ValidSize(total)) { error = "invalid_progress_total"; return false; }
                         if (done > total) { error = "progress_exceeds_total"; return false; }
                         parsed.Kind = DirectLabNativeStatusKind.Progress;
                         parsed.ProgressDone = done;
@@ -716,7 +722,7 @@ namespace FastShare.Windows
                     {
                         if (parts.Length != 5) { error = "invalid_status_arity"; return false; }
                         long bytes, elapsed;
-                        if (!DirectLabText.TryParseDecimal(parts[1], 1, DirectLabText.MaxTestBytes, out bytes)) { error = "invalid_done_bytes"; return false; }
+                        if (!DirectLabText.TryParseDecimal(parts[1], 1, DirectLabText.MaxFileBytes, out bytes) || !DirectLabText.ValidSize(bytes)) { error = "invalid_done_bytes"; return false; }
                         if (!DirectLabText.TryParseDecimal(parts[2], 0, long.MaxValue, out elapsed)) { error = "invalid_elapsed"; return false; }
                         if (!DirectLabText.IsLowerHex(parts[3], DirectLabText.Sha256HexLength)) { error = "invalid_sha256"; return false; }
                         string receipt;
@@ -765,7 +771,7 @@ namespace FastShare.Windows
         }
 
         /// <summary>Decimal MB/s (1 MB = 1,000,000 bytes) from a byte count and nanosecond interval.</summary>
-        internal static double DecimalMegabytesPerSecond(int bytes, long nanoseconds)
+        internal static double DecimalMegabytesPerSecond(long bytes, long nanoseconds)
         {
             if (bytes <= 0 || nanoseconds <= 0) return 0.0;
             return bytes * 1000.0 / nanoseconds;
@@ -1188,7 +1194,7 @@ namespace FastShare.Windows
             return Directory.Exists(directory) || File.Exists(directory);
         }
 
-        internal static bool TryWriteSendArtifact(string appDataRoot, string session, int bytes, out string path, out string sha256, out string error)
+        internal static bool TryWriteSendArtifact(string appDataRoot, string session, long bytes, out string path, out string sha256, out string error)
         {
             path = null;
             sha256 = null;
@@ -1209,7 +1215,7 @@ namespace FastShare.Windows
                     int written = 0;
                     while (written < bytes)
                     {
-                        int count = Math.Min(chunk.Length, bytes - written);
+                        int count = (int)Math.Min(chunk.Length, bytes - written);
                         stream.Write(chunk, 0, count);
                         hasher.TransformBlock(chunk, 0, count, null, 0);
                         written += count;
@@ -1266,7 +1272,7 @@ namespace FastShare.Windows
             }
         }
 
-        internal static bool TryVerifySendArtifact(string appDataRoot, string session, int bytes, string expectedSha256, out string error)
+        internal static bool TryVerifySendArtifact(string appDataRoot, string session, long bytes, string expectedSha256, out string error)
         {
             error = null;
             string path = SendFilePath(appDataRoot, session);
@@ -1280,7 +1286,7 @@ namespace FastShare.Windows
             return true;
         }
 
-        internal static bool TryVerifyReceivedArtifact(string appDataRoot, string session, int bytes, string expectedSha256, out string error)
+        internal static bool TryVerifyReceivedArtifact(string appDataRoot, string session, long bytes, string expectedSha256, out string error)
         {
             error = null;
             string directory = ReceiveDirectoryPath(appDataRoot, session);

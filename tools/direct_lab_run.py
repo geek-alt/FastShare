@@ -34,7 +34,7 @@ from direct_fast_monitor import DIRECT_LAB_FOREGROUND_APP
 from direct_file_live import LabVpnPolicy, calibrated_monitor
 from direct_file_session import FileConsent
 from direct_java_mailbox import validate_lab_apk_path
-from direct_ledger import CAP, Ledger
+from direct_ledger import CAP, FILE_CAP, Ledger
 from direct_preservation_live import LivenessAuthorization, PreservationLiveProvider
 from direct_restoration import PhysicalRestorationObserver
 from direct_selection import OperatorSelection
@@ -67,6 +67,9 @@ FILE_SIZE = 65536
 CONSENT_WINDOW_S = 180.0
 MONITOR_READY_TIMEOUT_S = 39.0
 PROVIDER_READY_TIMEOUT_S = 15.0
+# Leave 50 ms for dispatch, gate checks and returning the socket result.
+LAB_PROBE_TIMEOUT_S = 0.220
+LAB_LIVENESS_SLOT_S = LAB_PROBE_TIMEOUT_S + 0.050
 ISSUER = "direct-lab-run"
 
 OS_CONFIRM_TOKEN = "OS-PAIRING-CONFIRMED"
@@ -161,7 +164,7 @@ def _read_selected_or_error(sender: str, *, adb_path: str, serial: str):
 
 
 def _require_selected_budget(ledger, size: int) -> None:
-    _require(type(size) is int and 0 < size <= CAP, "selection_size_invalid")
+    _require(type(size) is int and 0 < size <= FILE_CAP, "selection_size_invalid")
     try:
         totals = ledger.totals()
     except Exception:
@@ -175,6 +178,8 @@ def _require_selected_budget(ledger, size: int) -> None:
         and windows_to_android >= 0,
         "ledger_unavailable",
     )
+    if ledger.config == "B1-C":
+        return
     remaining = CAP - android_to_windows - windows_to_android
     _require(remaining >= size, "selection_budget_exceeded")
 
@@ -533,6 +538,7 @@ def _execute(input_fn=None, output_fn=None, *, selected=False, windows_go=False)
             tcp_warmup_s=30.0,
             android_vpn_policy_observer=policy,
             liveness_probe=gated,
+            liveness_timeout_s=LAB_LIVENESS_SLOT_S,
             restoration_observer=observer,
             authorization_id=lease.lease_id,
             fast_monitor=manager,
@@ -559,7 +565,7 @@ def _execute(input_fn=None, output_fn=None, *, selected=False, windows_go=False)
             )
             _require(current_file == selected_file, "selection_changed")
         _require(passive_readiness_ok(manager, provider) is True, "passive_readiness_unverified")
-        gated.arm(authorized_bounded_probe(probe_authorization))
+        gated.arm(authorized_bounded_probe(probe_authorization, callback_timeout_s=LAB_PROBE_TIMEOUT_S))
 
         report = run_direct_lab_trial(
             manager=manager,
@@ -603,7 +609,7 @@ def _finite_number(value):
 def _redacted_summary(report, *, expected_size=FILE_SIZE, windows_go=False) -> dict:
     config, role = ("B1-D", ROLE_WINDOWS_GO) if windows_go else (CONFIG, ROLE)
     _require(
-        type(expected_size) is int and 0 < expected_size <= CAP,
+        type(expected_size) is int and 0 < expected_size <= (CAP if windows_go else FILE_CAP),
         "report_invalid",
     )
     _require(

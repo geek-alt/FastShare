@@ -594,12 +594,13 @@ class AuthorizedBoundedProbe:
                 self._inflight = True
 
             done = threading.Event()
+            expired = threading.Event()
             box: dict[str, Any] = {}
 
             def worker() -> None:
                 try:
                     box["result"] = self._network_check(
-                        check_started, deadline, reserved_wall, window_end_wall
+                        check_started, deadline, reserved_wall, window_end_wall, expired
                     )
                 except BaseException:  # noqa: BLE001 - bounded fail-closed worker
                     box["result"] = _unknown("probe_error")
@@ -624,6 +625,9 @@ class AuthorizedBoundedProbe:
             remaining = deadline - (after_start if after_start is not None else deadline)
             finished = done.wait(timeout=max(0.0, remaining)) if remaining > 0.0 else done.is_set()
             if not finished:
+                # The event wait may expire before the next Windows clock tick.
+                # A DNS worker returning after this point must not start TCP.
+                expired.set()
                 return self._reject("callback_deadline")
             result = box.get("result")
             if not isinstance(result, dict) or result.get("status") not in ("passed", "failed", "unknown"):
@@ -1024,6 +1028,7 @@ class AuthorizedBoundedProbe:
         deadline: float,
         reserved_wall: float,
         window_end_wall: float,
+        expired: threading.Event,
     ) -> dict[str, Any]:
         def mono() -> float | None:
             value = _clock_value(self._clock)
@@ -1048,7 +1053,7 @@ class AuthorizedBoundedProbe:
             m = mono()
             if m is None:
                 return None
-            return deadline - m
+            return 0.0 if expired.is_set() else deadline - m
 
         left = remaining()
         if left is None:
@@ -1150,7 +1155,7 @@ class AuthorizedBoundedProbe:
             m = mono()
             if m is None:
                 return _unknown("clock_inconsistent")
-            if m >= deadline:
+            if expired.is_set() or m >= deadline:
                 return _unknown("callback_deadline")
             bad_window = window_state()
             if bad_window is not None:

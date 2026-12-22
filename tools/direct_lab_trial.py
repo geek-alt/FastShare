@@ -183,6 +183,7 @@ _WATCHDOG_PRESERVATION_REASONS = frozenset({
 })
 _QUALIFICATION_FAILURES = frozenset(
     _QUALIFICATION_BARE_FAILURES
+    | {"preservation:internet:" + code for code in direct_qualification.PROBE_FAILURES}
     | {
         code + ":" + endpoint
         for code in _QUALIFICATION_ENDPOINT_FAILURES

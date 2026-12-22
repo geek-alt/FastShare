@@ -329,7 +329,7 @@ class DesktopOperatorTests(unittest.TestCase):
             selected_prompt(digest=SELECTED_DIGEST.upper()),
             selected_prompt(digest="a" * 63),
             selected_prompt(size=0),
-            selected_prompt(size=10_000_001),
+            selected_prompt(size=100_000_000_001),
             selected_prompt(size=-1),
             selected_prompt(name="../secret.txt"),
             selected_prompt(name="CON.txt"),
@@ -1118,7 +1118,7 @@ class DirectLabRunIntegrationTests(unittest.TestCase):
             radio_ref = records["lease"]["approval_reference"]
             self.assertRegex(radio_ref, r"^desktop-radio-[0-9a-f]{32}$")
             probe_authorization, probe_kwargs = records["probe_factory"]
-            self.assertEqual(probe_kwargs, {})
+            self.assertEqual(probe_kwargs, {"callback_timeout_s": 0.220})
             liveness_ref = probe_authorization.approval_reference
             self.assertRegex(liveness_ref, r"^desktop-liveness-[0-9a-f]{32}$")
             self.assertNotEqual(radio_ref, liveness_ref)

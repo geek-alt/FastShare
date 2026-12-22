@@ -51,12 +51,12 @@ namespace FastShare.Windows
         internal string LocalIp;
         internal string PeerIp;
         internal int Port;
-        internal int Bytes;
+        internal long Bytes;
         internal string LocalPin;
         internal string PeerPin;
         internal bool Confirmed;
         internal string OfferName;
-        internal int OfferBytes;
+        internal long OfferBytes;
         internal long OfferToken;
         internal long ProgressDone;
         internal long ProgressTotal;
@@ -125,7 +125,7 @@ namespace FastShare.Windows
         {
             internal long Token;
             internal string Name;
-            internal int Bytes;
+            internal long Bytes;
             internal string Signature;
         }
 
@@ -149,7 +149,7 @@ namespace FastShare.Windows
             internal string LocalIp;
             internal string PeerIp;
             internal int Port;
-            internal int Bytes;
+            internal long Bytes;
             internal string PeerPin = string.Empty;
             internal string LocalPin = string.Empty;
             internal long LastAndroidSeq;

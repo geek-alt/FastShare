@@ -6566,7 +6566,7 @@ namespace FastShare.Windows
             ui.ProgressPanel.Visibility = active && startedPhase ? Visibility.Visible : Visibility.Collapsed;
             if (active && startedPhase)
             {
-                int total = Math.Max(1, s.Bytes);
+                long total = Math.Max(1L, s.Bytes);
                 long done = Math.Max(0, Math.Min(s.ProgressDone, s.Bytes));
                 ui.Progress.Maximum = total;
                 ui.Progress.Value = done;

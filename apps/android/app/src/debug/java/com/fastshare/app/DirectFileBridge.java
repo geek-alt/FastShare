@@ -110,7 +110,7 @@ final class DirectFileBridge {
         final String session;
         final int seq;
         final boolean send;
-        final int bytes;
+        final long bytes;
         final String offerName;
         final long progressDone;
         final long progressTotal;
@@ -136,7 +136,7 @@ final class DirectFileBridge {
         /** Contract SHA-256 of a selected session; null for generated mode. */
         final String expectedSha256;
 
-        Snapshot(String phase, String result, String session, int seq, boolean send, int bytes,
+        Snapshot(String phase, String result, String session, int seq, boolean send, long bytes,
                 String offerName, long progressDone, long progressTotal, String sha256,
                 String receipt, boolean verified, String errorCode, String verifiedResult,
                 long verifiedElapsedNs, long timingPayloadNs, long timingVerifiedNs,
@@ -205,7 +205,7 @@ final class DirectFileBridge {
         final String peerIp;
         final int port;
         final String peerPin;
-        final int bytes;
+        final long bytes;
         final String flags;
         long androidSeq;
         long windowsSeq;
@@ -261,13 +261,13 @@ final class DirectFileBridge {
     private String pinResponse;
     private PendingStart pendingStart;
     private boolean sendActive;
-    private int activeBytes;
+    private long activeBytes;
     private int activePort;
     private String activePeerPin;
     private boolean nativeStarted;
     private boolean selectedActive;
     private boolean selectedSend;
-    private int selectedBytes;
+    private long selectedBytes;
     private String selectedLocalIp;
     private String selectedPeerIp;
     private int selectedPort;

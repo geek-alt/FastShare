@@ -100,7 +100,7 @@ namespace FastShare.Windows
         internal string Name;
         internal string NameHex;
         internal string Sha256;
-        internal int Bytes;
+        internal long Bytes;
         internal string SnapshotPath;
     }
 
@@ -151,7 +151,7 @@ namespace FastShare.Windows
     /// </summary>
     internal static class DirectLabSelectionStore
     {
-        internal const int MaxBytes = DirectLabText.MaxTestBytes;
+        internal const long MaxBytes = DirectLabText.MaxFileBytes;
         internal const int MaxSelectionFileBytes = 1024;
         private const int MaxSelectionPaths = 4096;
         private const int MaxZipEntries = 4000;
@@ -163,7 +163,7 @@ namespace FastShare.Windows
             return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
         }
 
-        internal static string CanonicalSelectionJson(int bytes, string nameHex, string sha256)
+        internal static string CanonicalSelectionJson(long bytes, string nameHex, string sha256)
         {
             return "{\"version\":1,\"bytes\":" + bytes.ToString(CultureInfo.InvariantCulture)
                 + ",\"name_hex\":\"" + nameHex + "\",\"sha256\":\"" + sha256 + "\"}";
@@ -220,9 +220,9 @@ namespace FastShare.Windows
                 }
                 if (!ok) return false;
                 if (written < 1) { error = "empty_selection"; return false; }
-                if (written > MaxBytes) { error = "selection_too_large"; return false; }
+                if (!DirectLabText.ValidSize(written)) { error = "selection_too_large"; return false; }
                 string stagedFile = Path.Combine(tempDir, stagedName);
-                if (!TryVerifyFile(stagedFile, (int)written, sha, out error)) { error = "selection_snapshot_invalid"; return false; }
+                if (!TryVerifyFile(stagedFile, written, sha, out error)) { error = "selection_snapshot_invalid"; return false; }
 
                 // Replace any older staged snapshot and unpublish the old selection first.
                 TryDeleteFile(DirectLabSelectionPaths.SelectionFilePath(appDataRoot));
@@ -231,13 +231,13 @@ namespace FastShare.Windows
                 tempDir = null;
 
                 string snapshot = Path.Combine(stagingRoot, stagedName);
-                if (!TryVerifyFile(snapshot, (int)written, sha, out error)) { error = "selection_snapshot_invalid"; DeleteDirectoryBestEffort(stagingRoot); return false; }
+                if (!TryVerifyFile(snapshot, written, sha, out error)) { error = "selection_snapshot_invalid"; DeleteDirectoryBestEffort(stagingRoot); return false; }
                 selection = new DirectLabLocalSelection
                 {
                     Name = stagedName,
                     NameHex = DirectLabText.HexEncodeUtf8(stagedName),
                     Sha256 = sha,
-                    Bytes = (int)written,
+                    Bytes = written,
                     SnapshotPath = snapshot
                 };
                 return true;
@@ -301,7 +301,7 @@ namespace FastShare.Windows
             if (!DirectLabSelectionName.TryDecodeHexName(selection.NameHex, out name, out error)) return false;
             if (!string.Equals(name, selection.Name, StringComparison.Ordinal)) { error = "selection_name_mismatch"; return false; }
             if (!DirectLabText.IsLowerHex(selection.Sha256, DirectLabText.Sha256HexLength)) { error = "invalid_sha256"; return false; }
-            if (selection.Bytes < 1 || selection.Bytes > MaxBytes) { error = "invalid_bytes"; return false; }
+            if (!DirectLabText.ValidSize(selection.Bytes)) { error = "invalid_bytes"; return false; }
             string expectedPath = DirectLabSelectionPaths.StagedSnapshotPath(appDataRoot, selection.Name);
             if (expectedPath == null || !string.Equals(Path.GetFullPath(expectedPath), Path.GetFullPath(selection.SnapshotPath ?? string.Empty), StringComparison.OrdinalIgnoreCase))
             {
@@ -389,7 +389,7 @@ namespace FastShare.Windows
             while (pos < text.Length && text[pos] >= '0' && text[pos] <= '9') pos++;
             string bytesToken = text.Substring(start, pos - start);
             long bytesValue;
-            if (!DirectLabText.TryParseDecimal(bytesToken, 1, MaxBytes, out bytesValue)) { error = "selection_invalid"; return false; }
+            if (!DirectLabText.TryParseDecimal(bytesToken, 1, DirectLabText.MaxFileBytes, out bytesValue) || !DirectLabText.ValidSize(bytesValue)) { error = "selection_invalid"; return false; }
             const string midName = ",\"name_hex\":\"";
             if (!MatchAt(text, ref pos, midName)) { error = "selection_invalid"; return false; }
             start = pos;
@@ -410,7 +410,7 @@ namespace FastShare.Windows
                 Name = name,
                 NameHex = nameHex,
                 Sha256 = sha256,
-                Bytes = (int)bytesValue,
+                Bytes = bytesValue,
                 SnapshotPath = DirectLabSelectionPaths.StagedSnapshotPath(appDataRoot, name)
             };
             return true;
@@ -428,7 +428,7 @@ namespace FastShare.Windows
         /// Requires the locally published, hash-verified snapshot to match the IPC
         /// binding exactly, then consumes selection.json once so it cannot be reused.
         /// </summary>
-        internal static bool TryConsumeForSend(string appDataRoot, string nameHex, string sha256, int bytes, out string snapshotPath, out string error)
+        internal static bool TryConsumeForSend(string appDataRoot, string nameHex, string sha256, long bytes, out string snapshotPath, out string error)
         {
             snapshotPath = null;
             error = null;
@@ -481,13 +481,13 @@ namespace FastShare.Windows
 
         // ------------------------- send artifact staging -------------------------
 
-        internal static bool TryCreateSendArtifactFromSnapshot(string appDataRoot, string session, string originalName, int bytes,
+        internal static bool TryCreateSendArtifactFromSnapshot(string appDataRoot, string session, string originalName, long bytes,
             string sha256, string snapshotPath, out string path, out string sha256Out, out string error)
         {
             path = null;
             sha256Out = null;
             error = null;
-            if (bytes < 1 || bytes > MaxBytes) { error = "invalid_bytes"; return false; }
+            if (!DirectLabText.ValidSize(bytes)) { error = "invalid_bytes"; return false; }
             string nameError;
             if (!DirectLabSelectionName.TryValidate(originalName, out nameError)) { error = nameError; return false; }
             if (!DirectLabText.IsLowerHex(sha256, DirectLabText.Sha256HexLength)) { error = "invalid_sha256"; return false; }
@@ -551,7 +551,7 @@ namespace FastShare.Windows
             }
         }
 
-        internal static bool TryVerifySendArtifact(string appDataRoot, string session, string originalName, int bytes, string expectedSha256, out string error)
+        internal static bool TryVerifySendArtifact(string appDataRoot, string session, string originalName, long bytes, string expectedSha256, out string error)
         {
             error = null;
             string path = DirectLabSelectionPaths.SessionSendPath(appDataRoot, session, originalName);
@@ -560,7 +560,7 @@ namespace FastShare.Windows
             return true;
         }
 
-        internal static bool TryVerifyReceivedArtifact(string appDataRoot, string session, string originalName, int bytes, string expectedSha256, out string error)
+        internal static bool TryVerifyReceivedArtifact(string appDataRoot, string session, string originalName, long bytes, string expectedSha256, out string error)
         {
             error = null;
             string directory, pathError;
@@ -585,7 +585,7 @@ namespace FastShare.Windows
 
         // ------------------------- receiver Save As -------------------------
 
-        internal static bool TryVerifyVerifiedReceipt(string privatePath, string originalName, int bytes, string sha256, out string error)
+        internal static bool TryVerifyVerifiedReceipt(string privatePath, string originalName, long bytes, string sha256, out string error)
         {
             error = null;
             if (string.IsNullOrEmpty(privatePath) || !File.Exists(privatePath)) { error = "private_receipt_missing"; return false; }
@@ -593,7 +593,7 @@ namespace FastShare.Windows
             return TryVerifyFile(privatePath, bytes, sha256, out error);
         }
 
-        internal static bool TrySaveVerifiedCopy(string privatePath, string destination, string originalName, int bytes, string sha256, out string error)
+        internal static bool TrySaveVerifiedCopy(string privatePath, string destination, string originalName, long bytes, string sha256, out string error)
         {
             error = null;
             if (!TryVerifyVerifiedReceipt(privatePath, originalName, bytes, sha256, out error)) return false;
@@ -708,6 +708,7 @@ namespace FastShare.Windows
                 {
                     byte[] buffer = new byte[BufferSize];
                     int read;
+                    if (input.Length > MaxBytes - counter.RawBytes) { error = "selection_too_large"; return false; }
                     while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
                     {
                         counter.RawBytes += read;
@@ -743,12 +744,14 @@ namespace FastShare.Windows
                 using (SHA256 hasher = SHA256.Create())
                 {
                     byte[] buffer = new byte[BufferSize];
+                    if (input.Length > DirectLabText.MaxFileBytes)
+                    { error = "selection_too_large"; return false; }
                     long total = 0;
                     int read;
                     while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
                     {
                         total += read;
-                        if (total > MaxBytes) { error = "selection_too_large"; return false; }
+                        if (total > DirectLabText.MaxFileBytes) { error = "selection_too_large"; return false; }
                         output.Write(buffer, 0, read);
                         hasher.TransformBlock(buffer, 0, read, null, 0);
                     }
@@ -758,7 +761,7 @@ namespace FastShare.Windows
                     written = total;
                     sha256 = DirectLabText.ToLowerHex(hasher.Hash);
                 }
-                if (!TryVerifyFile(destination, (int)written, sha256, out error)) { error = "selection_snapshot_invalid"; return false; }
+                if (!TryVerifyFile(destination, written, sha256, out error)) { error = "selection_snapshot_invalid"; return false; }
                 return true;
             }
             catch (Exception)
@@ -768,7 +771,7 @@ namespace FastShare.Windows
             }
         }
 
-        internal static bool TryVerifyFile(string path, int bytes, string expectedSha256, out string error)
+        internal static bool TryVerifyFile(string path, long bytes, string expectedSha256, out string error)
         {
             error = null;
             try

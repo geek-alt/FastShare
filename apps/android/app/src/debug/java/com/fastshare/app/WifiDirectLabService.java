@@ -1415,7 +1415,7 @@ public final class WifiDirectLabService extends Service {
      * revalidates the same state on the owning worker.
      */
     boolean saveReceivedCopy(final Uri target, final String session, final String name,
-            final String sha256, final int bytes, final String receipt) {
+            final String sha256, final long bytes, final String receipt) {
         if (target == null || !"content".equals(target.getScheme())) {
             saveMessage = "Save unavailable: no document destination; no copy written.";
             return false;

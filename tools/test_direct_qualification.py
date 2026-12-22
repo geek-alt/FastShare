@@ -558,6 +558,16 @@ class QualificationTests(unittest.TestCase):
                 self.assertIn("location_off_or_unknown", report["failure"])
                 self.assertEqual(report["counts"]["location_failures"], 1)
 
+    def test_internet_failure_detail_is_bound_to_observation_and_redacted(self):
+        for reason in ("callback_deadline", "passive_not_ready", SECRET_ROUTE, []):
+            obs = valid_observation(1)
+            obs["internet"] = dict.fromkeys(("status", "dns", "external_tcp"), "unknown")
+            obs["sources"] = {"callbacks": {"liveness": {"reason": reason}}}
+            code, kind = dq._validate_provider_observation(obs, None, None)
+            expected = reason if reason in ("callback_deadline", "passive_not_ready") else "internet_unknown"
+            self.assertEqual(code, "preservation:internet:" + expected)
+            self.assertEqual(kind, "watchdog_failures")
+
     def test_unknown_internet_is_never_ignored(self):
         fixture = Fixture()
 

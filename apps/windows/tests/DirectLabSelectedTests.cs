@@ -16,6 +16,21 @@ namespace FastShare.Windows.Tests
 {
     internal static class DirectLabSelectedTests
     {
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHandle file,
+            uint code, IntPtr input, uint inputSize, IntPtr output, uint outputSize, out uint returned, IntPtr overlapped);
+
+        private static void CreateOversizeSparseFile(string path)
+        {
+            using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write))
+            {
+                uint returned;
+                Check.True(DeviceIoControl(file.SafeFileHandle, 0x900c4, IntPtr.Zero, 0, IntPtr.Zero, 0,
+                    out returned, IntPtr.Zero), "FSCTL_SET_SPARSE before testing 100 GB boundary");
+                file.SetLength(DirectLabText.MaxFileBytes + 1);
+            }
+        }
+
         private const string Session = "0123456789abcdef0123456789abcdef";
         private const string Session2 = "fedcba9876543210fedcba9876543210";
         private const string PinA = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -126,7 +141,13 @@ namespace FastShare.Windows.Tests
 
             // Same ledger cap in selected mode.
             Check.False(DirectLabRequestParser.TryParse(Encoding.ASCII.GetBytes(BuildSelectedRequest(Session, 1, "open", true, name, sha, 0, 0, 0, now)), now, out request, out error), "selected size 0 rejected");
-            Check.False(DirectLabRequestParser.TryParse(Encoding.ASCII.GetBytes(BuildSelectedRequest(Session, 1, "open", true, name, sha, 10000001, 0, 0, now)), now, out request, out error), "selected over cap rejected");
+            Check.False(DirectLabRequestParser.TryParse(Encoding.ASCII.GetBytes(BuildSelectedRequest(Session, 1, "open", true, name, sha, 100000000001L, 0, 0, now)), now, out request, out error), "selected over cap rejected");
+            foreach (bool send in new[] { true, false })
+            {
+                string movie = BuildSelectedRequest(Session, 1, "open", send, name, sha, 100000000000L, 0, 0, now);
+                Check.True(DirectLabRequestParser.TryParse(Encoding.ASCII.GetBytes(movie), now, out request, out error), "large selected file");
+                Check.Equal(100000000000L, request.Bytes, "100 GB preserves all digits");
+            }
             string boundary = BuildSelectedRequest(Session, 1, "open", true, name, sha, 10000000, 0, 0, now);
             Check.True(DirectLabRequestParser.TryParse(Encoding.ASCII.GetBytes(boundary), now, out request, out error), "selected at cap accepted: " + error);
         }
@@ -267,7 +288,7 @@ namespace FastShare.Windows.Tests
                 Check.False(DirectLabSelectionStore.TryStage(paths.AppDataRoot, new string[] { emptySource }, out rejected, out rejectError), "empty file rejected");
                 Check.Equal("empty_selection", rejectError, "empty rejection code");
                 string bigSource = Path.Combine(sourceDir, "too big.txt");
-                using (FileStream fs = new FileStream(bigSource, FileMode.Create, FileAccess.Write)) fs.SetLength(10000001);
+                CreateOversizeSparseFile(bigSource);
                 Check.False(DirectLabSelectionStore.TryStage(paths.AppDataRoot, new string[] { bigSource }, out rejected, out rejectError), "over-cap file rejected");
                 Check.Equal("selection_too_large", rejectError, "over-cap rejection code");
                 Check.False(File.Exists(selectionFile), "over-cap publishes nothing");
@@ -342,7 +363,7 @@ namespace FastShare.Windows.Tests
                 string big = Path.Combine(temp.Path, "big folder");
                 Directory.CreateDirectory(big);
                 string bigFile = Path.Combine(big, "huge.bin");
-                using (FileStream fs = new FileStream(bigFile, FileMode.Create, FileAccess.Write)) fs.SetLength(10000001);
+                CreateOversizeSparseFile(bigFile);
                 Check.False(DirectLabSelectionStore.TryStage(paths.AppDataRoot, new string[] { big }, out selection, out error), "over-cap folder zip rejected");
                 Check.Equal("selection_too_large", error, "over-cap folder code");
                 Check.False(File.Exists(DirectLabSelectionPaths.SelectionFilePath(paths.AppDataRoot)), "over-cap zip publishes nothing");
@@ -1137,7 +1158,7 @@ namespace FastShare.Windows.Tests
                     string bigDir = Path.Combine(temp.Path, "big");
                     Directory.CreateDirectory(bigDir);
                     string bigFile = Path.Combine(bigDir, "huge.bin");
-                    using (FileStream fs = new FileStream(bigFile, FileMode.Create, FileAccess.Write)) fs.SetLength(10000001);
+                    CreateOversizeSparseFile(bigFile);
                     window.DirectLabFilePickerOverride = delegate { return new string[] { bigFile }; };
                     Click(pickFile);
                     Check.False(File.Exists(selectionFile), "too-large selection publishes nothing");
@@ -1240,7 +1261,7 @@ namespace FastShare.Windows.Tests
         }
 
         private static string BuildRequest(string session, long seq, string op, bool send, string localIp, string peerIp, int port,
-            string peerPin, int bytes, long androidSeq, long windowsSeq, long issuedMs, long ageMs, string flags = "11111")
+            string peerPin, long bytes, long androidSeq, long windowsSeq, long issuedMs, long ageMs, string flags = "11111")
         {
             return "{\"session\":\"" + session + "\",\"seq\":" + seq.ToString(CultureInfo.InvariantCulture)
                 + ",\"op\":\"" + op + "\",\"send\":" + (send ? "true" : "false")
@@ -1255,7 +1276,7 @@ namespace FastShare.Windows.Tests
                 + ",\"flags\":\"" + flags + "\"}";
         }
 
-        private static string BuildSelectedRequest(string session, long seq, string op, bool send, string name, string sha256, int bytes,
+        private static string BuildSelectedRequest(string session, long seq, string op, bool send, string name, string sha256, long bytes,
             long androidSeq, long windowsSeq, long issuedMs, long ageMs = 0, string peerPin = "", string flags = "11111")
         {
             string json = BuildRequest(session, seq, op, send, LocalIp, PeerIp, 9440, peerPin, bytes, androidSeq, windowsSeq, issuedMs, ageMs, flags);
