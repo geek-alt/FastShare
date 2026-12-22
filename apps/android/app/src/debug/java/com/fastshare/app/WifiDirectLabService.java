@@ -31,6 +31,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -108,6 +109,10 @@ public final class WifiDirectLabService extends Service {
     private volatile String saveMessage = "";
     private volatile boolean stagingSelection;
     private volatile boolean savingReceived;
+    /** In-memory manual discovery/selection state for B1-D Windows GO. */
+    private final WifiDirectPeerSelection peerSelection = new WifiDirectPeerSelection();
+    private long discoveryCounter;
+    private long discoveryStartedMs;
 
     private final Runnable tickRunnable = new Runnable() {
         @Override
@@ -157,6 +162,8 @@ public final class WifiDirectLabService extends Service {
                 }
                 consumePendingRequest();
                 publishCoreIfDirty();
+                syncPeerSelectionWithCore();
+                expireStalePeerDiscovery(now);
             }
             updateNotificationIfChanged();
             main.postDelayed(this, TICK_MS);
@@ -352,6 +359,8 @@ public final class WifiDirectLabService extends Service {
         savingReceived = false;
         selectionMessage = "No local send file selected (generated fixture mode).";
         saveMessage = "";
+        peerSelection.reset();
+        discoveryStartedMs = 0L;
         // Fresh-runtime cleanup and generation activation happen under the
         // runtime lock before any worker or callback for this runtime starts.
         final long runtimeToken = runtime.begin(() -> {
@@ -373,7 +382,8 @@ public final class WifiDirectLabService extends Service {
         monitor.setUiVisibility(uiResumed, uiWindowFocused);
         core = new WifiDirectBridgeCore(new AdapterRadio(), SystemClock::elapsedRealtime,
                 monitor,
-                ignored -> heartbeat.isActiveNow(SystemClock::elapsedRealtime));
+                ignored -> heartbeat.isActiveNow(SystemClock::elapsedRealtime),
+                (sid, peer) -> peerSelection.matchesCore(sid, peer));
         directIo = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "WifiDirectFileBridge");
             thread.setDaemon(true);
@@ -409,6 +419,7 @@ public final class WifiDirectLabService extends Service {
         lastStopReason = reason == null ? "stopped" : reason;
         stopStartedMs = SystemClock.elapsedRealtime();
         heartbeat.deactivate();
+        peerSelection.abortDiscovery("Background lab stopping.");
         ticking = true;
         WifiDirectBridgeCore c = core;
         if (c != null) {
@@ -529,6 +540,8 @@ public final class WifiDirectLabService extends Service {
         savingReceived = false;
         selectionMessage = "No local send file selected (generated fixture mode).";
         saveMessage = "";
+        peerSelection.reset();
+        discoveryStartedMs = 0L;
         labRunning = false;
         stopping = false;
         boolean hadForeground = foregroundStarted;
@@ -936,9 +949,21 @@ public final class WifiDirectLabService extends Service {
 
     boolean coreCanApprove(boolean uiVisible) {
         WifiDirectBridgeCore c = core;
-        return c != null && uiVisible && labRunning && !stopping
-                && heartbeat.isActiveNow(SystemClock::elapsedRealtime)
-                && c.canApprove(uiVisible);
+        if (c == null || !uiVisible || !labRunning || stopping || peerSelection.isDiscoveryActive()
+                || !heartbeat.isActiveNow(SystemClock::elapsedRealtime)) {
+            return false;
+        }
+        syncPeerSelectionWithCore();
+        if (!c.canApprove(uiVisible)) {
+            return false;
+        }
+        Config config = c.config();
+        if (config != null && config.isJoin()
+                && !WifiDirectPeerSelection.approvalAllowed(config, c.sessionId(),
+                        c.peerForUi(), peerSelection)) {
+            return false;
+        }
+        return true;
     }
 
     boolean coreCanDeny(boolean uiVisible) {
@@ -950,15 +975,202 @@ public final class WifiDirectLabService extends Service {
 
     boolean approveSession(boolean uiVisible) {
         WifiDirectBridgeCore c = core;
-        if (c == null || !uiVisible || !labRunning || stopping
+        if (c == null || !uiVisible || !labRunning || stopping || peerSelection.isDiscoveryActive()
                 || !heartbeat.isActiveNow(SystemClock::elapsedRealtime)) {
             return false;
         }
+        syncPeerSelectionWithCore();
+        Config config = c.config();
+        if (config != null && config.isJoin()
+                && !WifiDirectPeerSelection.approvalAllowed(config, c.sessionId(),
+                        c.peerForUi(), peerSelection)) {
+            // Join configurations (B1-B/B1-D) require a visible manual tap on
+            // a discovered peer whose P2P address matches the supervisor's
+            // manually entered Windows GO MAC for this exact session.
+            peerSelection.setApprovalMessage(peerSelection.hasSelection()
+                    ? "Approval locked: the selected discovered peer does not match this "
+                    + "session's requested Windows GO P2P MAC. Select the matching peer."
+                    : "Approval locked: find the Windows GO, then select its discovered "
+                    + "peer entry below. It must match the requested P2P MAC.");
+            return false;
+        }
+        peerSelection.setApprovalMessage("");
         boolean changed = c.approve(uiVisible);
         if (changed) {
             publishCoreIfDirty();
         }
         return changed;
+    }
+
+    // ------------------------------------------------------------------ manual peer discovery / selection
+
+    /** Syncs selection with the current core session so stale selections never carry over. */
+    private void syncPeerSelectionWithCore() {
+        WifiDirectBridgeCore c = core;
+        String sessionId = null;
+        if (c != null) {
+            String state = c.state();
+            boolean terminal = WifiDirectBridgeProtocol.STATE_STOPPED.equals(state)
+                    || WifiDirectBridgeProtocol.STATE_ERROR.equals(state);
+            if (!terminal) {
+                sessionId = c.sessionId();
+            }
+        }
+        peerSelection.syncSession(sessionId);
+    }
+
+    /** True when peer discovery may safely run without overlapping radio work. */
+    boolean discoveryAllowed() {
+        if (!labRunning || stopping
+                || !heartbeat.isActiveNow(SystemClock::elapsedRealtime)) {
+            return false;
+        }
+        WifiDirectBenchAdapter a = adapter;
+        if (a != null && a.isRunning()) {
+            return false;
+        }
+        WifiDirectBridgeCore c = core;
+        if (c == null || !c.hasSession()) {
+            return true;
+        }
+        Config config = c.config();
+        String state = c.state();
+        if (config != null && config.isJoin()
+                && WifiDirectBridgeProtocol.STATE_PENDING.equals(state)) {
+            return true;
+        }
+        return WifiDirectBridgeProtocol.radioIdleForLocalPicker(state,
+                c.cleanupVerified(), false);
+    }
+
+    /** True while a radio group/connection is active or tearing down. */
+    boolean radioBusy() {
+        WifiDirectBenchAdapter a = adapter;
+        if (a != null && a.isRunning()) {
+            return true;
+        }
+        WifiDirectBridgeCore c = core;
+        if (c == null) {
+            return false;
+        }
+        String state = c.state();
+        return WifiDirectBridgeProtocol.STATE_STARTING.equals(state)
+                || WifiDirectBridgeProtocol.STATE_CONNECTED.equals(state)
+                || WifiDirectBridgeProtocol.STATE_STOPPING.equals(state);
+    }
+
+    /** Starts a fresh bounded discovery run from the visible UI; returns id or 0. */
+    synchronized long beginPeerDiscovery() {
+        if (!discoveryAllowed()) {
+            return 0L;
+        }
+        long now = SystemClock.elapsedRealtime();
+        WifiDirectPreservationMonitor m = monitor;
+        if (m == null || !m.isBaselineHealthy(now)) {
+            return 0L;
+        }
+        expireStalePeerDiscovery(now);
+        if (peerSelection.isDiscoveryActive()) {
+            return 0L;
+        }
+        discoveryCounter = discoveryCounter == Long.MAX_VALUE ? 1L : discoveryCounter + 1L;
+        peerSelection.beginDiscovery(discoveryCounter);
+        discoveryStartedMs = now;
+        return discoveryCounter;
+    }
+
+    /** A lost Activity callback cannot leave discovery marked active forever. */
+    private void expireStalePeerDiscovery(long now) {
+        if (peerSelection.isDiscoveryActive() && discoveryStartedMs > 0L
+                && now - discoveryStartedMs > 25_000L) {
+            peerSelection.endDiscovery(peerSelection.discoveryId(),
+                    "Discovery timed out; stop unverified.", false);
+        }
+    }
+
+    void updatePeerDiscoveryLocalAddress(long id, String address) {
+        peerSelection.updateLocalAddress(id, address);
+    }
+
+    void updatePeerDiscoveryPeers(long id, List<WifiDirectPeerSelection.DiscoveredPeer> peers) {
+        peerSelection.updatePeers(id, peers);
+    }
+
+    void endPeerDiscovery(long id, String message, boolean stopped) {
+        peerSelection.endDiscovery(id, message, stopped);
+    }
+
+    long currentPeerDiscoveryId() {
+        return peerSelection.discoveryId();
+    }
+
+    boolean peerDiscoveryActive() {
+        return peerSelection.isDiscoveryActive();
+    }
+
+    String localP2pAddress() {
+        return peerSelection.localAddress();
+    }
+
+    List<WifiDirectPeerSelection.DiscoveredPeer> discoveredPeers() {
+        return peerSelection.peers();
+    }
+
+    String selectedPeerAddress() {
+        return peerSelection.selectedAddress();
+    }
+
+    String selectedPeerName() {
+        return peerSelection.selectedName();
+    }
+
+    boolean peerSelectionMatchesCore() {
+        WifiDirectBridgeCore c = core;
+        syncPeerSelectionWithCore();
+        return c != null && WifiDirectPeerSelection.approvalAllowed(c.config(),
+                c.sessionId(), c.peerForUi(), peerSelection);
+    }
+
+    String peerDiscoveryMessage() {
+        return peerSelection.discoveryMessage();
+    }
+
+    String peerApprovalMessage() {
+        return peerSelection.approvalMessage();
+    }
+
+    /** Visible manual tap on one discovered peer; binds it to the pending join session. */
+    synchronized boolean selectDiscoveredPeer(long id, String address, boolean uiVisible) {
+        if (!uiVisible || !labRunning || stopping
+                || !heartbeat.isActiveNow(SystemClock::elapsedRealtime)) {
+            return false;
+        }
+        WifiDirectBridgeCore c = core;
+        if (c == null || c.sessionId() == null || c.config() == null
+                || !c.config().isJoin()
+                || !WifiDirectBridgeProtocol.STATE_PENDING.equals(c.state())) {
+            peerSelection.setApprovalMessage(
+                    "Selection unavailable: wait for a pending Windows GO (join) session.");
+            return false;
+        }
+        syncPeerSelectionWithCore();
+        boolean selected = peerSelection.select(id, address, uiVisible, c.sessionId(), true);
+        if (!selected) {
+            peerSelection.setApprovalMessage(
+                    "Selection rejected: choose one currently discovered peer entry.");
+            return false;
+        }
+        peerSelection.setApprovalMessage("");
+        return true;
+    }
+
+    /** Visible clear of the manual selection; approval re-locks for join sessions. */
+    synchronized boolean clearDiscoveredPeerSelection(boolean uiVisible) {
+        if (!uiVisible || !labRunning || stopping
+                || !heartbeat.isActiveNow(SystemClock::elapsedRealtime)) {
+            return false;
+        }
+        return peerSelection.clearSelection(uiVisible);
     }
 
     boolean denySession(boolean uiVisible) {

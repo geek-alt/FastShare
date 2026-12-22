@@ -135,7 +135,7 @@ function Get-LabUsageText {
         '  -LedgerPath PATH    Existing SQLite ledger (otherwise prompt with the default).',
         '                      Default: %LOCALAPPDATA%\FastShare\direct-trials.sqlite3',
         '  -PythonPath PATH    Python executable (default: python.exe on PATH).',
-        '  -WindowsGo          Windows advertises (B1-D). Select the Windows peer on Android first.',
+        '  -WindowsGo          Windows advertises (B1-D). Find the Windows peer on Android first.',
         '  -Generated          Pass --generated to tools/direct_desktop.py.',
         '  -Help               Show this help and exit.',
         '',

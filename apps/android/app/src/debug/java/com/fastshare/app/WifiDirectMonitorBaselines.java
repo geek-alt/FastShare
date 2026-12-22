@@ -48,22 +48,32 @@ final class WifiDirectMonitorBaselines {
 
     /**
      * Freezes the pre-session baseline at session start. Idempotent while
-     * frozen: an already-frozen baseline is never re-anchored.
+     * frozen: an already-frozen baseline is never re-anchored. Returns true
+     * only when the frozen mobile counter pair is readable (both >= 0), so
+     * callers arming a session can fail closed before touching the radio.
+     * Direct callers that ignore the result still get the poisoned baseline
+     * for unreadable counters.
      */
-    synchronized void freeze(long currentMobileTx, long currentMobileRx) {
+    synchronized boolean freeze(long currentMobileTx, long currentMobileRx) {
         if (frozen) {
-            return;
+            return mobileTx >= 0L && mobileRx >= 0L;
         }
         frozen = true;
         if (currentMobileTx >= 0L && currentMobileRx >= 0L) {
             mobileTx = currentMobileTx;
             mobileRx = currentMobileRx;
-        } else {
-            // Unreadable counters at freeze poison the frozen baseline so
-            // later samples report unknown rather than inventing equality.
-            mobileTx = -1L;
-            mobileRx = -1L;
+            return true;
         }
+        // Unreadable counters at freeze poison the frozen baseline so later
+        // samples report unknown rather than inventing equality.
+        mobileTx = -1L;
+        mobileRx = -1L;
+        return false;
+    }
+
+    /** True only when a frozen baseline holds a readable counter pair. */
+    synchronized boolean frozenCountersReadable() {
+        return frozen && mobileTx >= 0L && mobileRx >= 0L;
     }
 
     /**

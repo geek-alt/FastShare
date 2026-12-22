@@ -61,7 +61,7 @@ __all__ = [
 
 SCHEMA = "direct-lab-run/1"
 CONFIG = "B1-C"
-WINDOWS_GO_PROMPT = "Windows P2P device address selected on Android (B1-D): "
+WINDOWS_GO_PROMPT = "Windows PC address from Android's discovered P2P peers (B1-D): "
 ROLE = ROLE_ANDROID_GO
 FILE_SIZE = 65536
 CONSENT_WINDOW_S = 180.0

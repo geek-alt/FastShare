@@ -657,7 +657,7 @@ class TkDialogs:
         from tkinter import simpledialog
         return simpledialog.askstring(
             "FastShare Direct lab · Windows group owner",
-            "Enter the Windows Wi-Fi Direct device address selected on Android.\n"
+            "Enter the Windows PC’s P2P address from Android’s discovered peer list.\n"
             "Cancel if you cannot verify the device.", parent=self._root) or ""
 
     def approve_windows_go(self, address: str) -> bool:

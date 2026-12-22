@@ -51,6 +51,7 @@ public final class WifiDirectBridgeActivity extends Activity {
     private static final long TICK_MS = 100L;
     private static final int REQUEST_SELECT_SEND_FILE = 4101;
     private static final int REQUEST_SAVE_RECEIVED_FILE = 4102;
+    private static final int REQUEST_NEARBY_WIFI_PERMISSION = 4103;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private WifiDirectLabService lab;
@@ -67,6 +68,14 @@ public final class WifiDirectBridgeActivity extends Activity {
     private volatile boolean windowFocused;
     private volatile boolean destroyed;
     private DirectVisibility visibility;
+    private DirectVisibility peerDiscovery;
+    private long peerDiscoveryId;
+    private TextView discoveryStatusView;
+    private Button permissionButton;
+    private Button discoverPeersButton;
+    private Button clearPeerSelectionButton;
+    private LinearLayout discoveredPeersContainer;
+    private String lastPeerListSignature = "";
     private TextView fileStatusView;
     private ProgressBar fileProgressView;
     private Button fileConfirmButton;
@@ -119,6 +128,14 @@ public final class WifiDirectBridgeActivity extends Activity {
                 return;
             }
             syncUiVisibility();
+            WifiDirectLabService service = lab;
+            if (peerDiscovery != null && (!bound || service == null
+                    || !service.isLabRunning() || service.isStopping()
+                    || service.radioBusy() || !service.discoveryAllowed())) {
+                // Stop radio discovery as soon as the lab stops, the radio
+                // becomes busy, or the preservation baseline is not healthy.
+                peerDiscovery.stop();
+            }
             updateUi();
             main.postDelayed(this, TICK_MS);
         }
@@ -237,7 +254,13 @@ public final class WifiDirectBridgeActivity extends Activity {
                         + "GPS fixes. The service owns the radio bridge, preservation monitor, "
                         + "file worker and selection state while this screen pauses, goes to the "
                         + "background or rebinds. Local approvals, offer acceptance and document "
-                        + "pickers work only from genuine visible UI actions. Stop the lab from "
+                        + "pickers work only from genuine visible UI actions. The Nearby devices "
+                        + "permission is requested only when you tap its visible button, through "
+                        + "the normal Android prompt; the app never grants it silently and never "
+                        + "changes Location or other settings. For a Windows GO (B1-D) request, "
+                        + "find the Windows PC in the peer list. Enter its P2P address on the "
+                        + "PC, then select the discovered Windows PC entry that matches the "
+                        + "requested P2P MAC before local approval. Stop the lab from "
                         + "the notification or the Stop button to cancel everything fail-closed. "
                         + "No intent extras are accepted; the host writes private "
                         + "files/direct-bridge/request.json via adb run-as."));
@@ -268,8 +291,11 @@ public final class WifiDirectBridgeActivity extends Activity {
                 return;
             }
             WifiDirectLabService service = lab;
-            if (service != null) {
-                service.approveSession(visible);
+            boolean approved = service != null && service.approveSession(visible);
+            if (approved) {
+                // Stop discovery before the host starts group formation; the
+                // approved session itself stays owned by the background service.
+                stopPeerDiscovery("");
             }
             updateUi();
         });
@@ -289,6 +315,32 @@ public final class WifiDirectBridgeActivity extends Activity {
             updateUi();
         });
         root.addView(denyButton);
+
+        discoveryStatusView = new TextView(this);
+        discoveryStatusView.setTextSize(13f);
+        discoveryStatusView.setTypeface(Typeface.MONOSPACE);
+        discoveryStatusView.setPadding(0, pad / 2, 0, pad / 4);
+        discoveryStatusView.setText(format("B1-D Windows GO manual selection: service not bound."));
+        root.addView(discoveryStatusView);
+
+        permissionButton = new Button(this);
+        permissionButton.setText(format("Allow Nearby devices permission (system prompt)"));
+        permissionButton.setOnClickListener(v -> requestNearbyPermission());
+        root.addView(permissionButton);
+
+        discoverPeersButton = new Button(this);
+        discoverPeersButton.setText(format("Find Windows GO peers · 18 seconds"));
+        discoverPeersButton.setOnClickListener(v -> togglePeerDiscovery());
+        root.addView(discoverPeersButton);
+
+        clearPeerSelectionButton = new Button(this);
+        clearPeerSelectionButton.setText(format("Clear selected discovered peer"));
+        clearPeerSelectionButton.setOnClickListener(v -> clearSelectedPeer());
+        root.addView(clearPeerSelectionButton);
+
+        discoveredPeersContainer = new LinearLayout(this);
+        discoveredPeersContainer.setOrientation(LinearLayout.VERTICAL);
+        root.addView(discoveredPeersContainer);
 
         fileStatusView = new TextView(this);
         fileStatusView.setTextSize(13f);
@@ -414,6 +466,7 @@ public final class WifiDirectBridgeActivity extends Activity {
             detail.setText("Nearby devices may see this phone. No connection or file transfer.");
             scan.setOnClickListener(v -> {
                 if (visibility != null) { visibility.stop(); return; }
+                if (peerDiscovery != null) { detail.setText("Stop the Windows GO peer discovery first."); return; }
                 if (!scanSafe()) { detail.setText("Wait for healthy checks with the background lab running and this screen visible."); return; }
                 scan.setText("Stop discovery");
                 detail.setText("Checking nearby Wi-Fi Direct visibility…");
@@ -477,6 +530,167 @@ public final class WifiDirectBridgeActivity extends Activity {
         updateUi();
     }
 
+    /** Visible-only normal Android permission prompt; never auto-granted. */
+    private void requestNearbyPermission() {
+        boolean visible = isUiVisibleNow();
+        if (!visible) {
+            return;
+        }
+        if (DirectVisibility.hasP2pPermission(this)) {
+            localMessage = "Nearby devices permission is already granted.";
+            updateUi();
+            return;
+        }
+        try {
+            requestPermissions(new String[]{DirectVisibility.requiredP2pPermission()},
+                    REQUEST_NEARBY_WIFI_PERMISSION);
+            localMessage = "Android is showing the normal permission prompt. Grant it only "
+                    + "through that dialog; the app never grants it silently.";
+        } catch (RuntimeException error) {
+            localMessage = "Permission prompt unavailable. Grant it yourself in Android Settings.";
+        }
+        updateUi();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+            int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_NEARBY_WIFI_PERMISSION) {
+            localMessage = DirectVisibility.hasP2pPermission(this)
+                    ? "Nearby devices permission granted. Run peer discovery when the background lab is running."
+                    : "Nearby devices permission not granted. Discovery stays blocked; grant it yourself in Android Settings or tap the permission button again.";
+            updateUiSafely();
+        }
+    }
+
+    private boolean discoverySafe() {
+        WifiDirectLabService service = lab;
+        if (service == null || !bound || !service.isLabRunning() || service.isStopping()
+                || !isUiVisibleNow() || !service.isServiceEvidenceActive()
+                || !service.discoveryAllowed()) {
+            return false;
+        }
+        WifiDirectMonitorEngine.Status status = service.monitorStatus();
+        if (status == null) {
+            return false;
+        }
+        long age = SystemClock.elapsedRealtime() - status.sampledMs;
+        return status.healthy && age >= 0 && age < 500L;
+    }
+
+    private void togglePeerDiscovery() {
+        boolean visible = isUiVisibleNow();
+        if (!visible) {
+            return;
+        }
+        if (peerDiscovery != null) {
+            stopPeerDiscovery("Stopping peer discovery\u2026");
+            updateUi();
+            return;
+        }
+        WifiDirectLabService service = lab;
+        if (!bound || service == null || !service.isLabRunning() || service.isStopping()) {
+            localMessage = "Start the background lab first; peer discovery runs only while its verified service evidence is active.";
+            updateUi();
+            return;
+        }
+        if (android.os.Build.VERSION.SDK_INT < 29) {
+            localMessage = "The Wi-Fi Direct bridge adapter requires Android 10 or newer.";
+            updateUi();
+            return;
+        }
+        if (!DirectVisibility.hasP2pPermission(this)) {
+            localMessage = "Nearby devices permission is not granted. Tap the permission button above to show the normal Android prompt.";
+            updateUi();
+            return;
+        }
+        if (!DirectVisibility.locationModeEnabled(this)) {
+            localMessage = "Location is turned off. Turn Location on yourself so Android can list Wi-Fi Direct peers; the app never changes settings.";
+            updateUi();
+            return;
+        }
+        if (!discoverySafe()) {
+            localMessage = "Peer discovery is unavailable while a radio session is active or preservation checks are not fresh and healthy.";
+            updateUi();
+            return;
+        }
+        if (visibility != null) {
+            localMessage = "Wait for the visibility check to finish first.";
+            updateUi();
+            return;
+        }
+        final long id = service.beginPeerDiscovery();
+        if (id == 0L) {
+            localMessage = "Peer discovery could not start: wait for a fresh healthy preservation sample with no active radio session.";
+            updateUi();
+            return;
+        }
+        localMessage = "";
+        peerDiscoveryId = id;
+        DirectVisibility.PeerListener listener = new DirectVisibility.PeerListener() {
+            @Override
+            public void onLocalAddress(String address) {
+                WifiDirectLabService current = lab;
+                if (current != null && bound && peerDiscoveryId == id) {
+                    current.updatePeerDiscoveryLocalAddress(id, address);
+                }
+                updateUiSafely();
+            }
+
+            @Override
+            public void onPeers(java.util.List<WifiDirectPeerSelection.DiscoveredPeer> peers) {
+                WifiDirectLabService current = lab;
+                if (current != null && bound && peerDiscoveryId == id) {
+                    current.updatePeerDiscoveryPeers(id, peers);
+                }
+                updateUiSafely();
+            }
+
+            @Override
+            public void onFinished(String message, boolean stopped) {
+                WifiDirectLabService current = lab;
+                service.endPeerDiscovery(id, message, stopped);
+                if (peerDiscoveryId == id) {
+                    peerDiscovery = null;
+                    peerDiscoveryId = 0L;
+                }
+                if (current == null || !bound) {
+                    localMessage = message == null ? "" : message;
+                }
+                updateUiSafely();
+            }
+        };
+        DirectVisibility discovery = new DirectVisibility(this, this::discoverySafe, listener);
+        peerDiscovery = discovery;
+        discovery.start(this);
+        updateUi();
+    }
+
+    private void stopPeerDiscovery(String note) {
+        DirectVisibility discovery = peerDiscovery;
+        if (discovery == null) {
+            return;
+        }
+        if (note != null && !note.isEmpty()) {
+            localMessage = note;
+        }
+        discovery.stop();
+    }
+
+    private void clearSelectedPeer() {
+        boolean visible = isUiVisibleNow();
+        if (!visible) {
+            return;
+        }
+        WifiDirectLabService service = lab;
+        if (service != null) {
+            boolean cleared = service.clearDiscoveredPeerSelection(visible);
+            localMessage = cleared ? "" : "The selected discovered peer was not cleared.";
+        }
+        updateUi();
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
@@ -504,6 +718,12 @@ public final class WifiDirectBridgeActivity extends Activity {
         if (visibility != null) {
             visibility.stop();
         }
+        if (peerDiscovery != null) {
+            // Stop only radio discovery; the service-owned approved session,
+            // preservation monitor and file worker continue in background.
+            WifiDirectLabService service = lab;
+            peerDiscovery.stop();
+        }
         syncUiVisibility(false, false);
         stopUiTicker();
         super.onPause();
@@ -520,6 +740,12 @@ public final class WifiDirectBridgeActivity extends Activity {
             visibility.stop();
             visibility = null;
         }
+        if (peerDiscovery != null) {
+            WifiDirectLabService service = lab;
+            peerDiscovery.stop();
+            peerDiscovery = null;
+        }
+        peerDiscoveryId = 0L;
         syncUiVisibility(false, false);
         stopUiTicker();
         if (boundRequested) {
@@ -870,7 +1096,187 @@ public final class WifiDirectBridgeActivity extends Activity {
         approveButton.setAlpha(canApprove ? 1f : 0.5f);
         denyButton.setAlpha(canDeny ? 1f : 0.5f);
 
+        updatePeerDiscoveryUi(service, visible);
         updateDirectFileUi(service, visible);
+    }
+
+    private void updatePeerDiscoveryUi(WifiDirectLabService service, boolean visible) {
+        if (discoveryStatusView == null) {
+            return;
+        }
+        if (service == null || !bound) {
+            discoveryStatusView.setText(format(
+                    "B1-D Windows GO manual selection: unavailable (service not bound)."));
+            permissionButton.setVisibility(ViewGroup.GONE);
+            discoverPeersButton.setText(format("Find Windows GO peers · 18 seconds"));
+            discoverPeersButton.setEnabled(false);
+            discoverPeersButton.setAlpha(0.5f);
+            clearPeerSelectionButton.setEnabled(false);
+            clearPeerSelectionButton.setAlpha(0.5f);
+            discoveredPeersContainer.removeAllViews();
+            lastPeerListSignature = "";
+            return;
+        }
+        boolean running = service.isLabRunning() && !service.isStopping()
+                && service.isServiceEvidenceActive();
+        boolean permission = DirectVisibility.hasP2pPermission(this);
+        boolean location = DirectVisibility.locationModeEnabled(this);
+        Config config = null;
+        String code = service.coreConfigCode();
+        config = code == null ? null : Config.fromCode(code);
+        String state = service.coreState();
+        boolean join = config != null && config.isJoin();
+        boolean pendingJoin = join && WifiDirectBridgeProtocol.STATE_PENDING.equals(state);
+        boolean discoveryRunning = peerDiscovery != null;
+        boolean match = join && service.peerSelectionMatchesCore();
+        StringBuilder out = new StringBuilder();
+        out.append(format("B1-D Windows GO manual selection (discovery never connects by itself)\n"));
+        out.append(format("permission " + DirectVisibility.requiredP2pPermission() + ": "
+                + (permission ? "granted" : "NOT granted") + "\n"));
+        out.append(format("Location Mode: " + (location ? "on"
+                : "OFF (turn it on yourself; the app never changes settings)") + "\n"));
+        String local = service.localP2pAddress();
+        out.append(format("Phone P2P address (diagnostic only): "
+                + (local != null ? local : "not read yet/unavailable") + "\n"));
+        if (join) {
+            String requested = service.corePeerForUi();
+            out.append(format("requested Windows GO P2P MAC (from supervisor): "
+                    + (requested == null ? "-" : requested) + "\n"));
+            String selectedAddress = service.selectedPeerAddress();
+            String selectedName = service.selectedPeerName();
+            if (selectedAddress != null) {
+                out.append(format("selected discovered peer: "
+                        + displayText(selectedName == null || selectedName.isEmpty()
+                                ? "Unnamed peer" : selectedName, 64)
+                        + " · " + selectedAddress + "\n"));
+            } else {
+                out.append(format("selected discovered peer: none\n"));
+            }
+            if (!pendingJoin) {
+                out.append(format("selection verification: "
+                        + (match ? "matched (approval already recorded for this session)"
+                                : "waiting for a pending join session") + "\n"));
+            } else if (selectedAddress == null) {
+                out.append(format("selection verification: NO SELECTION - approval locked\n"));
+            } else if (match) {
+                out.append(format("selection verification: MATCH - approval unlocked\n"));
+            } else {
+                out.append(format("selection verification: MISMATCH - approval locked; "
+                        + "select the discovered peer whose P2P address equals the requested MAC\n"));
+            }
+        } else if (config != null) {
+            out.append(format("config " + config.code + " (Android GO) needs no peer selection; "
+                    + "local approval is unchanged.\n"));
+        } else {
+            out.append(format("Find the Windows PC and enter its address on the PC. "
+                    + "Select that peer here when the session request arrives.\n"));
+        }
+        out.append(format("discovery: " + (discoveryRunning || service.peerDiscoveryActive()
+                ? "active (stops on pause/stop/timeout; never connects)" : "idle") + "\n"));
+        if (!service.peerDiscoveryMessage().isEmpty()) {
+            out.append(format(displayText(service.peerDiscoveryMessage(), 240) + "\n"));
+        }
+        if (!service.peerApprovalMessage().isEmpty()) {
+            out.append(format(displayText(service.peerApprovalMessage(), 240) + "\n"));
+        }
+        if (!localMessage.isEmpty()) {
+            out.append(format(displayText(localMessage, 240) + "\n"));
+        }
+        java.util.List<WifiDirectPeerSelection.DiscoveredPeer> peers = service.discoveredPeers();
+        out.append(format("discovered peers (" + peers.size() + "): "
+                + (peers.isEmpty() ? "none yet" : pendingJoin ? "tap a peer to select it" : "selection opens with a join request") + "\n"));
+        discoveryStatusView.setText(out.toString());
+
+        boolean showPermission = !permission;
+        permissionButton.setVisibility(showPermission ? ViewGroup.VISIBLE : ViewGroup.GONE);
+        permissionButton.setEnabled(visible && showPermission);
+        permissionButton.setAlpha(visible && showPermission ? 1f : 0.5f);
+        permissionButton.setText(format(android.os.Build.VERSION.SDK_INT >= 33
+                ? "Allow Nearby devices permission (system prompt)"
+                : "Allow Location permission for Wi-Fi Direct (system prompt)"));
+
+        boolean canToggle = visible && (discoveryRunning
+                || (running && android.os.Build.VERSION.SDK_INT >= 29
+                        && service.discoveryAllowed() && permission && location));
+        discoverPeersButton.setEnabled(canToggle);
+        discoverPeersButton.setAlpha(canToggle ? 1f : 0.5f);
+        discoverPeersButton.setText(discoveryRunning
+                ? format("Stop peer discovery") : format("Find Windows GO peers · 18 seconds"));
+
+        boolean canClear = visible && running && service.selectedPeerAddress() != null;
+        clearPeerSelectionButton.setEnabled(canClear);
+        clearPeerSelectionButton.setAlpha(canClear ? 1f : 0.5f);
+
+        if (approveButton != null) {
+            if (join && pendingJoin) {
+                approveButton.setText(discoveryRunning ? "Stop discovery before approval" : match
+                        ? format("Approve this radio session locally (matched peer verified)")
+                        : format("Approve locked: select matching discovered peer first"));
+            } else {
+                approveButton.setText(format("Approve this radio session locally"));
+            }
+        }
+
+        StringBuilder signature = new StringBuilder();
+        signature.append(service.currentPeerDiscoveryId()).append('|')
+                .append(service.selectedPeerAddress() == null ? "" : service.selectedPeerAddress())
+                .append('|').append(visible ? '1' : '0')
+                .append('|').append(running ? '1' : '0')
+                .append('|').append(pendingJoin ? '1' : '0')
+                .append('|').append(discoveryRunning ? '1' : '0');
+        for (WifiDirectPeerSelection.DiscoveredPeer peer : peers) {
+            signature.append('|').append(peer.address == null ? "-" : peer.address)
+                    .append(':').append(peer.name).append(':').append(peer.status);
+        }
+        String nextSignature = signature.toString();
+        if (nextSignature.equals(lastPeerListSignature)) {
+            return;
+        }
+        lastPeerListSignature = nextSignature;
+        discoveredPeersContainer.removeAllViews();
+        int shown = 0;
+        final long displayedDiscoveryId = service.currentPeerDiscoveryId();
+        for (final WifiDirectPeerSelection.DiscoveredPeer peer : peers) {
+            if (shown >= 32) {
+                break;
+            }
+            Button button = new Button(this);
+            boolean selectable = peer.selectable();
+            boolean selected = selectable
+                    && peer.address.equals(service.selectedPeerAddress());
+            String label = (selected ? "Selected: " : "Select ")
+                    + displayText(peer.displayName(), 40)
+                    + " · " + (selectable ? peer.address : "P2P address unavailable")
+                    + " · " + displayText(peer.status, 24);
+            button.setText(format(label));
+            boolean enabled = visible && running && pendingJoin && selectable;
+            button.setEnabled(enabled);
+            button.setAlpha(enabled ? 1f : 0.5f);
+            button.setOnClickListener(v -> {
+                boolean visibleNow = isUiVisibleNow();
+                if (!visibleNow) {
+                    return;
+                }
+                WifiDirectLabService current = lab;
+                if (current == null || !bound) {
+                    return;
+                }
+                boolean ok = current.selectDiscoveredPeer(
+                        displayedDiscoveryId, peer.address, visibleNow);
+                if (ok) {
+                    localMessage = "";
+                }
+                updateUi();
+            });
+            discoveredPeersContainer.addView(button);
+            shown++;
+        }
+        if (peers.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText(format("No discovered peers yet. Start discovery with Location on and "
+                    + "Nearby devices granted; the Windows GO must be discoverable to appear."));
+            discoveredPeersContainer.addView(empty);
+        }
     }
 
     private void updateDirectFileUi(WifiDirectLabService service, boolean visible) {

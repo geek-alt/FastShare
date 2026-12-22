@@ -274,7 +274,11 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
             if (!engine.isBaselineHealthy(nowElapsedMs)) {
                 return false;
             }
-            collector.freezeBaseline();
+            // Freeze must prove readable mobile counters at arm; unreadable
+            // counters fail closed here before any session/radio is armed.
+            if (!collector.freezeBaseline()) {
+                return false;
+            }
             this.hostDeadlineMs = hostDeadlineMs;
             this.establishmentDeadlineMs = establishmentDeadlineMs;
             p2pRequired = false;

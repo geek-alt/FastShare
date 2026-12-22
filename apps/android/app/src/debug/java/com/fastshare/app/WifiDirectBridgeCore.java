@@ -73,6 +73,18 @@ final class WifiDirectBridgeCore {
                 WifiDirectEvidence evidence);
     }
 
+    /**
+     * Optional join-peer approval gate. When supplied, a join configuration
+     * (B1-B/B1-D) can be locally approved only if this returns true for the
+     * current session id and requested peer MAC. Android GO configurations
+     * never consult it. Existing pure-core tests without a gate keep their
+     * original behavior; the Android lab service wires the manual discovered
+     * peer selection here.
+     */
+    interface PeerSelectionGate {
+        boolean allowJoinApproval(String sessionId, String peer);
+    }
+
     /** Thin radio facade; Activity implements this over WifiDirectBenchAdapter. */
     interface Radio {
         StartResult start(Config config, Authorization authorization, MonitoringLease lease,
@@ -142,6 +154,7 @@ final class WifiDirectBridgeCore {
     private final Clock clock;
     private final PreservationMonitor monitor;
     private final ServiceEvidence serviceEvidence;
+    private final PeerSelectionGate peerSelectionGate;
     private final Set<String> retiredSessions = new HashSet<>();
 
     /**
@@ -190,10 +203,34 @@ final class WifiDirectBridgeCore {
 
     WifiDirectBridgeCore(Radio radio, Clock clock, PreservationMonitor monitor,
             ServiceEvidence serviceEvidence) {
+        this(radio, clock, monitor, serviceEvidence, null);
+    }
+
+    WifiDirectBridgeCore(Radio radio, Clock clock, PreservationMonitor monitor,
+            ServiceEvidence serviceEvidence, PeerSelectionGate peerSelectionGate) {
         this.radio = radio;
         this.clock = clock;
         this.monitor = monitor;
         this.serviceEvidence = serviceEvidence;
+        this.peerSelectionGate = peerSelectionGate;
+    }
+
+    /**
+     * Android GO (B1-A/B1-C) needs no peer selection. Join configs require
+     * the wired gate to prove a matching manually selected discovered peer.
+     */
+    private boolean joinPeerApprovalAllowed() {
+        if (config == null || !config.isJoin()) {
+            return true;
+        }
+        if (peerSelectionGate == null) {
+            return serviceEvidence == null;
+        }
+        try {
+            return peerSelectionGate.allowJoinApproval(sessionId, peer);
+        } catch (RuntimeException error) {
+            return false;
+        }
     }
 
     /** Service inactive latch AND (when wired) fresh verified service evidence. */
@@ -256,7 +293,8 @@ final class WifiDirectBridgeCore {
     synchronized boolean canApprove(boolean uiVisible) {
         long now = clock.elapsedRealtimeMs();
         expireIfDue(now);
-        return serviceActive(now) && uiVisible && STATE_PENDING.equals(state);
+        return serviceActive(now) && uiVisible && STATE_PENDING.equals(state)
+                && joinPeerApprovalAllowed();
     }
 
     synchronized boolean canDeny() {
@@ -333,7 +371,7 @@ final class WifiDirectBridgeCore {
         long now = clock.elapsedRealtimeMs();
         expireIfDue(now);
         if (!serviceActive(now) || !uiVisible || sessionId == null
-                || !STATE_PENDING.equals(state)) {
+                || !STATE_PENDING.equals(state) || !joinPeerApprovalAllowed()) {
             return false;
         }
         approved = true;

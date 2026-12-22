@@ -59,6 +59,8 @@ def selected_prompt(name=SELECTED_NAME, size=SELECTED_SIZE, digest=SELECTED_DIGE
 def good_report(size, sender="windows"):
     return {
         "schema": direct_lab_trial.SCHEMA,
+        "config": "B1-C",
+        "role": "android_go",
         "ok": True,
         "transfer": {
             "bytes": size,

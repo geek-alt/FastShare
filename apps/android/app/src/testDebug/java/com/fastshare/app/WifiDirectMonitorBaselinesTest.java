@@ -44,8 +44,9 @@ public final class WifiDirectMonitorBaselinesTest {
         assertEquals(Boolean.TRUE, b.thermal(3));
 
         // Session start freezes the current mobile counters.
-        b.freeze(160L, 260L);
+        assertTrue(b.freeze(160L, 260L));
         assertTrue(b.isFrozen());
+        assertTrue(b.frozenCountersReadable());
         assertEquals(Boolean.TRUE, b.mobile(160L, 260L));
         assertEquals(Boolean.FALSE, b.mobile(161L, 260L));
         assertEquals(Boolean.FALSE, b.mobile(160L, 261L));
@@ -118,7 +119,8 @@ public final class WifiDirectMonitorBaselinesTest {
         assertNull(b.mobile(150L, -1L));
 
         // Freeze is idempotent and cannot re-anchor an already-frozen baseline.
-        b.freeze(200L, 200L);
+        assertTrue(b.freeze(200L, 200L));
+        assertTrue(b.frozenCountersReadable());
         assertEquals(Boolean.TRUE, b.mobile(150L, 175L));
         assertEquals(Boolean.FALSE, b.mobile(200L, 200L));
     }
@@ -126,7 +128,8 @@ public final class WifiDirectMonitorBaselinesTest {
     @Test public void unreadableCountersAtFreezePoisonFrozenBaseline() {
         WifiDirectMonitorBaselines b = new WifiDirectMonitorBaselines();
         assertEquals(Boolean.TRUE, b.mobile(100L, 100L));
-        b.freeze(-1L, 200L);
+        assertFalse("unreadable counters must report failure at freeze", b.freeze(-1L, 200L));
+        assertFalse(b.frozenCountersReadable());
         assertNull(b.mobile(100L, 100L));
         assertNull(b.mobile(200L, 200L));
         assertNull("unreadable pre-freeze counters cannot become healthy",
@@ -142,7 +145,7 @@ public final class WifiDirectMonitorBaselinesTest {
                         Collections.singletonList("route-a")));
         assertEquals(Boolean.TRUE, b.mobile(10L, 20L));
         assertEquals(Boolean.TRUE, b.thermal(2));
-        b.freeze(10L, 20L);
+        assertTrue(b.freeze(10L, 20L));
         assertFalse(b.thermal(3));
         assertNull(b.thermal(-1));
 

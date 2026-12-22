@@ -698,6 +698,18 @@ public class WifiDirectBridgeCoreTest {
     }
 
     @Test
+    public void serviceJoinRequiresMatchingPeerGateEvenWhenWorkerIsFresh() throws Exception {
+        FakeClock clock = new FakeClock();
+        WifiDirectBridgeCore core = new WifiDirectBridgeCore(new FakeRadio(), clock, null,
+                now -> true);
+        assertTrue(core.handleRequestJson(
+                request(SESSION_A, "B1-D", 1, "prepare", 8000, PEER, clock.now)));
+        assertFalse(core.canApprove(true));
+        assertFalse(core.approve(true));
+        assertTrue(core.canDeny(true));
+    }
+
+    @Test
     public void freshServiceHeartbeatProviderGatesApprovalCommandsAndFileBridge()
             throws Exception {
         FakeClock clock = new FakeClock();

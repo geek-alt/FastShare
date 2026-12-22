@@ -115,13 +115,14 @@ final class WifiDirectMonitorCollector {
     /**
      * Freezes the pre-session baseline at session start. The current mobile
      * counter pair is snapshotted here so pre-session background traffic is
-     * allowed but any later change is detected. If the counters cannot be
-     * read at freeze, the frozen mobile baseline is invalid and later samples
-     * fail closed as unknown.
+     * allowed but any later change is detected. Returns false (and does not
+     * freeze) when the counters cannot be read at arm, so the caller refuses
+     * to arm/start the radio instead of admitting unreadable counters. A
+     * baseline already frozen with unreadable counters also returns false.
      */
-    synchronized void freezeBaseline() {
+    synchronized boolean freezeBaseline() {
         if (baselines.isFrozen()) {
-            return;
+            return baselines.frozenCountersReadable();
         }
         long tx = -1L;
         long rx = -1L;
@@ -133,9 +134,15 @@ final class WifiDirectMonitorCollector {
                 rx = currentRx;
             }
         } catch (RuntimeException ignored) {
-            // Unreadable counters freeze to unknown; later samples fail closed.
+            tx = -1L;
+            rx = -1L;
         }
-        baselines.freeze(tx, rx);
+        if (tx < 0L || rx < 0L) {
+            // Fail closed before freezing/arming: no baseline is admitted from
+            // unreadable counters; a later attempt may retry with readable ones.
+            return false;
+        }
+        return baselines.freeze(tx, rx);
     }
 
     /**
