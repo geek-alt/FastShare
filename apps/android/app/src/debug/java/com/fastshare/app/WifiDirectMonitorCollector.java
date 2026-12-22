@@ -64,6 +64,11 @@ final class WifiDirectMonitorCollector {
     synchronized void stationChanged(Network network, NetworkCapabilities cap) {
         callbackHash = null;
         callbackStation = null;
+        if (Build.VERSION.SDK_INT < 29) {
+            // NetworkCapabilities.getTransportInfo() is API 29+; older
+            // platforms fail closed with no callback station identity.
+            return;
+        }
         if (cap == null || !cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                 || cap.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
                 || !(cap.getTransportInfo() instanceof WifiInfo)) return;

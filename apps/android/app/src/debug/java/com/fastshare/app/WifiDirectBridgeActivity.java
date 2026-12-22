@@ -587,12 +587,25 @@ public final class WifiDirectBridgeActivity extends Activity {
         if (file.receipt != null) {
             out.append(format("receipt:\n" + displayText(file.receipt, 4000) + "\n"));
         }
-        if (file.phase.equals(DirectFileBridge.PHASE_DONE)) {
-            out.append(format("verified completion: " + (file.verified ? "yes (bytes + SHA-256 re-read)" : "no") + "\n"));
+        if (file.verified && file.verifiedResult != null) {
+            out.append(format("verified completion: yes (bytes + SHA-256 re-read; retained after close)\n"));
+            out.append(format("verified result: " + displayText(file.verifiedResult, 400) + "\n"));
             if (file.session != null) {
                 out.append(format("private test folder: direct-files/" + file.session
                         + (file.send ? "/direct-test.bin (receipts in /receipts)"
                         : "/received (receipts in /received/receipts)") + "\n"));
+            }
+            if (!file.send) {
+                if (file.timingPayloadMbps != null && file.timingVerifiedMbps != null) {
+                    out.append(format("Short test. Sustained speed remains unmeasured.\n"));
+                    out.append(format("  payload (approval to durable write): "
+                            + file.timingPayloadMbps + " MB/s over " + file.timingPayloadNs + " ns\n"));
+                    out.append(format("  verified rate (approval to verification): "
+                            + file.timingVerifiedMbps + " MB/s over " + file.timingVerifiedNs + " ns\n"));
+                } else {
+                    out.append(format("receiver timing unavailable on this native build; verified result unchanged. "
+                            + "Short test only.\n"));
+                }
             }
         }
         if (file.phase.equals(DirectFileBridge.PHASE_OFFER_WAITING)) {

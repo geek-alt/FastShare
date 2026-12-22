@@ -46,11 +46,7 @@ receipt. Completion is reported only after re-reading the fixture and matching
 its size and SHA-256 to the native `done` status. Pausing, ownership loss,
 heartbeat loss or monitor-guard loss cancels the native session off UI.
 
-Limitations: the JNI implementation lives in Rust and is supplied separately;
-this integration was tested only with JVM mocks and Gradle (no device, radio,
-JNI or physical direct transfer was exercised). It is debug-only, accepts no
-normal paired data and does not promote Wi-Fi Direct to the product transfer
-path.
+The ARM64 lab APK passed a physical JNI check for temporary identities and command validation. The supervised file flow remains debug-only. The receiver displays the short payload and verification intervals when the native engine supplies them. The original verified result stays visible after successful close. See [Direct lab status](../../docs/DIRECT-CONTROL.md) for radio testing.
 
 ## Permissions
 

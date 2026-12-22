@@ -293,6 +293,40 @@ final class DirectFileProtocol {
         return isOk(raw) || isPinResponse(raw) || isError(raw) || parseStatus(raw) != null;
     }
 
+    /**
+     * Optional receiver timing reply: "timing PAYLOAD_NS VERIFIED_NS". Both
+     * monotonic elapsed intervals are positive, payload &lt;= verification and
+     * neither exceeds the native done ELAPSED_NS overall. Any absent, error,
+     * malformed or out-of-range reply returns null so verified completion stays
+     * unchanged and no timing is shown.
+     */
+    static Timing parseTiming(String raw, long overallNs) {
+        if (raw == null || raw.length() > 96 || overallNs <= 0L) {
+            return null;
+        }
+        String[] parts = raw.split(" ", -1);
+        if (parts.length != 3 || !"timing".equals(parts[0])) {
+            return null;
+        }
+        Long payload = parseUnsigned(parts[1], 1L, overallNs);
+        Long verified = parseUnsigned(parts[2], 1L, overallNs);
+        if (payload == null || verified == null
+                || payload.longValue() > verified.longValue()) {
+            return null;
+        }
+        return new Timing(payload.longValue(), verified.longValue());
+    }
+
+    static final class Timing {
+        final long payloadNs;
+        final long verifiedNs;
+
+        Timing(long payloadNs, long verifiedNs) {
+            this.payloadNs = payloadNs;
+            this.verifiedNs = verifiedNs;
+        }
+    }
+
     /** Parses only the documented status-command replies; pin/ok return null. */
     static Status parseStatus(String raw) {
         if (raw == null || raw.length() > MAX_RESPONSE_CHARS

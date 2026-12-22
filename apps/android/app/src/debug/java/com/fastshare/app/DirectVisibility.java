@@ -1,7 +1,10 @@
 package com.fastshare.app;
 
+import android.Manifest;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.net.wifi.p2p.WifiP2pManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -14,6 +17,7 @@ final class DirectVisibility {
     private final Handler timer = new Handler(Looper.getMainLooper());
     private final BooleanSupplier safe;
     private final Consumer<String> result;
+    private final Context appContext;
     private final WifiP2pManager manager;
     private WifiP2pManager.Channel channel;
     private boolean starting, owned, stopping, done;
@@ -23,13 +27,19 @@ final class DirectVisibility {
     DirectVisibility(Context context, BooleanSupplier safe, Consumer<String> result) {
         this.safe = safe;
         this.result = result;
-        manager = context.getSystemService(WifiP2pManager.class);
+        Context application = context.getApplicationContext();
+        this.appContext = application != null ? application : context;
+        manager = appContext.getSystemService(WifiP2pManager.class);
     }
 
     void start(Context context) {
         deadline = SystemClock.elapsedRealtime() + 3000;
         try {
             if (!safe.getAsBoolean()) { finish("Network checks not ready"); return; }
+            if (!hasP2pPermission()) {
+                finish("Nearby devices permission not granted; discovery not started");
+                return;
+            }
             channel = manager.initialize(context, timer.getLooper(), () -> finish("Channel lost; verify discovery stopped"));
             if (channel == null) { finish("No Direct channel"); return; }
             timer.post(this::guard);
@@ -38,18 +48,28 @@ final class DirectVisibility {
                 if (state != WifiP2pManager.WIFI_P2P_DISCOVERY_STOPPED) {
                     finish("Existing or unknown discovery; left unchanged"); return;
                 }
+                if (!hasP2pPermission()) {
+                    finish("Nearby devices permission not granted");
+                    return;
+                }
                 try {
                     manager.requestGroupInfo(channel, group -> {
                         if (done || stopping) return;
                         if (group != null || !safe.getAsBoolean()) { finish("Group or network check blocked discovery"); return; }
                         discover();
                     });
-                } catch (RuntimeException e) { finish("Cannot verify group"); }
+                } catch (SecurityException e) { finish("Nearby devices permission denied"); }
+                catch (RuntimeException e) { finish("Cannot verify group"); }
             });
         } catch (RuntimeException e) { finish("Cannot verify discovery state"); }
     }
 
     private void discover() {
+        if (!hasP2pPermission()) {
+            starting = false;
+            finish("Nearby devices permission not granted");
+            return;
+        }
         starting = true;
         try {
             manager.discoverPeers(channel, new WifiP2pManager.ActionListener() {
@@ -63,11 +83,21 @@ final class DirectVisibility {
                     readCount();
                 }
             });
-        } catch (RuntimeException e) { finish("Discovery unavailable"); }
+        } catch (SecurityException e) {
+            starting = false;
+            finish("Nearby devices permission denied");
+        } catch (RuntimeException e) {
+            starting = false;
+            finish("Discovery unavailable");
+        }
     }
 
     private void readCount() {
         if (done || stopping) return;
+        if (!hasP2pPermission()) {
+            finish("Nearby devices permission lost; discovery stop unverified");
+            return;
+        }
         try {
             manager.requestPeers(channel, list -> {
                 if (done || stopping) return;
@@ -75,7 +105,11 @@ final class DirectVisibility {
                 count = Math.max(count, list.getDeviceList().size());
                 timer.postDelayed(this::readCount, 750);
             });
-        } catch (RuntimeException e) { stop(); }
+        } catch (SecurityException e) {
+            finish("Nearby devices permission lost; discovery stop unverified");
+        } catch (RuntimeException e) {
+            stop();
+        }
     }
 
     private void guard() {
@@ -100,7 +134,20 @@ final class DirectVisibility {
                             + ". No connection made.");
                 }
             });
-        } catch (RuntimeException e) { finish("Discovery stop unverified"); }
+        } catch (SecurityException e) {
+            finish("Nearby devices permission lost; discovery stop unverified");
+        } catch (RuntimeException e) {
+            finish("Discovery stop unverified");
+        }
+    }
+
+    private boolean hasP2pPermission() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return appContext.checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES)
+                    == PackageManager.PERMISSION_GRANTED;
+        }
+        return appContext.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
     }
 
     private void finish(String message) {

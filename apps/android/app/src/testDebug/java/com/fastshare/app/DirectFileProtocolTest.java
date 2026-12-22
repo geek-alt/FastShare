@@ -148,4 +148,27 @@ public final class DirectFileProtocolTest {
         assertFalse(DirectFileProtocol.isPinResponse("pin " + PIN.toUpperCase()));
         assertTrue(DirectFileProtocol.isPinResponse("pin " + PIN));
     }
+
+    @Test public void parsesOptionalReceiverTimingStrictly() {
+        DirectFileProtocol.Timing valid = DirectFileProtocol.parseTiming(
+                "timing 500000000 800000000", 900_000_000L);
+        assertNotNull(valid);
+        assertEquals(500_000_000L, valid.payloadNs);
+        assertEquals(800_000_000L, valid.verifiedNs);
+        assertNotNull(DirectFileProtocol.parseTiming("timing 900 900", 900L));
+        String[] invalid = {
+                null, "", "ok", "error invalid", "error state", "timing",
+                "timing 0 800", "timing 500 0", "timing -1 800", "timing 500 -1",
+                "timing 500 800 1", "timing  500 800", "timing 500 800 ",
+                "timing 0500 800", "timing 500 0800", "timing 500", "timing +500 800",
+                "timing 800 500", "timing 901 900", "timing 500 901",
+                "timing 500 800\n", "timing 50000000000000000000 50000000000000000000"
+        };
+        for (String raw : invalid) {
+            assertNull("must reject " + raw,
+                    DirectFileProtocol.parseTiming(raw, 900L));
+        }
+        assertNull(DirectFileProtocol.parseTiming("timing 500 800", 0L));
+        assertNull(DirectFileProtocol.parseTiming("timing 500 800", -1L));
+    }
 }

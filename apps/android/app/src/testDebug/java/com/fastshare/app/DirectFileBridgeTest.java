@@ -53,6 +53,7 @@ public final class DirectFileBridgeTest {
     private String closeResponse;
     private String acceptResponse;
     private String declineResponse;
+    private String timingResponse;
     private String statusResponse;
     private boolean nativeThrows;
     private DirectFileBridge bridge;
@@ -76,6 +77,7 @@ public final class DirectFileBridgeTest {
         closeResponse = "ok";
         acceptResponse = "ok";
         declineResponse = "ok";
+        timingResponse = "error invalid"; // old native/JNI behaviour by default
         statusResponse = "starting";
         nativeThrows = false;
         bridge = new DirectFileBridge(filesDir,
@@ -98,6 +100,7 @@ public final class DirectFileBridgeTest {
                         case "close": return closeResponse;
                         case "accept": return acceptResponse;
                         case "decline": return declineResponse;
+                        case "timing": return timingResponse;
                         case "status": return statusResponse;
                         default: return "error unknown_command";
                     }
@@ -223,7 +226,12 @@ public final class DirectFileBridgeTest {
     }
 
     private static String done(int bytes, String hash, String receipt) {
-        return "done " + bytes + " 123456789 " + hash + " " + DirectFileProtocol.utf8Hex(receipt);
+        return done(bytes, 123456789L, hash, receipt);
+    }
+
+    private static String done(int bytes, long elapsedNs, String hash, String receipt) {
+        return "done " + bytes + " " + elapsedNs + " " + hash + " "
+                + DirectFileProtocol.utf8Hex(receipt);
     }
 
     private static void writeSavedReceipt(File receiveDir, String receipt) throws Exception {
@@ -310,7 +318,8 @@ public final class DirectFileBridgeTest {
         assertEquals(1024L, bridge.snapshot().progressTotal);
 
         String hash = sha256(pattern(1024));
-        statusResponse = done(1024, hash, RECEIPT);
+        timingResponse = "timing 400000000 500000000";
+        statusResponse = done(1024, 600000000L, hash, RECEIPT);
         bridge.tick(true);
         assertEquals(statusResponse, result());
         assertEquals(DirectFileBridge.PHASE_DONE, bridge.snapshot().phase);
@@ -318,6 +327,12 @@ public final class DirectFileBridgeTest {
         assertEquals(hash, bridge.snapshot().sha256);
         assertEquals(RECEIPT, bridge.snapshot().receipt);
         assertEquals(1024L, bridge.snapshot().progressDone);
+        assertEquals("sender never calls receiver timing", 0, countCommands("timing "));
+        assertEquals(statusResponse, bridge.snapshot().verifiedResult);
+        assertEquals(600000000L, bridge.snapshot().verifiedElapsedNs);
+        assertEquals(0L, bridge.snapshot().timingPayloadNs);
+        assertNull(bridge.snapshot().timingPayloadMbps);
+        assertNull(bridge.snapshot().timingVerifiedMbps);
         assertFalse(new File(WifiDirectBridgeFiles.dir(filesDir),
                 WifiDirectBridgeFiles.FILE_STATUS_TMP).exists());
 
@@ -685,10 +700,15 @@ public final class DirectFileBridgeTest {
         byte[] corrupt = pattern(700);
         corrupt[0] ^= 1;
         Files.write(received.toPath(), corrupt);
-        statusResponse = done(700, sha256(pattern(700)), RECEIPT);
+        timingResponse = "timing 500000000 800000000";
+        statusResponse = done(700, 900000000L, sha256(pattern(700)), RECEIPT);
         bridge.tick(true);
         assertEquals("error verify_failed", result());
         assertFalse(bridge.snapshot().verified);
+        assertEquals("timing is called only after independent verification", 0,
+                countCommands("timing "));
+        assertEquals(0L, bridge.snapshot().timingPayloadNs);
+        assertNull(bridge.snapshot().timingPayloadMbps);
         // Missing file also fails.
         setUp();
         openOk();
@@ -904,6 +924,125 @@ public final class DirectFileBridgeTest {
         assertEquals(doneReply, result());
         assertEquals(DirectFileBridge.PHASE_DONE, bridge.snapshot().phase);
         assertTrue(bridge.snapshot().verified);
+    }
+
+    private String finishReceiverWithTiming(int bytes, long overallNs, String timing)
+            throws Exception {
+        openOk();
+        advance(20L, 21L);
+        startReceiveOk(2, bytes, 11L, 11L);
+        statusResponse = "offer " + DirectFileProtocol.utf8Hex(DirectFileTestFiles.SEND_NAME)
+                + " " + bytes;
+        bridge.tick(true);
+        assertEquals(DirectFileBridge.PHASE_OFFER_WAITING, bridge.snapshot().phase);
+        assertTrue(bridge.acceptOffer(true));
+        byte[] received = pattern(bytes);
+        Files.write(new File(DirectFileTestFiles.receiveDir(filesDir, SESSION),
+                DirectFileTestFiles.SEND_NAME).toPath(), received);
+        timingResponse = timing;
+        statusResponse = done(bytes, overallNs, sha256(received), RECEIPT);
+        bridge.tick(true);
+        return statusResponse;
+    }
+
+    @Test public void receiverTimingIsValidatedAndRetainedAfterExactOkClose() throws Exception {
+        int bytes = 1_000_000;
+        long overallNs = 900_000_000L;
+        String doneReply = finishReceiverWithTiming(bytes, overallNs,
+                "timing 500000000 800000000");
+        assertEquals(doneReply, result());
+        DirectFileBridge.Snapshot done = bridge.snapshot();
+        assertTrue(done.verified);
+        assertEquals(doneReply, done.verifiedResult);
+        assertEquals(overallNs, done.verifiedElapsedNs);
+        assertEquals(500_000_000L, done.timingPayloadNs);
+        assertEquals(800_000_000L, done.timingVerifiedNs);
+        assertEquals("2", done.timingPayloadMbps); // 1,000,000 bytes / 0.5 s
+        assertEquals("1.25", done.timingVerifiedMbps); // 1,000,000 bytes / 0.8 s
+        assertEquals("timing " + SESSION, commands.get(commands.size() - 1));
+        assertEquals(1, countCommands("timing "));
+
+        // Close is handled after timing; IPC reply is exactly ok while the
+        // verified done result and short-test stats stay retained in memory.
+        advance(20L, 22L);
+        feedback(cleanupReq("close", 3));
+        assertEquals("ok", result());
+        assertEquals(3, replySeq());
+        assertEquals("{\"session\":\"" + SESSION
+                + "\",\"seq\":3,\"result\":\"ok\"}", readReply().toString());
+        DirectFileBridge.Snapshot closed = bridge.snapshot();
+        assertEquals(DirectFileBridge.PHASE_CLOSED, closed.phase);
+        assertEquals("ok", closed.result);
+        assertTrue(closed.verified);
+        assertEquals(doneReply, closed.verifiedResult);
+        assertEquals(closed.sha256, done.sha256);
+        assertEquals(RECEIPT, closed.receipt);
+        assertEquals(overallNs, closed.verifiedElapsedNs);
+        assertEquals(500_000_000L, closed.timingPayloadNs);
+        assertEquals(800_000_000L, closed.timingVerifiedNs);
+        assertEquals("2", closed.timingPayloadMbps);
+        assertEquals("1.25", closed.timingVerifiedMbps);
+        int timingIndex = commands.indexOf("timing " + SESSION);
+        int closeIndex = commands.indexOf("close " + SESSION);
+        assertTrue(timingIndex > 0 && timingIndex < closeIndex);
+        assertEquals(closeIndex, commands.size() - 1);
+    }
+
+    @Test public void oldOrInvalidTimingLeavesVerifiedReceiverUnchangedWithNoTiming()
+            throws Exception {
+        String[] unsupported = {
+                "error invalid", // old JNI/native without timing command
+                "error state",
+                null, // absent reply
+                "",
+                "ok",
+                "timing 0 800000000",
+                "timing 500000000 0",
+                "timing 900000001 900000000",
+                "timing 500000000 900000001",
+                "timing 800000000 500000000", // verification earlier than payload
+                "timing 0500000000 800000000", // non-canonical decimal
+                "timing 500000000",
+                "timing 500000000 800000000 1",
+                "timing -1 800000000"
+        };
+        int timingCalls = 0;
+        for (String timing : unsupported) {
+            setUp();
+            String doneReply = finishReceiverWithTiming(700, 900_000_000L, timing);
+            timingCalls++;
+            DirectFileBridge.Snapshot snapshot = bridge.snapshot();
+            assertTrue("verified must stay true for " + timing, snapshot.verified);
+            assertEquals(doneReply, snapshot.result);
+            assertEquals(doneReply, snapshot.verifiedResult);
+            assertEquals(900_000_000L, snapshot.verifiedElapsedNs);
+            assertEquals(sha256(pattern(700)), snapshot.sha256);
+            assertEquals(RECEIPT, snapshot.receipt);
+            assertEquals("no timing for " + timing, 0L, snapshot.timingPayloadNs);
+            assertEquals(0L, snapshot.timingVerifiedNs);
+            assertNull(snapshot.timingPayloadMbps);
+            assertNull(snapshot.timingVerifiedMbps);
+            assertEquals(timingCalls, countCommands("timing "));
+
+            advance(20L, 22L);
+            feedback(cleanupReq("close", 3));
+            assertEquals("ok", result());
+            DirectFileBridge.Snapshot closed = bridge.snapshot();
+            assertTrue(closed.verified);
+            assertEquals(doneReply, closed.verifiedResult);
+            assertEquals(0L, closed.timingPayloadNs);
+            assertNull(closed.timingPayloadMbps);
+            assertNull(closed.timingVerifiedMbps);
+        }
+    }
+
+    @Test public void decimalMegabytesPerSecondUsesDecimalMegabytes() {
+        assertEquals("2", DirectFileBridge.formatDecimalMbps(1_000_000L, 500_000_000L));
+        assertEquals("1.25", DirectFileBridge.formatDecimalMbps(1_000_000L, 800_000_000L));
+        assertEquals("100", DirectFileBridge.formatDecimalMbps(10_000_000L, 100_000_000L));
+        assertEquals("0.002048", DirectFileBridge.formatDecimalMbps(1024L, 500_000_000L));
+        assertNull(DirectFileBridge.formatDecimalMbps(0L, 1L));
+        assertNull(DirectFileBridge.formatDecimalMbps(1L, 0L));
     }
 
     @Test public void renewNativeErrorRetiresSessionAndNoRevival() throws Exception {

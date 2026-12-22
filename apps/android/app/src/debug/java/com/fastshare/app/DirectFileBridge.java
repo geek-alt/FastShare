@@ -2,6 +2,8 @@ package com.fastshare.app;
 
 import java.io.File;
 import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.Set;
@@ -100,6 +102,7 @@ final class DirectFileBridge {
     /** Immutable copy for UI rendering; contains no request credential. */
     static final class Snapshot {
         final String phase;
+        /** Current IPC/native result line; after close this is exactly ok. */
         final String result;
         final String session;
         final int seq;
@@ -112,10 +115,23 @@ final class DirectFileBridge {
         final String receipt;
         final boolean verified;
         final String errorCode;
+        /** Raw verified done line retained independently of a later close ok. */
+        final String verifiedResult;
+        /** Overall native done ELAPSED_NS, or 0 when not verified. */
+        final long verifiedElapsedNs;
+        /** Optional receiver timing: approval to durable write, nanoseconds. 0 = unavailable. */
+        final long timingPayloadNs;
+        /** Optional receiver timing: approval to verification, nanoseconds. 0 = unavailable. */
+        final long timingVerifiedNs;
+        /** Decimal MB/s (1,000,000 bytes) for the short receiver test; null when absent. */
+        final String timingPayloadMbps;
+        final String timingVerifiedMbps;
 
         Snapshot(String phase, String result, String session, int seq, boolean send, int bytes,
                 String offerName, long progressDone, long progressTotal, String sha256,
-                String receipt, boolean verified, String errorCode) {
+                String receipt, boolean verified, String errorCode, String verifiedResult,
+                long verifiedElapsedNs, long timingPayloadNs, long timingVerifiedNs,
+                String timingPayloadMbps, String timingVerifiedMbps) {
             this.phase = phase;
             this.result = result;
             this.session = session;
@@ -129,11 +145,17 @@ final class DirectFileBridge {
             this.receipt = receipt;
             this.verified = verified;
             this.errorCode = errorCode;
+            this.verifiedResult = verifiedResult;
+            this.verifiedElapsedNs = verifiedElapsedNs;
+            this.timingPayloadNs = timingPayloadNs;
+            this.timingVerifiedNs = timingVerifiedNs;
+            this.timingPayloadMbps = timingPayloadMbps;
+            this.timingVerifiedMbps = timingVerifiedMbps;
         }
 
         static Snapshot idle() {
             return new Snapshot(PHASE_IDLE, "", null, 0, false, 0, null, 0L, 0L,
-                    null, null, false, null);
+                    null, null, false, null, null, 0L, 0L, 0L, null, null);
         }
 
         boolean same(Snapshot other) {
@@ -147,7 +169,13 @@ final class DirectFileBridge {
                     && progressDone == other.progressDone
                     && progressTotal == other.progressTotal
                     && equal(sha256, other.sha256) && equal(receipt, other.receipt)
-                    && verified == other.verified && equal(errorCode, other.errorCode);
+                    && verified == other.verified && equal(errorCode, other.errorCode)
+                    && equal(verifiedResult, other.verifiedResult)
+                    && verifiedElapsedNs == other.verifiedElapsedNs
+                    && timingPayloadNs == other.timingPayloadNs
+                    && timingVerifiedNs == other.timingVerifiedNs
+                    && equal(timingPayloadMbps, other.timingPayloadMbps)
+                    && equal(timingVerifiedMbps, other.timingVerifiedMbps);
         }
 
         private static boolean equal(Object a, Object b) {
@@ -231,6 +259,12 @@ final class DirectFileBridge {
     private String receipt;
     private String receiptHex;
     private boolean verifiedDone;
+    private String verifiedResult;
+    private long verifiedElapsedNs;
+    private long timingPayloadNs;
+    private long timingVerifiedNs;
+    private String timingPayloadMbps;
+    private String timingVerifiedMbps;
     private String errorCode;
 
     private boolean dirty;
@@ -378,10 +412,7 @@ final class DirectFileBridge {
             offerBytes = 0L;
             progressDone = 0L;
             progressTotal = 0L;
-            verifiedSha256 = null;
-            receipt = null;
-            receiptHex = null;
-            verifiedDone = false;
+            clearVerifiedStatsLocked();
             errorCode = null;
             commitLocked(true);
             return true;
@@ -662,10 +693,7 @@ final class DirectFileBridge {
         offerBytes = 0L;
         progressDone = 0L;
         progressTotal = 0L;
-        verifiedSha256 = null;
-        receipt = null;
-        receiptHex = null;
-        verifiedDone = false;
+        clearVerifiedStatsLocked();
         errorCode = null;
     }
 
@@ -788,10 +816,7 @@ final class DirectFileBridge {
             offerBytes = 0L;
             progressDone = 0L;
             progressTotal = 0L;
-            verifiedSha256 = null;
-            receipt = null;
-            receiptHex = null;
-            verifiedDone = false;
+            clearVerifiedStatsLocked();
             errorCode = null;
             commitLocked(true);
             return true;
@@ -1064,6 +1089,16 @@ final class DirectFileBridge {
         receipt = status.receipt;
         receiptHex = status.receiptHex;
         verifiedDone = true;
+        verifiedResult = status.raw;
+        verifiedElapsedNs = status.elapsedNs;
+        clearTimingLocked();
+        if (!sendActive) {
+            // Receiver only, after independent verification and before close.
+            // The timing command is optional: old native/JNI builds return an
+            // error or nothing, which leaves the verified completion intact
+            // with no timing shown.
+            fetchReceiverTimingLocked(status.elapsedNs);
+        }
         errorCode = null;
         pendingStart = null;
         pinResponse = null;
@@ -1071,6 +1106,61 @@ final class DirectFileBridge {
         retired = true;
         retiredSessions.add(sessionId);
         commitLocked(true);
+    }
+
+    private void fetchReceiverTimingLocked(long overallElapsedNs) {
+        String raw = runNative("timing " + sessionId);
+        DirectFileProtocol.Timing timing = DirectFileProtocol.parseTiming(raw,
+                overallElapsedNs);
+        if (timing == null) {
+            clearTimingLocked();
+            return;
+        }
+        String payloadMbps = formatDecimalMbps(activeBytes, timing.payloadNs);
+        String verifiedMbps = formatDecimalMbps(activeBytes, timing.verifiedNs);
+        if (payloadMbps == null || verifiedMbps == null) {
+            clearTimingLocked();
+            return;
+        }
+        timingPayloadNs = timing.payloadNs;
+        timingVerifiedNs = timing.verifiedNs;
+        timingPayloadMbps = payloadMbps;
+        timingVerifiedMbps = verifiedMbps;
+    }
+
+    private void clearTimingLocked() {
+        timingPayloadNs = 0L;
+        timingVerifiedNs = 0L;
+        timingPayloadMbps = null;
+        timingVerifiedMbps = null;
+    }
+
+    private void clearVerifiedStatsLocked() {
+        verifiedSha256 = null;
+        receipt = null;
+        receiptHex = null;
+        verifiedDone = false;
+        verifiedResult = null;
+        verifiedElapsedNs = 0L;
+        clearTimingLocked();
+    }
+
+    /**
+     * Decimal MB/s (1 MB = 1,000,000 bytes) for a short diagnostic interval.
+     * Returns a plain decimal string with up to six fractional digits, or null
+     * for non-positive inputs. This is a test estimate, never sustained rate.
+     */
+    static String formatDecimalMbps(long bytes, long elapsedNs) {
+        if (bytes <= 0L || elapsedNs <= 0L) {
+            return null;
+        }
+        BigDecimal value = new BigDecimal(bytes).multiply(new BigDecimal(1000L))
+                .divide(new BigDecimal(elapsedNs), 6, RoundingMode.HALF_UP)
+                .stripTrailingZeros();
+        if (value.signum() == 0) {
+            return "0";
+        }
+        return value.toPlainString();
     }
 
     // ------------------------------------------------------------------ guard/safety helpers
@@ -1270,7 +1360,9 @@ final class DirectFileBridge {
     private Snapshot buildSnapshotLocked() {
         return new Snapshot(phase, result == null ? "" : result, sessionId, lastReplySeq,
                 sendActive, activeBytes, offerName, progressDone, progressTotal,
-                verifiedSha256, receipt, verifiedDone, errorCode);
+                verifiedSha256, receipt, verifiedDone, errorCode, verifiedResult,
+                verifiedElapsedNs, timingPayloadNs, timingVerifiedNs,
+                timingPayloadMbps, timingVerifiedMbps);
     }
 
     private String runNative(String command) {

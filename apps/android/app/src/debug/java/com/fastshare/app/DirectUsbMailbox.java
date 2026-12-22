@@ -1,5 +1,6 @@
 package com.fastshare.app;
 
+import android.os.Build;
 import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -81,6 +82,13 @@ public final class DirectUsbMailbox {
     public static void main(String[] args) {
         int exitCode = 1;
         try {
+            // O_CLOEXEC is only exposed by android.system.OsConstants on API 27+.
+            // This helper requires atomic exclusive + close-on-exec opens, so
+            // older devices are refused before any directory or file is touched.
+            if (Build.VERSION.SDK_INT < 27) {
+                System.exit(1);
+                return;
+            }
             if (args == null || args.length != 1) {
                 System.exit(1);
                 return;
@@ -241,15 +249,26 @@ public final class DirectUsbMailbox {
         out.flush();
     }
 
+    /** Linux O_CLOEXEC via the API 27+ public constant; callers guard API < 27. */
+    private static int closeOnExecFlag() {
+        if (Build.VERSION.SDK_INT < 27) {
+            throw new UnsupportedOperationException("O_CLOEXEC requires API 27");
+        }
+        return OsConstants.O_CLOEXEC;
+    }
+
     private static boolean writeRequest(String tmpPath, String requestPath,
             byte[] payload, int uid) {
+        if (Build.VERSION.SDK_INT < 27) {
+            return false;
+        }
         FileDescriptor fd = null;
         boolean written = false;
         try {
             verifyBridgeDirectory(uid);
             fd = Os.open(tmpPath,
                     OsConstants.O_WRONLY | OsConstants.O_CREAT | OsConstants.O_EXCL
-                            | OsConstants.O_NOFOLLOW | OsConstants.O_CLOEXEC,
+                            | OsConstants.O_NOFOLLOW | closeOnExecFlag(),
                     FILE_MODE);
             StructStat stat = Os.fstat(fd);
             if (!OsConstants.S_ISREG(stat.st_mode)
@@ -308,6 +327,10 @@ public final class DirectUsbMailbox {
 
     private static void readAndSendStatus(OutputStream out, String id, String statusPath,
             int uid, byte[] buffer) throws IOException {
+        if (Build.VERSION.SDK_INT < 27) {
+            sendStatus(out, 'S', id, "err");
+            return;
+        }
         try {
             verifyBridgeDirectory(uid);
         } catch (Throwable error) {
@@ -317,7 +340,7 @@ public final class DirectUsbMailbox {
         FileDescriptor fd = null;
         try {
             fd = Os.open(statusPath,
-                    OsConstants.O_RDONLY | OsConstants.O_NOFOLLOW | OsConstants.O_CLOEXEC, 0);
+                    OsConstants.O_RDONLY | OsConstants.O_NOFOLLOW | closeOnExecFlag(), 0);
             StructStat stat = Os.fstat(fd);
             if (!OsConstants.S_ISREG(stat.st_mode)
                     || stat.st_uid != uid
