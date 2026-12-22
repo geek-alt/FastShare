@@ -50,6 +50,9 @@ final class WifiDirectLabStartGate {
         if (!armed) {
             return false;
         }
+        // Both checks use the same just-captured worker timestamp. beat()
+        // rejects a first beat at/after the fixed armed+maxAge deadline, so a
+        // delayed worker start can never open the start gate.
         if (!heartbeat.beat(nowElapsedMs)) {
             return false;
         }
@@ -67,12 +70,13 @@ final class WifiDirectLabStartGate {
     /**
      * Main-thread check immediately before starting monitor threads/guard.
      * Permitted only for the armed runtime after a verified worker beat AND
-     * while that heartbeat is still fresh; a stalled worker cannot start a
-     * monitor on stale evidence.
+     * while that heartbeat is still fresh on a clock read inside the heartbeat
+     * lock; a stalled worker cannot start a monitor on stale evidence, and a
+     * concurrent worker beat cannot falsely make fresh evidence look stale.
      */
-    synchronized boolean monitorStartPermitted(long nowElapsedMs) {
+    synchronized boolean monitorStartPermitted(WifiDirectBridgeCore.Clock clock) {
         return armed && firstBeatVerified && monitorStartPosted
-                && heartbeat.isActive(nowElapsedMs);
+                && heartbeat.isActiveNow(clock);
     }
 
     synchronized boolean isMonitorStartPosted() {

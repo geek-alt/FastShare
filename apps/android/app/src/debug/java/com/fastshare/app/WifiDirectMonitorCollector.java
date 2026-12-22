@@ -65,6 +65,7 @@ final class WifiDirectMonitorCollector {
     private volatile boolean uiResumed;
     private volatile boolean uiWindowFocused;
     private final WifiDirectLabHeartbeat heartbeat;
+    private final WifiDirectBridgeCore.Clock clock;
 
     private String baselineWifiIdentityHash;
     private Network callbackStation;
@@ -95,13 +96,18 @@ final class WifiDirectMonitorCollector {
     private long baselineMobileTx = -1L;
     private long baselineMobileRx = -1L;
 
-    WifiDirectMonitorCollector(Context context, WifiDirectLabHeartbeat heartbeat) {
+    WifiDirectMonitorCollector(Context context, WifiDirectLabHeartbeat heartbeat,
+            WifiDirectBridgeCore.Clock clock) {
         Context application = context.getApplicationContext();
         this.appContext = application != null ? application : context;
         if (heartbeat == null) {
             throw new IllegalArgumentException("heartbeat_required");
         }
+        if (clock == null) {
+            throw new IllegalArgumentException("clock_required");
+        }
         this.heartbeat = heartbeat;
+        this.clock = clock;
         new SecureRandom().nextBytes(salt);
     }
 
@@ -132,7 +138,7 @@ final class WifiDirectMonitorCollector {
         this.uiWindowFocused = resumed && windowFocused;
     }
 
-    synchronized WifiDirectMonitorEngine.Checks sample(long nowElapsedMs) {
+    synchronized WifiDirectMonitorEngine.Checks sample() {
         Boolean wifi = null;
         Boolean association = null;
         Boolean vpn = null;
@@ -158,8 +164,10 @@ final class WifiDirectMonitorCollector {
         }
         try {
             // Runtime evidence: armed service + fresh verified worker
-            // heartbeat sampled on the monotonic elapsedRealtime clock.
-            active = heartbeat.isActive(nowElapsedMs);
+            // heartbeat. The monotonic clock is read inside the heartbeat lock
+            // after Wi-Fi/VPN binder work so a concurrent worker beat can never
+            // make this sample observe a stale timestamp as active_lost.
+            active = heartbeat.isActiveNow(clock);
         } catch (RuntimeException ignored) {
             active = null;
         }
@@ -274,7 +282,9 @@ final class WifiDirectMonitorCollector {
                 return null;
             }
             long endMs = Math.max(startMs, clock.elapsedRealtimeMs());
-            boolean active = heartbeat.isActive(endMs);
+            // Fresh-clock liveness: never reuse the stale sample-start or end
+            // timestamp, which can predate a concurrent worker beat.
+            boolean active = heartbeat.isActiveNow(clock);
             return new DirectPlatformStatus(uid, seq, startMs, endMs, nearby,
                     localNetwork, precise, location, locationMode,
                     foreground.booleanValue(), active, thermal);

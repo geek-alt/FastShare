@@ -109,7 +109,13 @@ public final class DirectLabBackgroundContractTest {
         String monitor = read("src/debug/java/com/fastshare/app/WifiDirectPreservationMonitor.java");
         assertTrue(collector.contains("FLAG_INCLUDE_LOCATION_INFO")
                 || monitor.contains("FLAG_INCLUDE_LOCATION_INFO"));
-        assertTrue(collector.contains("heartbeat.isActive"));
+        assertTrue(collector.contains("heartbeat.isActiveNow(clock)"));
+        assertFalse("collector must not reuse a stale sample timestamp",
+                collector.contains("heartbeat.isActive(nowElapsedMs)"));
+        assertFalse("collector must not reuse a stale platform end timestamp",
+                collector.contains("heartbeat.isActive(endMs)"));
+        assertFalse("collector sample must not accept a stale timestamp argument",
+                collector.contains("Checks sample(long"));
         assertTrue(collector.contains("sampleRealForeground"));
         String engine = read("src/debug/java/com/fastshare/app/WifiDirectMonitorEngine.java");
         assertTrue(engine.contains("\"active\""));
@@ -120,5 +126,59 @@ public final class DirectLabBackgroundContractTest {
         assertNotNull(platform);
         assertTrue(platform.contains("VERSION = 1"));
         assertTrue(platform.indexOf("\"foreground\"") < platform.indexOf("\"active\""));
+    }
+
+    @Test public void runtimeLivenessUsesFreshClockInsideHeartbeatLock()
+            throws Exception {
+        String heartbeat = read("src/debug/java/com/fastshare/app/WifiDirectLabHeartbeat.java");
+        assertTrue(heartbeat.contains(
+                "synchronized boolean isActiveNow(WifiDirectBridgeCore.Clock clock)"));
+        assertTrue(heartbeat.contains("synchronized boolean isOverdueNow(WifiDirectBridgeCore.Clock clock)"));
+        assertTrue("fresh clock must be read inside the synchronized heartbeat lock",
+                heartbeat.indexOf("nowElapsedMs = clock.elapsedRealtimeMs();")
+                        > heartbeat.indexOf("synchronized boolean isActiveNow("));
+        assertTrue("strict freshness check must still be used by isActiveNow",
+                heartbeat.contains("return isActive(nowElapsedMs);"));
+        assertTrue("first beat deadline must be enforced in beat()",
+                heartbeat.contains("nowElapsedMs - armedAtMs >= maxAgeMs"));
+        assertTrue("existing strict semantics must remain",
+                heartbeat.contains("synchronized boolean isActive(long nowElapsedMs)"));
+
+        String collector = read("src/debug/java/com/fastshare/app/WifiDirectMonitorCollector.java");
+        assertTrue(collector.contains("heartbeat.isActiveNow(clock)"));
+        assertTrue(collector.contains("WifiDirectBridgeCore.Clock clock"));
+        assertFalse(collector.contains("heartbeat.isActive(nowElapsedMs)"));
+        assertFalse(collector.contains("heartbeat.isActive(endMs)"));
+
+        String monitor = read(
+                "src/debug/java/com/fastshare/app/WifiDirectPreservationMonitor.java");
+        assertTrue(monitor.contains(
+                "new WifiDirectMonitorCollector(this.appContext, heartbeat, clock)"));
+        assertTrue(monitor.contains("!heartbeat.isActiveNow(clock)"));
+        assertTrue(monitor.contains("collector.sample()"));
+        assertFalse(monitor.contains("heartbeat.isActive(nowElapsedMs)"));
+
+        String service = read("src/debug/java/com/fastshare/app/WifiDirectLabService.java");
+        assertTrue(service.contains(
+                "ignored -> heartbeat.isActiveNow(SystemClock::elapsedRealtime)"));
+        assertTrue(service.contains(
+                "startGate.monitorStartPermitted(SystemClock::elapsedRealtime)"));
+        assertTrue(service.contains(
+                "heartbeat.isOverdueNow(SystemClock::elapsedRealtime)"));
+        assertTrue(service.contains(
+                "boolean active = heartbeat.isActiveNow(SystemClock::elapsedRealtime)"));
+        assertFalse("runtime service liveness must not reuse stale timestamps",
+                service.contains("heartbeat.isActive("));
+        assertFalse("runtime service overdue check must not reuse stale timestamps",
+                service.contains("heartbeat.isOverdue(now)"));
+        assertFalse("core must not receive stale-timestamp service predicate",
+                service.contains("monitor, heartbeat::isActive"));
+
+        String gate = read("src/debug/java/com/fastshare/app/WifiDirectLabStartGate.java");
+        assertTrue(gate.contains(
+                "synchronized boolean monitorStartPermitted(WifiDirectBridgeCore.Clock clock)"));
+        assertTrue(gate.contains("heartbeat.isActiveNow(clock)"));
+        assertFalse(gate.contains("heartbeat.isActive(nowElapsedMs)") && gate.contains(
+                "monitorStartPermitted(long"));
     }
 }

@@ -138,13 +138,15 @@ public final class WifiDirectLabService extends Service {
                 ticking = false;
                 return;
             }
-            if (heartbeat.isOverdue(now)) {
+            if (heartbeat.isOverdueNow(SystemClock::elapsedRealtime)) {
                 stopLab("heartbeat_lost");
                 return;
             }
             // Remote bridge commands are served only while active service
             // evidence (armed + fresh verified worker heartbeat) is true.
-            if (heartbeat.isActive(now)) {
+            // Clock is read inside the heartbeat lock to avoid stale-timestamp
+            // false negatives when the worker beats concurrently.
+            if (heartbeat.isActiveNow(SystemClock::elapsedRealtime)) {
                 WifiDirectBridgeCore c = core;
                 if (c != null) {
                     try {
@@ -370,7 +372,8 @@ public final class WifiDirectLabService extends Service {
                 reason -> onPreservationEmergency(runtimeToken, reason));
         monitor.setUiVisibility(uiResumed, uiWindowFocused);
         core = new WifiDirectBridgeCore(new AdapterRadio(), SystemClock::elapsedRealtime,
-                monitor, heartbeat::isActive);
+                monitor,
+                ignored -> heartbeat.isActiveNow(SystemClock::elapsedRealtime));
         directIo = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "WifiDirectFileBridge");
             thread.setDaemon(true);
@@ -606,7 +609,7 @@ public final class WifiDirectLabService extends Service {
         if (stopping) {
             return "Stopping: cancelling radio/file sessions and verifying cleanup. Stop is active.";
         }
-        if (!heartbeat.isActive(SystemClock.elapsedRealtime())) {
+        if (!heartbeat.isActiveNow(SystemClock::elapsedRealtime)) {
             return "Starting: waiting for the verified worker heartbeat. Tap Stop to cancel.";
         }
         return "Running: bridge, monitor and file workers active. Tap Stop to cancel.";
@@ -646,19 +649,24 @@ public final class WifiDirectLabService extends Service {
             }
             return;
         }
-        long now = SystemClock.elapsedRealtime();
         String blocker = startBlocker(getApplicationContext());
         if (blocker != null) {
             heartbeat.deactivate();
             final String code = blocker;
             main.post(() -> onWorkerEvidenceLost(code));
-        } else if (startGate.onWorkerHeartbeat(now)) {
-            // This is a real verified worker beat, never a synthetic one. Post
-            // monitor startup to the main thread so collector/guard see active
-            // evidence and cannot latch active_lost before the first beat.
-            main.post(() -> onFirstWorkerHeartbeat(runtimeToken));
+        } else {
+            // Capture the beat timestamp at actual arrival (after the binder
+            // permission checks) so a delayed first beat cannot pass the
+            // heartbeat deadline using an earlier pre-check timestamp.
+            long now = SystemClock.elapsedRealtime();
+            if (startGate.onWorkerHeartbeat(now)) {
+                // This is a real verified worker beat, never a synthetic one. Post
+                // monitor startup to the main thread so collector/guard see active
+                // evidence and cannot latch active_lost before the first beat.
+                main.post(() -> onFirstWorkerHeartbeat(runtimeToken));
+            }
         }
-        boolean active = heartbeat.isActive(SystemClock.elapsedRealtime());
+        boolean active = heartbeat.isActiveNow(SystemClock::elapsedRealtime);
         try {
             bridge.tick(active, "paused");
         } catch (Throwable error) {
@@ -675,7 +683,7 @@ public final class WifiDirectLabService extends Service {
         if (!runtime.isActive(runtimeToken) || !labRunning || stopping) {
             return;
         }
-        if (!startGate.monitorStartPermitted(SystemClock.elapsedRealtime())) {
+        if (!startGate.monitorStartPermitted(SystemClock::elapsedRealtime)) {
             // Stale/missing worker beat: never start a monitor on stale proof.
             stopLab("start_heartbeat_unavailable");
             return;
@@ -812,7 +820,7 @@ public final class WifiDirectLabService extends Service {
 
     private boolean canActOnFile(boolean uiVisible) {
         return uiVisible && labRunning && !stopping
-                && heartbeat.isActive(SystemClock.elapsedRealtime());
+                && heartbeat.isActiveNow(SystemClock::elapsedRealtime);
     }
 
     // ------------------------------------------------------------------ binder-facing UI/state API
@@ -826,7 +834,7 @@ public final class WifiDirectLabService extends Service {
     }
 
     boolean isServiceEvidenceActive() {
-        return heartbeat.isActive(SystemClock.elapsedRealtime());
+        return heartbeat.isActiveNow(SystemClock::elapsedRealtime);
     }
 
     /** Explicit visible-UI stop request; cancels radio/file work fail-closed. */
@@ -854,7 +862,7 @@ public final class WifiDirectLabService extends Service {
         if (!uiVisible) {
             return false;
         }
-        if (!labRunning || stopping || !heartbeat.isActive(SystemClock.elapsedRealtime())) {
+        if (!labRunning || stopping || !heartbeat.isActiveNow(SystemClock::elapsedRealtime)) {
             selectionMessage = "Start the background lab first; selection unavailable.";
             return false;
         }
@@ -929,21 +937,21 @@ public final class WifiDirectLabService extends Service {
     boolean coreCanApprove(boolean uiVisible) {
         WifiDirectBridgeCore c = core;
         return c != null && uiVisible && labRunning && !stopping
-                && heartbeat.isActive(SystemClock.elapsedRealtime())
+                && heartbeat.isActiveNow(SystemClock::elapsedRealtime)
                 && c.canApprove(uiVisible);
     }
 
     boolean coreCanDeny(boolean uiVisible) {
         WifiDirectBridgeCore c = core;
         return c != null && uiVisible && labRunning && !stopping
-                && heartbeat.isActive(SystemClock.elapsedRealtime())
+                && heartbeat.isActiveNow(SystemClock::elapsedRealtime)
                 && c.canDeny(uiVisible);
     }
 
     boolean approveSession(boolean uiVisible) {
         WifiDirectBridgeCore c = core;
         if (c == null || !uiVisible || !labRunning || stopping
-                || !heartbeat.isActive(SystemClock.elapsedRealtime())) {
+                || !heartbeat.isActiveNow(SystemClock::elapsedRealtime)) {
             return false;
         }
         boolean changed = c.approve(uiVisible);
@@ -956,7 +964,7 @@ public final class WifiDirectLabService extends Service {
     boolean denySession(boolean uiVisible) {
         WifiDirectBridgeCore c = core;
         if (c == null || !uiVisible || !labRunning || stopping
-                || !heartbeat.isActive(SystemClock.elapsedRealtime())) {
+                || !heartbeat.isActiveNow(SystemClock::elapsedRealtime)) {
             return false;
         }
         boolean changed = c.deny(uiVisible);
@@ -1106,7 +1114,7 @@ public final class WifiDirectLabService extends Service {
             return false;
         }
         enqueueFileAction(ignored -> {
-            if (!labRunning || stopping || !heartbeat.isActive(SystemClock.elapsedRealtime())) {
+            if (!labRunning || stopping || !heartbeat.isActiveNow(SystemClock::elapsedRealtime)) {
                 DirectFileSelection.invalidate(getFilesDir());
                 stagedSelection = null;
                 return;
@@ -1129,7 +1137,7 @@ public final class WifiDirectLabService extends Service {
             selectionMessage = "Selection rejected (content URI required); nothing staged.";
             return false;
         }
-        if (!labRunning || stopping || !heartbeat.isActive(SystemClock.elapsedRealtime())) {
+        if (!labRunning || stopping || !heartbeat.isActiveNow(SystemClock::elapsedRealtime)) {
             selectionMessage = "Lab service active evidence is not current; selection discarded.";
             return false;
         }
@@ -1150,7 +1158,7 @@ public final class WifiDirectLabService extends Service {
         stagingSelection = true;
         selectionMessage = "Staging selected document privately (bounded copy + SHA-256)…";
         enqueueFileAction(ignored -> {
-            if (!labRunning || stopping || !heartbeat.isActive(SystemClock.elapsedRealtime())) {
+            if (!labRunning || stopping || !heartbeat.isActiveNow(SystemClock::elapsedRealtime)) {
                 DirectFileSelection.invalidate(getFilesDir());
                 stagedSelection = null;
                 stagingSelection = false;
@@ -1174,7 +1182,7 @@ public final class WifiDirectLabService extends Service {
                 note = "Selection rejected (" + safeCode(error == null ? null : error.getMessage(),
                         "unreadable_file") + "); nothing staged.";
             }
-            if (!labRunning || stopping || !heartbeat.isActive(SystemClock.elapsedRealtime())) {
+            if (!labRunning || stopping || !heartbeat.isActiveNow(SystemClock::elapsedRealtime)) {
                 DirectFileSelection.invalidate(getFilesDir());
                 stagedSelection = null;
                 selectionMessage = "Lab service is not active; selection discarded.";
@@ -1201,7 +1209,7 @@ public final class WifiDirectLabService extends Service {
             return false;
         }
         if (!labRunning || stopping || savingReceived || stagingSelection
-                || !heartbeat.isActive(SystemClock.elapsedRealtime())) {
+                || !heartbeat.isActiveNow(SystemClock::elapsedRealtime)) {
             return false;
         }
         if (!radioIdleForLocalPicker()) {
@@ -1228,7 +1236,7 @@ public final class WifiDirectLabService extends Service {
         enqueueFileAction(fileBridge -> {
             DirectFileBridge.Snapshot latest = fileBridge.snapshot();
             boolean stillCurrent = labRunning && !stopping
-                    && heartbeat.isActive(SystemClock.elapsedRealtime())
+                    && heartbeat.isActiveNow(SystemClock::elapsedRealtime)
                     && radioIdleForLocalPicker()
                     && latest != null && DirectFileBridge.PHASE_CLOSED.equals(latest.phase)
                     && session != null && session.equals(latest.session)

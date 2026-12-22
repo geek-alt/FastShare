@@ -10,7 +10,13 @@ package com.fastshare.app;
  * Location enabled, notifications enabled) and while the service is not
  * stopping. {@link #isActive(long)} is true only while armed, not deactivated,
  * and the last verified worker heartbeat is strictly younger than the fixed
- * age bound. A stopped, never-beating or stalled worker therefore fails closed.
+ * age bound. {@link #isActiveNow(WifiDirectBridgeCore.Clock)} applies the same
+ * strict rules after reading the monotonic clock inside the heartbeat lock, so
+ * a concurrent worker beat can never make a runtime liveness check observe an
+ * older timestamp as stale. A stopped, never-beating or stalled worker
+ * therefore fails closed. The first beat must also arrive strictly before the
+ * fixed age bound from {@link #arm(long)}; a delayed first beat cannot revive
+ * startup or the runtime.
  */
 final class WifiDirectLabHeartbeat {
     /** A verified worker heartbeat older than this is stale/inactive. */
@@ -48,17 +54,23 @@ final class WifiDirectLabHeartbeat {
 
     /**
      * Records one worker heartbeat only while armed and still enabled. A
-     * deactivated/stopped service can never be revived by a late beat.
+     * deactivated/stopped service can never be revived by a late beat. The
+     * first beat must arrive strictly before armedAtMs + maxAgeMs so a late
+     * worker start cannot revive an already overdue runtime or start gate.
      */
     synchronized boolean beat(long nowElapsedMs) {
         if (!armed || !enabled || nowElapsedMs < 0L) {
             return false;
         }
-        if (hadBeat && nowElapsedMs < lastBeatMs) {
-            return false; // non-monotonic clock reading is not trusted
-        }
         if (nowElapsedMs < armedAtMs) {
             return false;
+        }
+        if (!hadBeat) {
+            if (nowElapsedMs - armedAtMs >= maxAgeMs) {
+                return false; // first beat arrived at/after the fixed deadline
+            }
+        } else if (nowElapsedMs < lastBeatMs) {
+            return false; // non-monotonic clock reading is not trusted
         }
         hadBeat = true;
         lastBeatMs = nowElapsedMs;
@@ -95,6 +107,25 @@ final class WifiDirectLabHeartbeat {
     }
 
     /**
+     * Fresh-clock liveness check: reads the monotonic clock while holding the
+     * heartbeat lock and applies the same strict rules at that single instant.
+     * Because {@link #beat(long)} is synchronized on the same lock, a beat can
+     * never overtake the clock reading and make a fresh heartbeat look stale.
+     */
+    synchronized boolean isActiveNow(WifiDirectBridgeCore.Clock clock) {
+        if (clock == null) {
+            return false;
+        }
+        long nowElapsedMs;
+        try {
+            nowElapsedMs = clock.elapsedRealtimeMs();
+        } catch (RuntimeException error) {
+            return false; // unreadable clock fails closed
+        }
+        return isActive(nowElapsedMs);
+    }
+
+    /**
      * True when armed runtime has no acceptable heartbeat: either a previous
      * beat aged out or no first beat arrived within the same fixed bound.
      * Used to stop the service fail-closed on worker startup stall/loss.
@@ -107,6 +138,27 @@ final class WifiDirectLabHeartbeat {
             return !isActive(nowElapsedMs);
         }
         return nowElapsedMs >= armedAtMs && nowElapsedMs - armedAtMs >= maxAgeMs;
+    }
+
+    /**
+     * Fresh-clock overdue check with the same race-free semantics as
+     * {@link #isActiveNow(WifiDirectBridgeCore.Clock)}: a beat concurrent with
+     * an older timestamp can never falsely trip the overdue stop path.
+     */
+    synchronized boolean isOverdueNow(WifiDirectBridgeCore.Clock clock) {
+        if (!armed || !enabled) {
+            return false;
+        }
+        if (clock == null) {
+            return true; // armed but unreadable clock fails closed
+        }
+        long nowElapsedMs;
+        try {
+            nowElapsedMs = clock.elapsedRealtimeMs();
+        } catch (RuntimeException error) {
+            return true; // armed but unreadable clock fails closed
+        }
+        return isOverdue(nowElapsedMs);
     }
 
     synchronized long maxAgeMs() {

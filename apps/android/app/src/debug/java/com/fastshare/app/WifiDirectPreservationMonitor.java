@@ -180,7 +180,7 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
         this.clock = clock;
         this.heartbeat = heartbeat;
         this.engine = new WifiDirectMonitorEngine(emergencyCancel);
-        this.collector = new WifiDirectMonitorCollector(this.appContext, heartbeat);
+        this.collector = new WifiDirectMonitorCollector(this.appContext, heartbeat, clock);
     }
 
     /**
@@ -267,7 +267,7 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
     public boolean armBeforeStart(long nowElapsedMs, long hostDeadlineMs,
             long establishmentDeadlineMs) {
         synchronized (lifecycleLock) {
-            if (!running || engine.isArmed() || !heartbeat.isActive(nowElapsedMs)) {
+            if (!running || engine.isArmed() || !heartbeat.isActiveNow(clock)) {
                 return false;
             }
             // Policy is blocked whenever mandatory baseline evidence is missing.
@@ -510,7 +510,7 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
         engine.onCollectorHeartbeat(start);
         WifiDirectMonitorEngine.Checks checks;
         try {
-            checks = collector.sample(clock.elapsedRealtimeMs());
+            checks = collector.sample();
         } catch (RuntimeException error) {
             checks = WifiDirectMonitorEngine.Checks.unknown();
         }

@@ -54,9 +54,11 @@ final class WifiDirectBridgeCore {
     }
 
     /**
-     * Active-service evidence sampled on the monotonic clock (armed foreground
-     * service + fresh verified worker heartbeat). Activity focus/resume is
-     * never an implementation of this interface.
+     * Active-service evidence (armed foreground service + fresh verified
+     * worker heartbeat). Runtime wiring must read the monotonic clock at the
+     * liveness check itself (heartbeat.isActiveNow) rather than trusting the
+     * core-captured {@code nowElapsedMs}, which may predate a concurrent worker
+     * beat. Activity focus/resume is never an implementation of this interface.
      */
     interface ServiceEvidence {
         boolean isActive(long nowElapsedMs);
