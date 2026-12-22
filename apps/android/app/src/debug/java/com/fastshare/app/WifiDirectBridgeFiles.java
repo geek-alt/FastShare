@@ -95,8 +95,17 @@ final class WifiDirectBridgeFiles {
 
     /** Removes platform.json and any temporary sibling on collection failure. */
     static void invalidatePlatform(File filesDir) {
+        invalidate(filesDir, new String[] {PLATFORM, PLATFORM_TMP});
+    }
+
+    /** Removes monitor.json and any temporary sibling when monitoring stops. */
+    static void invalidateMonitor(File filesDir) {
+        invalidate(filesDir, new String[] {MONITOR, MONITOR_TMP});
+    }
+
+    private static void invalidate(File filesDir, String[] names) {
         Path directory = dir(filesDir).toPath();
-        for (String name : new String[] {PLATFORM, PLATFORM_TMP}) {
+        for (String name : names) {
             try {
                 Files.deleteIfExists(directory.resolve(name));
             } catch (IOException ignored) {

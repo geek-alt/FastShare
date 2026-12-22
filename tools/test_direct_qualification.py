@@ -70,7 +70,10 @@ def valid_observation(frame_seq: int, age_ms: int = 10) -> dict:
         "internet": {"status": "passed", "dns": "passed", "external_tcp": "passed"},
         "mobile": {"status": "observed", "samples": 2, "counter_bytes": 1000},
         "thermal": {"status": "observed", "level": 0},
-        "foreground": {"status": "observed", "android": "foreground", "windows": "foreground"},
+        # Actual UI visibility is optional diagnostics; activity is explicit.
+        "foreground": {"status": "observed", "android": "background", "windows": "background"},
+        "activity": {"status": "observed", "android": "active", "windows": "active",
+                     "evidence": "explicit"},
         "android_permissions": {"local_network": "granted", "nearby_wifi_devices": "granted"},
         "wifi_validation": {"status": "observed", "android": True, "windows": True,
                             "required": True},
@@ -102,6 +105,7 @@ class FakeGuard:
         self.missing = False
         self.collection_ms = 5.0
         self.calibrated = True
+        self.active_mode = True
         self._reads = 0
 
     def load_plan_sample(self, idx: int):
@@ -150,6 +154,7 @@ class FakeManager:
         self.healthy = True
         self.ready = True
         self.failure_reason = None
+        self.active_mode = True
 
     def start(self):
         raise AssertionError("assess must not start the monitor")
@@ -332,6 +337,59 @@ class QualificationTests(unittest.TestCase):
 
     def app(self):
         return self.fixture.manager, self.fixture.provider
+
+    def test_active_mode_required_on_manager_and_each_guard(self):
+        self.fixture.manager.active_mode = False
+        report = dq.assess(*self.app())
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["failure"], "monitor_not_active")
+        self.assertEqual(self.fixture.provider.calls, 0)
+
+        self.fixture.set_index(0)
+        self.fixture.manager.active_mode = True
+        self.fixture.manager.guards["windows"].active_mode = False
+        report = dq.assess(*self.app())
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["failure"], "guard_not_active:windows")
+        self.assertEqual(self.fixture.provider.calls, 0)
+
+    def test_explicit_activity_required_and_false_or_missing_rejected(self):
+        def plan(transform):
+            def observation(idx):
+                obs = valid_observation(idx + 1)
+                transform(obs)
+                return obs
+            return observation
+
+        # Foreground visibility alone is never a fallback for activity.
+        def legacy_only(obs):
+            obs.pop("activity")
+            obs["foreground"] = {"status": "observed", "android": "foreground",
+                                 "windows": "foreground"}
+        self.fixture.observation_plan = plan(legacy_only)
+        report = dq.assess(*self.app())
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["failure"], "worker_unknown")
+
+        self.fixture.set_index(0)
+        self.fixture.provider.calls = 0
+
+        def inactive_android(obs):
+            obs["activity"]["android"] = "inactive"
+        self.fixture.observation_plan = plan(inactive_android)
+        report = dq.assess(*self.app())
+        self.assertFalse(report["ok"])
+        self.assertIn("preservation:activity:worker_inactive", report["failure"])
+
+        self.fixture.set_index(0)
+        self.fixture.provider.calls = 0
+
+        def unknown_windows(obs):
+            obs["activity"]["windows"] = "unknown"
+        self.fixture.observation_plan = plan(unknown_windows)
+        report = dq.assess(*self.app())
+        self.assertFalse(report["ok"])
+        self.assertIn("preservation:activity:worker_unknown", report["failure"])
 
     def test_valid_100_pairs_and_100_distinct_observations(self):
         manager, provider = self.app()

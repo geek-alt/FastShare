@@ -558,10 +558,10 @@ impl TemporaryIdentity {
 /// `EVIDENCE_RENEW_INTERVAL` to renew the lease. Implementations must return
 /// a newly sampled observation (never a cached baseline), stamp `oldest` with
 /// the local `Instant` clock, and return `None` whenever any required
-/// preservation, membership, foreground or thermal evidence is missing,
-/// uncertain or contradictory. `observe` must return promptly (a bounded
-/// snapshot, not a blocking OS query); blocking IO is bounded independently by
-/// the lease freshness window and the exchange watchdog.
+/// preservation, membership, active-and-approved worker or thermal evidence
+/// is missing, uncertain or contradictory. `observe` must return promptly (a
+/// bounded snapshot, not a blocking OS query); blocking IO is bounded
+/// independently by the lease freshness window and the exchange watchdog.
 pub trait EvidenceProvider: Send {
     fn observe(&mut self, route: Route, session: [u8; 16]) -> Option<Observation>;
 }
@@ -982,7 +982,7 @@ mod tests {
             windows_sequence: 1,
             station_and_internet_preserved: true,
             vpn_and_default_routes_unchanged: true,
-            both_foreground_and_approved: true,
+            both_active_and_approved: true,
             both_members_and_on_link: true,
             thermal_and_cellular_ok: true,
         }

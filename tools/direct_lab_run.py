@@ -40,30 +40,29 @@ from direct_restoration import PhysicalRestorationObserver
 from direct_selection import OperatorSelection
 from direct_watchdog import ROLE_ANDROID_GO, issue_role_lease
 
+try:
+    from direct_activity_log import ActivityLog
+except Exception:
+    ActivityLog = None
+
 __all__ = [
+    "ActivityLog",
     "CONFIG",
     "FILE_SELECTED_CONFIRM_TOKEN",
     "FILE_SIZE",
-    "FOREGROUND_PROMPT",
-    "FOREGROUND_TIMEOUT_S",
     "GatedLivenessProbe",
     "LabRunError",
     "SCHEMA",
-    "WINDOWS_LAB_ARMED_TIMEOUT_S",
     "main",
     "passive_readiness_ok",
     "run",
-    "wait_for_foreground",
-    "windows_lab_armed",
+    "windows_worker_active",
 ]
 
 SCHEMA = "direct-lab-run/1"
 CONFIG = "B1-C"
 ROLE = ROLE_ANDROID_GO
 FILE_SIZE = 65536
-FOREGROUND_PROMPT = "Switch to the Windows FastShare lab and keep both apps in front now"
-FOREGROUND_TIMEOUT_S = 20.0
-WINDOWS_LAB_ARMED_TIMEOUT_S = direct_lab_focus.WINDOWS_LAB_ARMED_TIMEOUT_S
 CONSENT_WINDOW_S = 180.0
 MONITOR_READY_TIMEOUT_S = 39.0
 PROVIDER_READY_TIMEOUT_S = 15.0
@@ -122,7 +121,7 @@ def _ask_required(input_fn, prompt: str, code: str = "input_required") -> str:
 
 
 def _ask_pid(input_fn) -> int:
-    text = _ask_required(input_fn, "Windows FastShare foreground PID: ", "windows_pid_invalid")
+    text = _ask_required(input_fn, "Windows FastShare PID: ", "windows_pid_invalid")
     _require(re.fullmatch(r"[0-9]{1,10}", text) is not None, "windows_pid_invalid")
     pid = int(text)
     _require(0 < pid <= 0xFFFFFFFF, "windows_pid_invalid")
@@ -326,21 +325,42 @@ def live_passive_readiness_ok(manager, provider) -> bool:
     return report is not None and report.get("prior_snapshot_passive_fresh") is True
 
 
-def wait_for_foreground(pid, timeout_s=FOREGROUND_TIMEOUT_S):
-    """Observe the selected lab foreground PID without forcing focus."""
-    return direct_lab_focus.wait_for_foreground(pid, timeout_s=timeout_s)
+def windows_worker_active(pid):
+    """Return True only for the exact live Windows worker and fresh heartbeat."""
+    return direct_lab_focus.windows_worker_active(pid)
 
 
-def windows_lab_armed(pid, timeout_s=WINDOWS_LAB_ARMED_TIMEOUT_S):
-    """Read-only check that the selected Windows lab is explicitly armed."""
-    return direct_lab_focus.windows_lab_armed(pid, timeout_s=timeout_s)
-
-
-def _windows_lab_armed(pid):
+def _windows_worker_active(pid):
     try:
-        return windows_lab_armed(pid) is True
+        return windows_worker_active(pid) is True
     except Exception:
         return False
+
+
+def _start_activity_log(manager):
+    """Best-effort activity log; logging never authorizes or affects checks."""
+    if ActivityLog is None:
+        return None
+    log = None
+    try:
+        log = ActivityLog()
+        log.start(manager)
+        return log
+    except Exception:
+        if log is not None:
+            _close_activity_log(log)
+        return None
+
+
+def _close_activity_log(log) -> None:
+    if log is None:
+        return
+    try:
+        closer = getattr(log, "close", None)
+        if callable(closer):
+            closer()
+    except Exception:
+        pass
 
 
 def _close_best_effort(target) -> None:
@@ -372,7 +392,7 @@ def _execute(input_fn=None, output_fn=None, *, selected=False):
     except Exception as exc:
         raise LabRunError(_safe_error_code(exc, "android_lab_apk_path_invalid")) from None
     pid = _ask_pid(ask)
-    _require(_windows_lab_armed(pid), "windows_lab_not_armed")
+    _require(_windows_worker_active(pid), "windows_lab_not_armed")
     ledger = _open_existing_ledger(ask)
     session = _fresh_session()
     selection = _select_pairing(
@@ -460,15 +480,12 @@ def _execute(input_fn=None, output_fn=None, *, selected=False):
     except Exception as exc:
         raise LabRunError(_safe_error_code(exc, "consent_invalid")) from None
 
-    emit(FOREGROUND_PROMPT)
-    if wait_for_foreground(pid, timeout_s=FOREGROUND_TIMEOUT_S) is not True:
-        raise LabRunError("foreground_not_observed")
-
     manager = None
     provider = None
     observer = None
     streams = None
     windows = None
+    activity_log = None
     try:
         manager = calibrated_monitor(adb_path=adb_path, serial=serial, windows_pid=pid)
         policy = LabVpnPolicy(manager, serial=serial, adb_path=adb_path)
@@ -488,16 +505,18 @@ def _execute(input_fn=None, output_fn=None, *, selected=False):
             raise LabRunError(_safe_error_code(exc, "authorization_invalid")) from None
 
         holder = {"provider": None}
-        gated = GatedLivenessProbe(
-            None, lambda: live_passive_readiness_ok(manager, holder["provider"])
-        )
+
+        def live_gate_ready():
+            passive_ok = live_passive_readiness_ok(manager, holder["provider"]) is True
+            worker_ok = _windows_worker_active(pid)
+            return passive_ok and worker_ok
+
+        gated = GatedLivenessProbe(None, live_gate_ready)
         provider = PreservationLiveProvider(
             adb_path=adb_path,
             android_serial=serial,
             android_reader=streams,
             tcp_warmup_s=30.0,
-            windows_foreground_pid=pid,
-            windows_foreground_app_path=DIRECT_LAB_FOREGROUND_APP,
             android_vpn_policy_observer=policy,
             liveness_probe=gated,
             restoration_observer=observer,
@@ -510,6 +529,7 @@ def _execute(input_fn=None, output_fn=None, *, selected=False):
             foreground_app_path=DIRECT_LAB_FOREGROUND_APP, verify_association=True)
         windows.begin_tcp_baseline()
         manager.start()
+        activity_log = _start_activity_log(manager)
         streams.__enter__()
         provider.start()
         if not manager.wait_ready(MONITOR_READY_TIMEOUT_S):
@@ -518,7 +538,7 @@ def _execute(input_fn=None, output_fn=None, *, selected=False):
         windows.finish_tcp_baseline()
         _require(provider.wait_ready(PROVIDER_READY_TIMEOUT_S) is True, "provider_not_ready")
         _require(passive_readiness_ok(manager, provider) is True, "passive_readiness_unverified")
-        _require(_windows_lab_armed(pid), "windows_lab_not_armed")
+        _require(_windows_worker_active(pid), "windows_lab_not_armed")
         if selected:
             current_file = _read_selected_or_error(
                 sender, adb_path=adb_path, serial=serial
@@ -542,11 +562,10 @@ def _execute(input_fn=None, output_fn=None, *, selected=False):
             serial=serial,
             lab_apk_path=lab_apk_path,
             windows_peer_id=selection.selected_aep,
-            windows_foreground_pid=pid,
-            windows_foreground_app_path=DIRECT_LAB_FOREGROUND_APP,
         )
         return report, (selected_file.size if selected else FILE_SIZE)
     finally:
+        _close_activity_log(activity_log)
         _close_best_effort(windows)
         _close_best_effort(provider)
         _close_best_effort(manager)

@@ -60,7 +60,9 @@ pub struct Observation {
     pub windows_sequence: u64,
     pub station_and_internet_preserved: bool,
     pub vpn_and_default_routes_unchanged: bool,
-    pub both_foreground_and_approved: bool,
+    /// Both peers independently verified fresh worker activity and manual
+    /// consent; UI focus alone does not satisfy this guard.
+    pub both_active_and_approved: bool,
     pub both_members_and_on_link: bool,
     pub thermal_and_cellular_ok: bool,
 }
@@ -79,7 +81,7 @@ impl Observation {
             && self.windows_sequence > 0
             && self.station_and_internet_preserved
             && self.vpn_and_default_routes_unchanged
-            && self.both_foreground_and_approved
+            && self.both_active_and_approved
             && self.both_members_and_on_link
             && self.thermal_and_cellular_ok
     }
@@ -475,7 +477,7 @@ mod tests {
             windows_sequence: 1,
             station_and_internet_preserved: true,
             vpn_and_default_routes_unchanged: true,
-            both_foreground_and_approved: true,
+            both_active_and_approved: true,
             both_members_and_on_link: true,
             thermal_and_cellular_ok: true,
         }
@@ -523,7 +525,7 @@ mod tests {
                 ..next
             },
             Observation {
-                both_foreground_and_approved: false,
+                both_active_and_approved: false,
                 ..next
             },
             Observation {
@@ -651,7 +653,7 @@ mod tests {
             windows_sequence: 1,
             station_and_internet_preserved: true,
             vpn_and_default_routes_unchanged: true,
-            both_foreground_and_approved: true,
+            both_active_and_approved: true,
             both_members_and_on_link: true,
             thermal_and_cellular_ok: true,
         }
@@ -694,6 +696,18 @@ mod tests {
         assert!(!at_limit.is_fresh_at(now));
         assert!(fresh.is_fresh_at(now));
         assert!(!future.is_fresh_at(now));
+    }
+
+    #[test]
+    fn observation_requires_both_active_and_approved() {
+        let observation = loopback_observation(loopback_route(1234), [1; 16]);
+        assert!(observation.is_fresh_at(Instant::now()));
+        let unapproved = Observation {
+            both_active_and_approved: false,
+            ..observation
+        };
+        assert!(!unapproved.is_fresh_at(Instant::now()));
+        assert!(Lease::new(unapproved, |_, _| true).is_err());
     }
 
     #[test]

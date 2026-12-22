@@ -13,6 +13,10 @@ namespace FastShare.WiFiDirect.Windows.Passive
         public bool? Routes;
         public bool? Foreground;
         public bool? Tcp;
+        /// <summary>Lab-only live worker proof value (true active, false inactive, null unknown).</summary>
+        public bool? Active;
+        /// <summary>True only for the exact lab bin-direct-file worker-proof mode.</summary>
+        public bool WorkerProof;
     }
 
     public sealed class PassiveChecks
@@ -23,6 +27,9 @@ namespace FastShare.WiFiDirect.Windows.Passive
         public bool? Foreground;
         public bool? Tcp;
         public bool? Association;
+        /// <summary>Lab-only check value serialized as "active" instead of "foreground".</summary>
+        public bool? Active;
+        public bool WorkerProof;
     }
 
     public sealed class PassiveSample
@@ -104,6 +111,8 @@ namespace FastShare.WiFiDirect.Windows.Passive
         public const string RoutesError = "routes_error";
         public const string ForegroundLost = "foreground_lost";
         public const string ForegroundUnknown = "foreground_unknown";
+        public const string WorkerInactive = "worker_inactive";
+        public const string WorkerUnknown = "worker_unknown";
         public const string AssociationLost = "association_lost";
         public const string AssociationUnknown = "association_unknown";
         public const string AssociationChanged = "association_changed";
@@ -126,6 +135,7 @@ namespace FastShare.WiFiDirect.Windows.Passive
             VpnInactive, VpnUnknown, VpnError,
             RoutesMissing, RoutesChanged, RoutesUnknown, RoutesError,
             ForegroundLost, ForegroundUnknown,
+            WorkerInactive, WorkerUnknown,
             AssociationLost, AssociationUnknown, AssociationChanged,
             PermissionMissing, PermissionUnknown,
             ThermalHigh, ThermalUnknown, MobileGrowth, MobileUnknown,
@@ -145,14 +155,22 @@ namespace FastShare.WiFiDirect.Windows.Passive
 
         public static PassiveSample Evaluate(int seq, long sampledMs, int elapsedMs, PassiveRawObservation raw, bool? association)
         {
+            return Evaluate(seq, sampledMs, elapsedMs, raw, association, false);
+        }
+
+        public static PassiveSample Evaluate(int seq, long sampledMs, int elapsedMs, PassiveRawObservation raw, bool? association, bool workerProof)
+        {
+            bool labWorkerProof = workerProof || (raw != null && raw.WorkerProof);
             PassiveChecks checks = new PassiveChecks
             {
                 Wifi = raw != null ? raw.Wifi : null,
                 Vpn = raw != null ? raw.Vpn : null,
                 Routes = raw != null ? raw.Routes : null,
-                Foreground = raw != null ? raw.Foreground : null,
+                Foreground = labWorkerProof ? null : (raw != null ? raw.Foreground : null),
                 Tcp = raw != null ? raw.Tcp : null,
-                Association = association
+                Association = association,
+                Active = labWorkerProof && raw != null ? raw.Active : null,
+                WorkerProof = labWorkerProof
             };
             string reason;
             bool healthy = EvaluateReason(checks, elapsedMs, out reason);
@@ -191,7 +209,9 @@ namespace FastShare.WiFiDirect.Windows.Passive
             string code = MandatoryFailure("wifi", checks.Wifi)
                 ?? MandatoryFailure("vpn", checks.Vpn)
                 ?? MandatoryFailure("routes", checks.Routes)
-                ?? MandatoryFailure("foreground", checks.Foreground)
+                ?? (checks.WorkerProof
+                    ? MandatoryWorkerFailure(checks.Active)
+                    : MandatoryFailure("foreground", checks.Foreground))
                 ?? MandatoryFailure("tcp", checks.Tcp)
                 ?? MandatoryFailure("association", checks.Association);
             if (code != null)
@@ -203,14 +223,14 @@ namespace FastShare.WiFiDirect.Windows.Passive
             return true;
         }
 
-        public static string CheckName(int index)
+        public static string CheckName(int index, bool workerProof = false)
         {
             switch (index)
             {
                 case 0: return "wifi";
                 case 1: return "vpn";
                 case 2: return "routes";
-                case 3: return "foreground";
+                case 3: return workerProof ? "active" : "foreground";
                 case 4: return "tcp";
                 default: return "association";
             }
@@ -224,10 +244,16 @@ namespace FastShare.WiFiDirect.Windows.Passive
                 case 0: return checks.Wifi;
                 case 1: return checks.Vpn;
                 case 2: return checks.Routes;
-                case 3: return checks.Foreground;
+                case 3: return checks.WorkerProof ? checks.Active : checks.Foreground;
                 case 4: return checks.Tcp;
                 default: return checks.Association;
             }
+        }
+
+        private static string MandatoryWorkerFailure(bool? value)
+        {
+            if (value == true) return null;
+            return value.HasValue ? PassiveReasonCodes.WorkerInactive : PassiveReasonCodes.WorkerUnknown;
         }
 
         private static string MandatoryFailure(string name, bool? value)
@@ -273,7 +299,10 @@ namespace FastShare.WiFiDirect.Windows.Passive
             if (double.IsNaN(elapsed) || double.IsInfinity(elapsed) || elapsed < 0) elapsed = 0;
             if (elapsed > int.MaxValue) elapsed = int.MaxValue;
             int elapsedMs = (int)Math.Round(elapsed, MidpointRounding.AwayFromZero);
-            return PassiveSampleEvaluator.Evaluate(seq, sampledMs, elapsedMs, raw, association);
+            ILabWorkerProofSource workerSource = source as ILabWorkerProofSource;
+            bool workerProof = (workerSource != null && workerSource.UsesLabWorkerProof)
+                || (raw != null && raw.WorkerProof);
+            return PassiveSampleEvaluator.Evaluate(seq, sampledMs, elapsedMs, raw, association, workerProof);
         }
     }
 
@@ -313,7 +342,8 @@ namespace FastShare.WiFiDirect.Windows.Passive
             sb.Append("\"wifi\":").Append(NullableBool(c.Wifi));
             sb.Append(",\"vpn\":").Append(NullableBool(c.Vpn));
             sb.Append(",\"routes\":").Append(NullableBool(c.Routes));
-            sb.Append(",\"foreground\":").Append(NullableBool(c.Foreground));
+            if (c.WorkerProof) sb.Append(",\"active\":").Append(NullableBool(c.Active));
+            else sb.Append(",\"foreground\":").Append(NullableBool(c.Foreground));
             sb.Append(",\"tcp\":").Append(NullableBool(c.Tcp));
             sb.Append(",\"association\":").Append(NullableBool(c.Association));
             sb.Append("}}");

@@ -395,18 +395,18 @@ Invoke-TestCase 'wrapper arguments contain exact technical values and optional g
 
 Invoke-TestCase 'WPF process decision reuses only the exact executable path' {
     $wpf = 'C:\Lab\apps\windows\bin-direct-file\FastShare.exe'
-    $exact = [pscustomobject]@{ Id = 111; Path = $wpf; HasExited = $false; MainWindowHandle = 0 }
-    $exactWindow = [pscustomobject]@{ Id = 222; Path = $wpf.ToUpperInvariant(); HasExited = $false; MainWindowHandle = 99 }
-    $wrong = [pscustomobject]@{ Id = 333; Path = 'C:\Other\FastShare.exe'; HasExited = $false; MainWindowHandle = 5 }
-    $dead = [pscustomobject]@{ Id = 444; Path = $wpf; HasExited = $true; MainWindowHandle = 0 }
+    $exact = [pscustomobject]@{ Id = 111; Path = $wpf; HasExited = $false }
+    $exactOther = [pscustomobject]@{ Id = 222; Path = $wpf.ToUpperInvariant(); HasExited = $false }
+    $wrong = [pscustomobject]@{ Id = 333; Path = 'C:\Other\FastShare.exe'; HasExited = $false }
+    $dead = [pscustomobject]@{ Id = 444; Path = $wpf; HasExited = $true }
     $d1 = Get-FastShareProcessDecision -Processes @($exact) -WpfExe $wpf
-    Check-Equal 'reuse' $d1.Action 'exact process reuse'
+    Check-Equal 'reuse' $d1.Action 'exact process reuse without any window or focus state'
     Check-Equal 111 $d1.ProcessId 'exact PID'
     $d2 = Get-FastShareProcessDecision -Processes @($wrong) -WpfExe $wpf
     Check-Equal 'launch' $d2.Action 'wrong process is not reused'
-    $d3 = Get-FastShareProcessDecision -Processes @($wrong, $exact, $exactWindow) -WpfExe $wpf
-    Check-Equal 'reuse' $d3.Action 'exact process selected among several'
-    Check-Equal 222 $d3.ProcessId 'windowed exact process preferred'
+    $d3 = Get-FastShareProcessDecision -Processes @($wrong, $exact, $exactOther) -WpfExe $wpf
+    Check-Equal 'reuse' $d3.Action 'exact background process selected among several'
+    Check-Equal 111 $d3.ProcessId 'exact process reused regardless of window or focus state'
     $d4 = Get-FastShareProcessDecision -Processes @($dead, $wrong) -WpfExe $wpf
     Check-Equal 'launch' $d4.Action 'exited/wrong processes are not reused'
     $d5 = Get-FastShareProcessDecision -Processes @() -WpfExe $wpf
@@ -482,7 +482,7 @@ function Initialize-OrchestrationMock {
         param([string]$FilePath, [string]$WorkingDirectory)
         [void]$script:T_WpfLaunches.Add([pscustomobject]@{ FilePath = $FilePath; WorkingDirectory = $WorkingDirectory })
         [void]$script:T_Events.Add('wpf-launch')
-        return [pscustomobject]@{ Id = 4321; Path = $FilePath; HasExited = $false; MainWindowHandle = 1234 }
+        return [pscustomobject]@{ Id = 4321; Path = $FilePath; HasExited = $false }
     }
     Set-TestOverride 'Invoke-DirectDesktopWrapper' {
         param([string]$PythonPath, [string]$WrapperPath, [string[]]$WrapperArgs, [string]$WorkingDirectory)
@@ -549,6 +549,13 @@ Invoke-TestCase 'orchestration checks Android state before launching, then hands
     Check-True ($hostText -match 'Direct lab \(debug\)') 'operator Direct lab navigation shown'
     Check-True ($hostText -match 'Arm Direct lab') 'operator arm instructions shown'
     Check-True ($hostText -match 'READY') 'operator readiness instruction shown'
+    Check-True ($hostText -match 'Initial setup may launch apps while the phone is unlocked for manual actions') 'unlocked manual launch explanation shown'
+    Check-True ($hostText -match 'Start the Android lab connected device service manually if needed') 'Android connected device service manual start explained'
+    Check-True ($hostText -match 'may continue while .*background') 'background continuation explained'
+    Check-True ($hostText -match 'Switch back to either app only for actual approvals') 'switch back only for actual approvals explained'
+    Check-True ($hostText -notmatch 'leave Windows FastShare in front') 'no requirement to leave Windows lab in front'
+    Check-True ($hostText -notmatch 'Keep both apps in front') 'no requirement to keep both apps in front'
+    Check-True ($hostText -notmatch 'Keep the Android FastShare Wi-Fi Direct bridge open, unlocked, and in front') 'no requirement to keep Android UI in front'
     Check-True ($hostText -notmatch '192\.0\.2\.77') 'no wireless address printed'
     Check-True ($hostText -notmatch 'SECRET') 'no secret printed'
     Check-True ($hostText -notmatch '--generated') 'generated not mentioned in base run'
@@ -557,7 +564,7 @@ Invoke-TestCase 'orchestration checks Android state before launching, then hands
 Invoke-TestCase 'orchestration reuses exact running WPF process and propagates wrapper exit code' {
     $root = New-TestFixture -Name 'orch-reuse'
     $exactWpf = [System.IO.Path]::Combine($root, 'apps\windows\bin-direct-file\FastShare.exe')
-    $existing = [pscustomobject]@{ Id = 777; Path = $exactWpf; HasExited = $false; MainWindowHandle = 55 }
+    $existing = [pscustomobject]@{ Id = 777; Path = $exactWpf; HasExited = $false }
     Initialize-OrchestrationMock -Root $root -Overrides @{ ExistingProcesses = @($existing) }
     $script:T_WrapperExit = 7
     $result = Invoke-MockedLauncherWithHost -Root $root -Generated
@@ -799,6 +806,8 @@ Invoke-TestCase 'end-to-end mock adb, reused dummy WPF process and mock wrapper'
         Check-True ($output1 -notmatch 'Choose folder') 'end-to-end no folder support assumed'
         Check-True ($output1 -match 'Arm Direct lab') 'end-to-end arm instructions'
         Check-True ($output1 -match 'READY') 'end-to-end readiness instruction'
+        Check-True ($output1 -match 'Start the Android lab connected device service manually if needed') 'end-to-end Android service instruction'
+        Check-True ($output1 -match 'Switch back to either app only for actual approvals') 'end-to-end switch back only for approvals'
         Check-True ($output1 -notmatch '192\.0\.2\.88') 'end-to-end no wireless address printed'
         Check-True ($output1 -notmatch 'SECRET-E2E') 'end-to-end no secret printed'
         $ledgerHashAfter1 = (Get-FileHash -LiteralPath $ledger -Algorithm SHA256).Hash

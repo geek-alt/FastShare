@@ -62,10 +62,10 @@ final class WifiDirectBridgeProtocol {
     /**
      * True only when no radio session is active or tearing down: the debug
      * adapter has no running session and the bridge is either unused or in a
-     * terminal state whose cleanup was verified. Local file pickers may only
-     * launch while this is true because ACTION_OPEN_DOCUMENT and
-     * ACTION_CREATE_DOCUMENT pause the foreground Activity (which aborts an
-     * active radio session).
+     * terminal state whose cleanup was verified. Local file pickers launched
+     * from the visible Activity remain gated on this idle state so staging or
+     * export never overlaps an active radio session; Activity pause itself no
+     * longer aborts service-owned radio work.
      */
     static boolean radioIdleForLocalPicker(String state, boolean cleanupVerified,
             boolean adapterRunning) {

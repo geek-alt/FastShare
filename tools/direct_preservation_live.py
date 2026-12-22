@@ -67,13 +67,16 @@ Real platform reads (default, no mutation, no traffic):
     Independent DNS/TCP liveness remains mandatory.
 
 Callbacks (caller/app-side evidence where the OS alone is insufficient):
-  ap_observers[platform](context), foreground_observers[platform](context),
-  android_vpn_policy_observer(context), liveness_probe(context),
-  restoration_observer(context).  Callbacks run bounded; exceptions and
-  timeouts are reduced to fixed codes and latched fail-closed, never exposing
-  exception text.  Built-in AP observation is used when no AP observer is
-  supplied; built-in foreground observation is used for Android and for
-  Windows only when a trusted foreground app path/PID was explicitly supplied.
+  ap_observers[platform](context), activity_observers[platform](context),
+  foreground_observers[platform](context), android_vpn_policy_observer(context),
+  liveness_probe(context), restoration_observer(context).  Callbacks run
+  bounded; exceptions and timeouts are reduced to fixed codes and latched
+  fail-closed, never exposing exception text.  Built-in AP observation is used
+  when no AP observer is supplied.  Explicit paired activity evidence is
+  required for lab observations; actual UI foreground visibility is optional
+  diagnostics only and never substitutes for activity.  Windows native
+  activity verifies the supervised worker live via
+  direct_lab_focus.windows_worker_active(pid) (lazy import, no UI).
 
 Liveness:
   * An injected liveness_probe (already established/verified controls or
@@ -270,7 +273,8 @@ _PROVIDER_REASON_CODES = frozenset({
     "malformed_sample", "collection_rejected", "android_collection_too_slow",
     "android_frame_stale", "sample_time_inconsistent", "android_clock_unavailable",
     "android_frame_timeout", "wifi_validation_unavailable", "wifi_not_validated",
-    "wifi_validation_invalid", "observation_stale",
+    "wifi_validation_invalid", "observation_stale", "worker_inactive", "worker_unknown",
+    "android_platform_not_active",
 })
 
 
@@ -1220,7 +1224,26 @@ class WindowsNativeReader:
         except Exception:
             return {"status": "unknown", "reason": "tcp_query_failed", "value": []}
 
+    def _read_activity(self) -> dict[str, Any]:
+        """Verify the supervised Windows worker live; never use UI visibility."""
+        if self._foreground_pid is None:
+            return {"status": "unknown", "reason": "worker_unknown", "state": "unknown"}
+        try:
+            from direct_lab_focus import windows_worker_active
+        except Exception:
+            return {"status": "unknown", "reason": "worker_unknown", "state": "unknown"}
+        try:
+            active = windows_worker_active(self._foreground_pid)
+        except Exception:
+            return {"status": "unknown", "reason": "worker_unknown", "state": "unknown"}
+        if active is True:
+            return {"status": "ok", "state": "active"}
+        if active is False:
+            return {"status": "ok", "reason": "worker_inactive", "state": "inactive"}
+        return {"status": "unknown", "reason": "worker_unknown", "state": "unknown"}
+
     def _read_foreground(self) -> dict[str, Any]:
+        """Optional UI visibility diagnostic; never used as activity proof."""
         if self._foreground_pid is None and self._foreground_path is None:
             return {"status": "unknown", "reason": "foreground_selection_missing", "state": "unknown"}
         if os.name != "nt":
@@ -1287,6 +1310,7 @@ class WindowsNativeReader:
                 "adapters": adapters,
                 "route_probes": route_probes,
                 "tcp": self._read_tcp(),
+                "activity": self._read_activity(),
                 "foreground": self._read_foreground(),
                 "location": location,
                 "wlan": wlan,
@@ -1320,6 +1344,7 @@ def _unknown_android_state(reason: str) -> dict[str, Any]:
         "permissions": {"status": "unknown", "reason": reason, "installed": None,
                         "local_network": "unknown", "nearby_wifi_devices": "unknown"},
         "foreground": lc._unknown_entry(reason) | {"state": "unknown"},
+        "activity": None,
         "location": lc._unknown_entry(reason) | {"mode": None, "label": None},
         "routes_status": "unknown",
         "routes_reason": reason,
@@ -1419,7 +1444,8 @@ def _android_app_vpn_route_candidate(
 
 _APP_PLATFORM_KEYS = frozenset({
     "version", "uid", "seq", "start_ms", "end_ms", "nearby", "local_network",
-    "precise", "location", "location_mode", "foreground", "thermal", "start_host",
+    "precise", "location", "location_mode", "foreground", "active", "thermal",
+    "start_host",
 })
 _APP_PLATFORM_RAW_KEYS = frozenset({
     "connectivity", "wifi_status", "routes", "uid_routes", "tcp_ss", "tcp4", "tcp6",
@@ -1470,13 +1496,11 @@ def _parse_android_platform(
         return None, "android_platform_invalid"
     if end_ms - start_ms > MAX_COLLECTION_MS:
         return None, "android_platform_duration_invalid"
-    for key in ("nearby", "local_network", "precise", "location", "foreground"):
+    for key in ("nearby", "local_network", "precise", "location", "foreground", "active"):
         if type(value[key]) is not bool:
             return None, "android_platform_invalid"
     if not (value["local_network"] and value["nearby"]):
         return None, "android_platform_permission_not_granted"
-    if not value["foreground"]:
-        return None, "android_platform_not_foreground"
     if not (value["location"] and value["precise"]):
         return None, "android_platform_location_unverified"
     location_mode, thermal = value["location_mode"], value["thermal"]
@@ -1500,6 +1524,7 @@ def _parse_android_platform(
         "location": value["location"],
         "location_mode": location_mode,
         "foreground": value["foreground"],
+        "active": value["active"],
         "thermal": thermal,
         "start_host": float(start_host),
     }, None
@@ -1556,6 +1581,7 @@ def _normalize_android_raw(
         "permissions": {"status": "unknown", "reason": "unavailable", "installed": None,
                         "local_network": "unknown", "nearby_wifi_devices": "unknown"},
         "foreground": lc._unknown_entry("unavailable") | {"state": "unknown"},
+        "activity": None,
         "location": lc._unknown_entry("unavailable") | {"mode": None, "label": None},
         "routes_status": "unknown",
         "routes_reason": "unavailable",
@@ -1630,7 +1656,7 @@ def _normalize_android_raw(
         }
         sources["permissions"] = lc._status_entry("ok") if perms["status"] == "ok" else lc._unknown_entry(perms.get("reason") or "source_unknown")
 
-    # Foreground.
+    # Optional UI visibility diagnostic; never used as activity proof.
     if platform_mode and platform is not None:
         fg = {"status": "ok", "reason": None,
               "state": "foreground" if platform["foreground"] else "background"}
@@ -1638,6 +1664,20 @@ def _normalize_android_raw(
         fg = lc.parse_android_foreground(sections["window"])
     state["foreground"] = fg
     sources["foreground"] = lc._status_entry(fg["status"], fg.get("reason"))
+
+    # Explicit app service activity evidence. False activity keeps the known
+    # "inactive" state for the watchdog worker_inactive fault, while the
+    # Android source itself fails closed instead of looking ready.
+    if platform_mode and platform is not None:
+        state["activity"] = {
+            "status": "ok", "reason": None,
+            "state": "active" if platform["active"] else "inactive",
+        }
+        if platform["active"]:
+            sources["activity"] = lc._status_entry("ok")
+        else:
+            sources["activity"] = lc._unknown_entry("android_platform_not_active")
+            state["reason"] = "android_platform_not_active"
 
     # Location.
     if platform_mode and platform is not None:
@@ -1884,6 +1924,7 @@ def _unknown_windows_state(reason: str) -> dict[str, Any]:
         "vpn_state": None,
         "tcp": {"status": "unknown", "reason": reason, "sessions": []},
         "foreground": lc._unknown_entry(reason) | {"state": "unknown"},
+        "activity": None,
         "location": lc._unknown_entry(reason) | {"mode": "unknown"},
         "wifi_validated": None,
         "wlan": {"status": "unknown", "reason": reason},
@@ -1906,6 +1947,21 @@ def _normalize_windows_raw(
         route_state = lc._derive_windows_route_state(raw, adapters, refs)
     tcp = lc._normalize_windows_tcp(raw, refs)
     foreground = lc._raw_state_section(raw, "foreground", "state", {"foreground", "background"})
+    if "activity" in raw or type(raw.get("active")) is bool:
+        if "activity" in raw:
+            activity = lc._raw_state_section(raw, "activity", "state", {"active", "inactive"})
+            if activity.get("status") != "ok":
+                section = raw.get("activity")
+                if isinstance(section, Mapping):
+                    reason = section.get("reason")
+                    if reason in ("worker_inactive", "worker_unknown"):
+                        activity = lc._unknown_entry(reason) | {"state": "unknown"}
+        else:
+            activity = lc._status_entry("ok") | {
+                "state": "active" if raw.get("active") else "inactive"
+            }
+    else:
+        activity = None
     location = lc._raw_state_section(raw, "location", "mode", {"off", "on"})
 
     # WLAN association (raw internal; never emitted).
@@ -1998,7 +2054,11 @@ def _normalize_windows_raw(
             None if isinstance(wifi_validated, bool) else (wifi_validation_reason or "wifi_validation_unavailable"),
         ),
     }
-    status = "ok" if all(entry.get("status") == "ok" for entry in sources.values()) else "unknown"
+    required_sources = ["adapters", "routes", "tcp", "location", "wlan", "wifi_validation"]
+    if activity is not None:
+        sources["activity"] = lc._status_entry(activity["status"], activity.get("reason"))
+        required_sources.append("activity")
+    status = "ok" if all(sources[name].get("status") == "ok" for name in required_sources) else "unknown"
     return {
         "status": status,
         "reason": None if status == "ok" else "source_unknown",
@@ -2010,6 +2070,7 @@ def _normalize_windows_raw(
         "vpn_state": route_state["vpn_state"],
         "tcp": tcp,
         "foreground": foreground,
+        "activity": activity,
         "location": location,
         "wifi_validated": wifi_validated,
         "wifi_validation_reason": wifi_validation_reason,
@@ -2096,6 +2157,36 @@ def _run_bounded_liveness_probe(auth: LivenessAuthorization) -> tuple[dict[str, 
 # ---------------------------------------------------------------------------
 
 
+def _windows_monitor_selection(monitor: Any) -> tuple[int | None, str | None]:
+    """Recover the explicit Windows lab PID/path from the fast-monitor argv."""
+    try:
+        guards = getattr(monitor, "guards", monitor)
+        if not isinstance(guards, Mapping):
+            return None, None
+        guard = guards.get("windows")
+        consumer = getattr(guard, "consumer", None)
+        args = list(getattr(consumer, "args", []) or [])
+    except Exception:
+        return None, None
+    pid = None
+    path = None
+    for flag in ("--foreground-pid", "--foreground-app-path"):
+        try:
+            index = args.index(flag)
+        except (ValueError, TypeError):
+            continue
+        if index + 1 >= len(args):
+            continue
+        value = args[index + 1]
+        if flag == "--foreground-pid" and isinstance(value, str) and value.isdigit():
+            candidate = int(value)
+            if 0 < candidate <= 0xFFFFFFFF:
+                pid = candidate
+        elif flag == "--foreground-app-path" and isinstance(value, str) and value.strip():
+            path = value
+    return pid, path
+
+
 class PreservationLiveProvider:
     """Continuously updated passive provider for DirectBridgeSupervisor live_collector."""
 
@@ -2121,6 +2212,7 @@ class PreservationLiveProvider:
         windows_foreground_app_path: str | Path | None = None,
         ap_observers: Mapping[str, Callable[[Mapping[str, Any]], Any]] | None = None,
         foreground_observers: Mapping[str, Callable[[Mapping[str, Any]], Any]] | None = None,
+        activity_observers: Mapping[str, Callable[[Mapping[str, Any]], Any]] | None = None,
         android_vpn_policy_observer: Callable[[Mapping[str, Any]], Any] | None = None,
         liveness_probe: Callable[[Mapping[str, Any]], Any] | None = None,
         liveness_authorization: LivenessAuthorization | None = None,
@@ -2157,7 +2249,11 @@ class PreservationLiveProvider:
             raise PreservationConfigError("tcp_warmup_invalid")
         if expected_windows_location not in ("on", "off") or expected_android_location not in ("on", "off"):
             raise PreservationConfigError("expected_location_invalid")
-        for name, mapping in (("ap_observers", ap_observers), ("foreground_observers", foreground_observers)):
+        for name, mapping in (
+            ("ap_observers", ap_observers),
+            ("foreground_observers", foreground_observers),
+            ("activity_observers", activity_observers),
+        ):
             if mapping is not None:
                 if not isinstance(mapping, Mapping):
                     raise PreservationConfigError(name + "_invalid")
@@ -2232,12 +2328,17 @@ class PreservationLiveProvider:
         self._wifi_key = secrets.token_bytes(32)
         self._ap_observers = dict(ap_observers or {})
         self._foreground_observers = dict(foreground_observers or {})
+        self._activity_observers = dict(activity_observers or {})
         self._ap_slots = {
             p: _CallbackSlot("ap_" + p, self._ap_observers.get(p), self._callback_timeout_s)
             for p in PLATFORMS
         }
         self._foreground_slots = {
             p: _CallbackSlot("fg_" + p, self._foreground_observers.get(p), self._callback_timeout_s)
+            for p in PLATFORMS
+        }
+        self._activity_slots = {
+            p: _CallbackSlot("act_" + p, self._activity_observers.get(p), self._callback_timeout_s)
             for p in PLATFORMS
         }
         self._vpn_policy_slot = _CallbackSlot("android_vpn_policy", android_vpn_policy_observer, self._callback_timeout_s)
@@ -2331,9 +2432,17 @@ class PreservationLiveProvider:
                 )
                 self._android_source = source
             if self._windows_reader is None:
+                worker_pid = self._windows_foreground_pid
+                worker_path = self._windows_foreground_app_path
+                if worker_pid is None or worker_path is None:
+                    derived_pid, derived_path = _windows_monitor_selection(self._fast_monitor)
+                    if worker_pid is None:
+                        worker_pid = derived_pid
+                    if worker_path is None:
+                        worker_path = derived_path
                 self._windows_native = WindowsNativeReader(
-                    windows_foreground_pid=self._windows_foreground_pid,
-                    windows_foreground_app_path=self._windows_foreground_app_path,
+                    windows_foreground_pid=worker_pid,
+                    windows_foreground_app_path=worker_path,
                     expected_windows_location=self._expected_windows_location,
                 )
             thread = threading.Thread(target=self._sampler_main, name="direct-preservation-sampler", daemon=True)
@@ -2706,6 +2815,38 @@ class PreservationLiveProvider:
             return {"status": "unknown", "state": "unknown", "reason": lc._safe_reason(reason, "callback_error")}
         fg = state.get("foreground") or {"status": "unknown", "state": "unknown"}
         return fg
+
+    def _activity_for_platform(
+        self, platform: str, state: Mapping[str, Any], phase: str, timestamps: list[float]
+    ) -> dict[str, Any] | None:
+        slot = self._activity_slots[platform]
+        if slot.configured:
+            started_clock = float(self._clock())
+            outcome, value, _ = slot.call(self._context(phase, platform))
+            timestamps.append(started_clock)
+            if outcome == "ok":
+                act_state = None
+                if isinstance(value, bool):
+                    act_state = "active" if value else "inactive"
+                elif isinstance(value, str):
+                    act_state = value
+                elif isinstance(value, Mapping) and value.get("status") in ("ok", "observed"):
+                    if isinstance(value.get("state"), str):
+                        act_state = value.get("state")
+                    elif type(value.get("active")) is bool:
+                        act_state = "active" if value["active"] else "inactive"
+                if (isinstance(act_state, str)
+                        and act_state.strip().lower() in ("active", "inactive")):
+                    return {"status": "ok", "state": act_state.strip().lower()}
+                return {"status": "unknown", "reason": "invalid_evidence", "state": "unknown"}
+            reason = {"timeout": "timeout", "failed": value if isinstance(value, str) else "callback_error"}.get(outcome, "callback_error")
+            return {"status": "unknown", "reason": lc._safe_reason(reason, "callback_error"), "state": "unknown"}
+        activity = state.get("activity")
+        if isinstance(activity, Mapping):
+            return activity
+        if "activity" in state and activity is None:
+            return None
+        return None
 
     def _vpn_policy(self, phase: str, timestamps: list[float]) -> tuple[str, dict[str, Any]]:
         status, source, _, _ = self._vpn_policy_evidence(phase, timestamps, None)
@@ -3108,7 +3249,7 @@ class PreservationLiveProvider:
                 else lc._status_entry("unknown", _safe_code(entry.get("reason"), "sta_unknown"))
             )
 
-        # Foreground observations.
+        # Optional UI visibility diagnostics; never used as activity proof.
         foreground_platform: dict[str, dict[str, Any]] = {}
         for platform, state in (("android", android), ("windows", windows)):
             foreground_platform[platform] = self._foreground_for_platform(platform, state, phase, timestamps)
@@ -3119,6 +3260,32 @@ class PreservationLiveProvider:
             "android": foreground_platform["android"].get("state") if foreground_platform["android"].get("status") == "ok" else "unknown",
             "windows": foreground_platform["windows"].get("state") if foreground_platform["windows"].get("status") == "ok" else "unknown",
         }
+
+        # Explicit paired worker/service activity evidence.
+        activity_platform: dict[str, dict[str, Any] | None] = {}
+        for platform, state in (("android", android), ("windows", windows)):
+            activity_platform[platform] = self._activity_for_platform(
+                platform, state, phase, timestamps
+            )
+        activity_public: dict[str, Any] | None = None
+        if any(entry is not None for entry in activity_platform.values()):
+            def _act_state(entry: Mapping[str, Any] | None) -> str:
+                if not isinstance(entry, Mapping):
+                    return "unknown"
+                if entry.get("status") not in ("ok", "observed"):
+                    return "unknown"
+                state = entry.get("state")
+                return state if state in ("active", "inactive") else "unknown"
+            act_ok = all(
+                isinstance(entry, Mapping) and entry.get("status") in ("ok", "observed")
+                for entry in activity_platform.values()
+            )
+            activity_public = {
+                "status": "observed" if act_ok else "unknown",
+                "android": _act_state(activity_platform["android"]),
+                "windows": _act_state(activity_platform["windows"]),
+                "evidence": "explicit",
+            }
 
         # Android lab-UID VPN policy callback; must be fresh and bound to the
         # same UID used by the synchronized passive route lookups.
@@ -3372,6 +3539,8 @@ class PreservationLiveProvider:
         completed = float(self._clock())
         age_at_completion = max(0, int(round((completed - oldest_at) * 1000.0)))
         fresh_at_completion = age_at_completion <= self._max_age_ms
+        if activity_public is not None:
+            fields["activity"] = activity_public
         fields["age_ms"] = age_at_completion
         fields["duration_ms"] = age_at_completion
         fields["fresh"] = bool(fresh_at_completion)
@@ -3682,6 +3851,8 @@ class PreservationLiveProvider:
                 "ap_windows": self._ap_slots["windows"].status(),
                 "foreground_android": self._foreground_slots["android"].status(),
                 "foreground_windows": self._foreground_slots["windows"].status(),
+                "activity_android": self._activity_slots["android"].status(),
+                "activity_windows": self._activity_slots["windows"].status(),
                 "android_vpn_policy": self._vpn_policy_slot.status(),
                 "liveness": self._liveness_slot.status(),
                 "restoration_configured": self._restoration_observer is not None,

@@ -157,6 +157,14 @@ def android_raw():
     }
 
 
+def windows_active_raw():
+    """Windows raw with explicit worker activity while real UI is background."""
+    raw = windows_raw()
+    raw["foreground"] = {"status": "ok", "state": "background"}
+    raw["activity"] = {"status": "ok", "state": "active"}
+    return raw
+
+
 def windows_raw():
     return {
         "adapters": {
@@ -1498,6 +1506,59 @@ class CrossCycleLivenessGateTests(ProviderFixtureBase):
         self.assertEqual(report["snapshot_generation"], before_generation)
         self.assertFalse(report["prior_snapshot_passive_fresh"])
         self.assertEqual((probe.usage()["checks"], gate.forwarded_calls), (1, 1))
+
+
+class WorkerActivityTests(unittest.TestCase):
+    def test_native_windows_reader_verifies_worker_live_not_ui_visibility(self):
+        reader = dpl.WindowsNativeReader(
+            windows_foreground_pid=4242,
+            windows_foreground_app_path=dpl.DEFAULT_WINDOWS_FOREGROUND_APP,
+        )
+        try:
+            with patch("direct_lab_focus.windows_worker_active", return_value=True) as active:
+                value = reader._read_activity()
+                self.assertEqual(value, {"status": "ok", "state": "active"})
+                active.assert_called_once_with(4242)
+            with patch("direct_lab_focus.windows_worker_active", return_value=False):
+                value = reader._read_activity()
+                self.assertEqual(value["status"], "ok")
+                self.assertEqual(value["state"], "inactive")
+                self.assertEqual(value["reason"], "worker_inactive")
+            with patch("direct_lab_focus.windows_worker_active",
+                       side_effect=RuntimeError("secret detail")):
+                value = reader._read_activity()
+                self.assertEqual(value["status"], "unknown")
+                self.assertEqual(value["state"], "unknown")
+                self.assertEqual(value["reason"], "worker_unknown")
+                self.assertNotIn("secret", json.dumps(value))
+            # Missing selection/PID is unknown worker evidence, never UI proof.
+            reader_no_pid = dpl.WindowsNativeReader()
+            value = reader_no_pid._read_activity()
+            self.assertEqual(value["reason"], "worker_unknown")
+            reader_no_pid.close()
+        finally:
+            reader.close()
+
+    def test_native_windows_read_returns_activity_and_foreground_diagnostics(self):
+        reader = dpl.WindowsNativeReader(
+            windows_foreground_pid=4242,
+            windows_foreground_app_path=dpl.DEFAULT_WINDOWS_FOREGROUND_APP,
+        )
+        try:
+            with patch.object(reader, "_read_wlan", return_value={"status": "ok", "connected": False}), \
+                    patch.object(reader, "_read_adapters", return_value=None), \
+                    patch.object(reader, "_read_tcp", return_value={"status": "ok", "value": []}), \
+                    patch.object(reader, "_read_activity",
+                                 return_value={"status": "ok", "state": "active"}), \
+                    patch.object(reader, "_read_foreground",
+                                 return_value={"status": "ok", "state": "background"}), \
+                    patch.object(dpl.lc, "_windows_location_probe",
+                                 return_value={"status": "ok", "mode": "on"}):
+                raw = reader.read()
+            self.assertEqual(raw["activity"], {"status": "ok", "state": "active"})
+            self.assertEqual(raw["foreground"], {"status": "ok", "state": "background"})
+        finally:
+            reader.close()
 
 
 if __name__ == "__main__":

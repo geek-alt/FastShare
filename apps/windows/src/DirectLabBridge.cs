@@ -219,6 +219,13 @@ namespace FastShare.Windows
         private string _lastStatusWrittenSession;
         private long _lastStatusWrittenSeq = -1;
         private string _lastStatusWrittenResult;
+        // Process-wide positive sequence so a re-arm in the same process never repeats
+        // or lowers the published heartbeat sequence.
+        private static long _heartbeatSequence;
+        private readonly int _workerProcessId = Process.GetCurrentProcess().Id;
+        private long _lastHeartbeatAttemptTickMs;
+        private long _lastHeartbeatSuccessTickMs;
+        private bool _heartbeatAttempted;
 
         internal DirectLabBridge(EnginePaths paths, IDirectNativeClient native, IDirectEvidenceSource evidence,
             DirectLabTimings timings, Action<DirectLabSnapshot> onChanged)
@@ -260,6 +267,7 @@ namespace FastShare.Windows
                 TryDelete(DirectLabPaths.RequestPath(_appDataRoot));
                 TryDelete(DirectLabPaths.ClaimedPath(_appDataRoot));
                 TryDelete(DirectLabPaths.StatusPath(_appDataRoot));
+                TryDelete(DirectLabPaths.WorkerPath(_appDataRoot));
             }
             catch (Exception)
             {
@@ -282,6 +290,9 @@ namespace FastShare.Windows
                 _lastStatusWrittenSession = null;
                 _lastStatusWrittenSeq = -1;
                 _lastStatusWrittenResult = null;
+                _lastHeartbeatAttemptTickMs = 0;
+                _lastHeartbeatSuccessTickMs = 0;
+                _heartbeatAttempted = false;
                 _latest = BuildSnapshotLocked();
             }
             Thread thread = new Thread(WorkerMain);
@@ -298,7 +309,12 @@ namespace FastShare.Windows
             Thread thread;
             lock (_gate)
             {
-                if (!_armed && _worker == null) return;
+                if (!_armed && _worker == null)
+                {
+                    // Already stopped: still make sure no stale fixed heartbeat file remains.
+                    InvalidateHeartbeat();
+                    return;
+                }
                 _stopRequested = true;
                 thread = _worker;
             }
@@ -317,6 +333,7 @@ namespace FastShare.Windows
                 _latest = BuildSnapshotLocked();
                 _lastPublishedKey = null;
             }
+            InvalidateHeartbeat();
             Publish();
         }
 
@@ -389,19 +406,81 @@ namespace FastShare.Windows
 
         private void WorkerMain()
         {
-            while (true)
-            {
-                lock (_gate) { if (_stopRequested) break; }
-                try { Tick(); }
-                catch (Exception) { try { FailActive("worker_error"); } catch (Exception) { } }
-                Thread.Sleep(Math.Max(1, _timings.WorkerTickMs));
-            }
             try
             {
-                Session session = _session;
-                if (session != null && !session.Terminal) FailActive("disarmed");
-                lock (_gate) { _pendingOfferDecision = null; }
-                Publish();
+                while (true)
+                {
+                    lock (_gate) { if (_stopRequested) break; }
+                    // The heartbeat is published only from this background worker loop, never
+                    // from the UI thread, and is bounded to <=100 ms while armed.
+                    long tickMs = DirectLabClock.NowMs();
+                    bool stalled = _heartbeatAttempted && tickMs - _lastHeartbeatAttemptTickMs >= DirectLabWorkerHeartbeat.MaxAgeMs;
+                    bool due = !_heartbeatAttempted || tickMs - _lastHeartbeatAttemptTickMs >= DirectLabWorkerHeartbeat.WriteIntervalMs || stalled;
+                    if (due)
+                    {
+                        bool written = WriteHeartbeat(tickMs);
+                        _lastHeartbeatAttemptTickMs = tickMs;
+                        _heartbeatAttempted = true;
+                        if (written) _lastHeartbeatSuccessTickMs = tickMs;
+                        bool fresh = _lastHeartbeatSuccessTickMs > 0 && tickMs - _lastHeartbeatSuccessTickMs < DirectLabWorkerHeartbeat.MaxAgeMs;
+                        if (stalled)
+                        {
+                            try { FailActive("heartbeat_stalled"); } catch (Exception) { }
+                        }
+                        else if (!fresh)
+                        {
+                            // Never fail on a single transient write collision while the last
+                            // published heartbeat is still fresh; only a stale/missing heartbeat fails closed.
+                            try { FailActive("heartbeat_unavailable"); } catch (Exception) { }
+                        }
+                    }
+                    try { Tick(); }
+                    catch (Exception) { try { FailActive("worker_error"); } catch (Exception) { } }
+                    int sleepMs = Math.Max(1, Math.Min(_timings.WorkerTickMs, DirectLabWorkerHeartbeat.MaxLoopSleepMs));
+                    Thread.Sleep(sleepMs);
+                }
+            }
+            finally
+            {
+                try
+                {
+                    Session session = _session;
+                    if (session != null && !session.Terminal) FailActive("disarmed");
+                    lock (_gate) { _pendingOfferDecision = null; }
+                    Publish();
+                }
+                catch (Exception) { }
+                InvalidateHeartbeat();
+            }
+        }
+
+        private bool WriteHeartbeat(long tickMs)
+        {
+            try
+            {
+                long seq = Interlocked.Increment(ref _heartbeatSequence);
+                byte[] payload = DirectLabWorkerHeartbeat.BuildPayload(_workerProcessId, seq, tickMs);
+                AtomicFile.WriteAllBytesAtomicFast(DirectLabPaths.WorkerPath(_appDataRoot), payload);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private void InvalidateHeartbeat()
+        {
+            try { File.Delete(DirectLabPaths.WorkerPath(_appDataRoot)); }
+            catch (Exception) { }
+            try
+            {
+                string directory = DirectLabPaths.BridgeDirectory(_appDataRoot);
+                if (!Directory.Exists(directory)) return;
+                foreach (string temp in Directory.GetFiles(directory, DirectLabPaths.WorkerFileName + ".tmp-*"))
+                {
+                    try { File.Delete(temp); } catch (Exception) { }
+                }
             }
             catch (Exception) { }
         }

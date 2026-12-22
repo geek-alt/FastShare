@@ -1,11 +1,14 @@
 #requires -Version 5.1
 <#
-Interactive Windows PowerShell 5.1 launcher for a future manual Direct lab run.
+Interactive Windows PowerShell 5.1 launcher for one manual Direct lab run.
 
-The launcher only prepares the local environment and hands fixed technical values
-to tools/direct_desktop.py. It never approves pairing, radio, file, liveness or
-transfer decisions, never changes device settings or permissions, never installs
-anything, and never creates or resets the Direct ledger.
+The launcher only prepares the local environment while the phone is unlocked,
+starts the lab apps for manual actions, and passes fixed technical values to
+tools/direct_desktop.py. Running apps and services may continue while in the
+background; neither UI is focused or required to stay in front. It never
+approves pairing, radio, file, liveness or transfer decisions, never changes
+device settings or permissions, never installs anything, and never creates or
+resets the Direct ledger.
 #>
 [CmdletBinding()]
 param(
@@ -83,8 +86,8 @@ $script:ErrorMessages = @{
     'wifi_p2p_discovery_active' = 'Android Wi-Fi Direct discovery is already active.'
     'wifi_p2p_listen_active' = 'Android Wi-Fi Direct listen state is already active.'
     'wpf_launch_failed' = 'The exact Windows FastShare process could not be started.'
-    'wpf_process_exited' = 'The Windows FastShare process exited before its window appeared.'
-    'wpf_window_timeout' = 'The Windows FastShare window did not appear in time.'
+    'wpf_process_exited' = 'The Windows FastShare process exited during startup.'
+    'wpf_window_timeout' = 'The Windows FastShare process did not remain available during startup.'
     'lab_activity_start_timeout' = 'Starting the Android lab activity timed out.'
     'lab_activity_start_failed' = 'The Android lab activity could not be started.'
     'wrapper_args_invalid' = 'The technical wrapper arguments are invalid.'
@@ -121,7 +124,7 @@ function Get-LabErrorMessage {
 
 function Get-LabUsageText {
     return @(
-        'Interactive preflight and handoff for one supervised Direct lab desktop run.',
+        'Interactive preflight and launch for one supervised Direct lab desktop run.',
         '',
         'Usage: powershell -NoProfile -ExecutionPolicy Bypass -File tools\start-direct-lab.ps1 [options]',
         '',
@@ -137,9 +140,11 @@ function Get-LabUsageText {
         'The launcher validates fixed binaries, selects one USB serial explicitly,',
         'checks the directlab package path, unlocked display and idle group/discovery,',
         'starts or reuses the exact WPF process, starts the Android lab activity, and',
-        'then runs tools/direct_desktop.py. It never approves decisions, never changes',
-        'device settings or permissions, never installs anything, and never creates or',
-        'resets the ledger.'
+        'then runs tools/direct_desktop.py. Initial setup may launch apps while the',
+        'phone is unlocked for manual actions. Running services may continue while',
+        'background; neither UI is focused or required to stay in front. It never',
+        'approves decisions, never changes device settings or permissions, never',
+        'installs anything, and never creates or resets the ledger.'
     ) -join [Environment]::NewLine
 }
 
@@ -707,13 +712,8 @@ function Get-FastShareProcessDecision {
     if ($exact.Count -eq 0) {
         return [pscustomobject]@{ Action = 'launch'; Process = $null; ProcessId = $null }
     }
-    $chosen = $null
-    foreach ($process in $exact) {
-        $handle = 0
-        try { $handle = [int64]$process.MainWindowHandle } catch { $handle = 0 }
-        if ($handle -ne 0) { $chosen = $process; break }
-    }
-    if ($null -eq $chosen) { $chosen = $exact[0] }
+    # Reuse the exact running executable regardless of window or focus state.
+    $chosen = $exact[0]
     return [pscustomobject]@{ Action = 'reuse'; Process = $chosen; ProcessId = [int]$chosen.Id }
 }
 
@@ -740,6 +740,7 @@ function Update-ProcessSnapshot {
 
 function Start-OrReuseExactWpf {
     param([string]$WpfExe, [string]$WpfDir, [int]$WindowWaitSeconds = 20)
+    $null = $WindowWaitSeconds
     $target = [System.IO.Path]::GetFullPath($WpfExe)
     $existing = @(Get-FastShareProcesses)
     $decision = Get-FastShareProcessDecision -Processes $existing -WpfExe $target
@@ -752,19 +753,8 @@ function Start-OrReuseExactWpf {
     $newPid = 0
     try { $newPid = [int]$process.Id } catch { New-LabFailure 'wpf_launch_failed' }
     if ($newPid -le 0) { New-LabFailure 'wpf_launch_failed' }
-    $wait = [Math]::Min(120, [Math]::Max(1, $WindowWaitSeconds))
-    $deadline = [DateTime]::UtcNow.AddSeconds($wait)
-    while ($true) {
-        Update-ProcessSnapshot -Process $process
-        $exited = $false
-        try { $exited = [bool]$process.HasExited } catch { $exited = $false }
-        if ($exited) { New-LabFailure 'wpf_process_exited' }
-        $handle = 0
-        try { $handle = [int64]$process.MainWindowHandle } catch { $handle = 0 }
-        if ($handle -ne 0) { break }
-        if ([DateTime]::UtcNow -ge $deadline) { New-LabFailure 'wpf_window_timeout' }
-        Start-Sleep -Milliseconds 100
-    }
+    # Launching is enough for initial setup. No window handle, focus or
+    # foreground state is required; the process may continue while background.
     return [pscustomobject]@{ Action = 'launch'; ProcessId = $newPid; Process = $process }
 }
 
@@ -815,15 +805,15 @@ function Show-LabOperatorInstructions {
     param([int]$ProcessId, [switch]$Generated, [scriptblock]$Emit)
     if ($null -eq $Emit) { $Emit = { param($message) Write-Host $message } }
     & $Emit 'Operator steps (manual decisions only; nothing is approved automatically):'
-    & $Emit '  1. In Windows FastShare, open Advanced and find Direct lab (debug).'
+    & $Emit '  1. Initial setup may launch apps while the phone is unlocked for manual actions. In Windows FastShare, open Advanced and find Direct lab (debug).'
     if ($Generated) {
         & $Emit '  2. Generated mode (--generated) uses direct-test.bin; no manual file selection is required. Do not use the ordinary Send screen.'
     } else {
         & $Emit '  2. For a Windows-to-Android selected send, select the file with "Choose file..." in the Direct lab panel before arming. For an Android-to-Windows send, select the file in the Android Direct lab activity. Do not use the ordinary Send screen.'
     }
-    & $Emit '  3. Click Arm Direct lab and leave Windows FastShare in front.'
-    & $Emit '  4. Keep the Android FastShare Wi-Fi Direct bridge open, unlocked, and in front. Approve or deny each prompt on the phone yourself.'
-    & $Emit '  5. Return to this console and type READY to open the approval dialogs. Any other response cancels.'
+    & $Emit '  3. Click Arm Direct lab. Running services may continue while in the background; Windows FastShare does not need to stay in front.'
+    & $Emit '  4. Start the Android lab connected device service manually if needed (keep the phone unlocked for manual actions). It may continue while background; the Android UI does not need to stay visible.'
+    & $Emit '  5. Return to this console and type READY to open the approval dialogs. Switch back to either app only for actual approvals. Any other response cancels.'
     & $Emit '  6. Choose the paired device, transfer direction and each permission yourself. The launcher never selects peers, grants permissions, or approves transfers.'
 }
 
@@ -833,7 +823,7 @@ function Read-LabReadyResponse {
 }
 
 function Assert-LabOperatorReady {
-    $answer = Read-LabReadyResponse -PromptText 'Type READY when the file is selected (or generated mode is ready) and Direct lab is armed; any other response cancels: '
+    $answer = Read-LabReadyResponse -PromptText 'Type READY when the file is selected (or generated mode is ready), Direct lab is armed, and any needed Android lab connected device service is started; any other response cancels: '
     if ($null -eq $answer) { New-LabFailure 'operator_not_ready' }
     if (([string]$answer).Trim() -cne 'READY') { New-LabFailure 'operator_not_ready' }
     return $true
@@ -903,7 +893,7 @@ function Invoke-DirectLabLauncher {
     Show-LabOperatorInstructions -ProcessId $wpfPid -Generated:$Generated
     [void](Assert-LabOperatorReady)
     $wrapperArgs = @(New-WrapperArguments -AdbPath $adb -Serial $chosenSerial -ApkPath $apkPath -ProcessId $wpfPid -LedgerPath $ledger -Generated:$Generated)
-    Write-Host 'Handing off to tools/direct_desktop.py. All later decisions require manual approval.'
+    Write-Host 'Starting tools/direct_desktop.py. All later decisions require manual approval.'
     $exitCode = Invoke-DirectDesktopWrapper -PythonPath $python -WrapperPath $paths.Wrapper -WrapperArgs $wrapperArgs -WorkingDirectory $paths.Root
     Write-Host ('tools/direct_desktop.py exited with code ' + ([int]$exitCode).ToString([System.Globalization.CultureInfo]::InvariantCulture) + '.')
     return [pscustomobject]@{

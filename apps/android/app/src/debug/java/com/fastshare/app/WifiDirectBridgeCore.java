@@ -53,6 +53,15 @@ final class WifiDirectBridgeCore {
         long elapsedRealtimeMs();
     }
 
+    /**
+     * Active-service evidence sampled on the monotonic clock (armed foreground
+     * service + fresh verified worker heartbeat). Activity focus/resume is
+     * never an implementation of this interface.
+     */
+    interface ServiceEvidence {
+        boolean isActive(long nowElapsedMs);
+    }
+
     interface OutcomeCallback {
         void onFinished(Outcome outcome);
     }
@@ -88,7 +97,7 @@ final class WifiDirectBridgeCore {
     interface PreservationMonitor {
         /**
          * Gate + arm before any radio.start. Returns false (and does not arm)
-         * when foreground baseline evidence is missing/unhealthy; the start
+         * when active-service baseline evidence is missing/unhealthy; the start
          * command is then refused without touching the radio. The host
          * deadline is the independent 500 ms active heartbeat from command
          * issuance; the establishment deadline is the fixed unextendable 30 s
@@ -130,9 +139,15 @@ final class WifiDirectBridgeCore {
     private final Radio radio;
     private final Clock clock;
     private final PreservationMonitor monitor;
+    private final ServiceEvidence serviceEvidence;
     private final Set<String> retiredSessions = new HashSet<>();
 
-    private boolean foreground = true;
+    /**
+     * Service runtime evidence supplied by the owning debug lab service. It is
+     * never Activity focus/resume. False means the service is stopped/inactive
+     * and the bridge fails closed (stop/cleanup still handled).
+     */
+    private boolean active = true;
     private boolean dirty;
 
     private String sessionId;
@@ -164,13 +179,34 @@ final class WifiDirectBridgeCore {
     private long lastEvidenceRequestCompletedAtMs;
 
     WifiDirectBridgeCore(Radio radio, Clock clock) {
-        this(radio, clock, null);
+        this(radio, clock, null, null);
     }
 
     WifiDirectBridgeCore(Radio radio, Clock clock, PreservationMonitor monitor) {
+        this(radio, clock, monitor, null);
+    }
+
+    WifiDirectBridgeCore(Radio radio, Clock clock, PreservationMonitor monitor,
+            ServiceEvidence serviceEvidence) {
         this.radio = radio;
         this.clock = clock;
         this.monitor = monitor;
+        this.serviceEvidence = serviceEvidence;
+    }
+
+    /** Service inactive latch AND (when wired) fresh verified service evidence. */
+    private boolean serviceActive(long nowElapsedMs) {
+        if (!active) {
+            return false;
+        }
+        if (serviceEvidence == null) {
+            return true;
+        }
+        try {
+            return serviceEvidence.isActive(nowElapsedMs);
+        } catch (RuntimeException error) {
+            return false;
+        }
     }
 
     // ------------------------------------------------------------------ UI-facing accessors
@@ -208,15 +244,28 @@ final class WifiDirectBridgeCore {
     }
 
     synchronized boolean canApprove() {
+        return canApprove(true);
+    }
+
+    /**
+     * Explicit local radio approval gate. Both the service active evidence and
+     * a genuine visible UI action are required; no remote request can pass.
+     */
+    synchronized boolean canApprove(boolean uiVisible) {
         long now = clock.elapsedRealtimeMs();
         expireIfDue(now);
-        return foreground && STATE_PENDING.equals(state);
+        return serviceActive(now) && uiVisible && STATE_PENDING.equals(state);
     }
 
     synchronized boolean canDeny() {
+        return canDeny(true);
+    }
+
+    synchronized boolean canDeny(boolean uiVisible) {
         long now = clock.elapsedRealtimeMs();
         expireIfDue(now);
-        return foreground && (STATE_PENDING.equals(state) || STATE_READY.equals(state));
+        return serviceActive(now) && uiVisible
+                && (STATE_PENDING.equals(state) || STATE_READY.equals(state));
     }
 
     synchronized WifiDirectEvidence evidence() {
@@ -231,7 +280,8 @@ final class WifiDirectBridgeCore {
      * local/peer evidence and group_member=true.
      */
     synchronized boolean directFileBridgeAlive(long nowElapsedMs) {
-        return foreground && sessionId != null && STATE_CONNECTED.equals(state) && approved
+        return serviceActive(nowElapsedMs) && sessionId != null
+                && STATE_CONNECTED.equals(state) && approved
                 && adapterStarted && !adapterOutcomeApplied
                 && lease != null && lease.isFresh(nowElapsedMs)
                 && evidenceValidUntilMs > nowElapsedMs
@@ -274,9 +324,14 @@ final class WifiDirectBridgeCore {
     // ------------------------------------------------------------------ UI actions
 
     synchronized boolean approve() {
+        return approve(true);
+    }
+
+    synchronized boolean approve(boolean uiVisible) {
         long now = clock.elapsedRealtimeMs();
         expireIfDue(now);
-        if (!foreground || sessionId == null || !STATE_PENDING.equals(state)) {
+        if (!serviceActive(now) || !uiVisible || sessionId == null
+                || !STATE_PENDING.equals(state)) {
             return false;
         }
         approved = true;
@@ -288,9 +343,13 @@ final class WifiDirectBridgeCore {
     }
 
     synchronized boolean deny() {
+        return deny(true);
+    }
+
+    synchronized boolean deny(boolean uiVisible) {
         long now = clock.elapsedRealtimeMs();
         expireIfDue(now);
-        if (!foreground || sessionId == null
+        if (!serviceActive(now) || !uiVisible || sessionId == null
                 || !(STATE_PENDING.equals(state) || STATE_READY.equals(state))) {
             return false;
         }
@@ -306,9 +365,14 @@ final class WifiDirectBridgeCore {
         return true;
     }
 
-    /** Activity pause: abort immediately; active cleanup continues idempotently. */
-    synchronized void onPause() {
-        foreground = false;
+    /**
+     * Service runtime inactive/stopped evidence: abort immediately; active
+     * cleanup continues idempotently. Never called merely because the Activity
+     * paused or lost focus: the foreground service owns the bridge across
+     * Activity background/rebind.
+     */
+    synchronized void onServiceInactive() {
+        active = false;
         if (sessionId == null || state == null) {
             return;
         }
@@ -341,13 +405,24 @@ final class WifiDirectBridgeCore {
         // Stopping/terminal sessions keep their cleanup progress; no new work.
     }
 
-    synchronized void onResume() {
-        foreground = true;
+    /** Legacy name for service-inactive evidence; keeps the fixed paused code. */
+    synchronized void onPause() {
+        onServiceInactive();
+    }
+
+    /** Explicit new service runtime may become active; never revives a session. */
+    synchronized void onServiceActive() {
+        active = true;
         // Never reactivates an aborted/expired session; new prepare required.
     }
 
-    synchronized boolean isForeground() {
-        return foreground;
+    /** Legacy name for service-active evidence; does not mean Activity resumed. */
+    synchronized void onResume() {
+        onServiceActive();
+    }
+
+    synchronized boolean isActive() {
+        return active;
     }
 
     // ------------------------------------------------------------------ request handling
@@ -372,7 +447,7 @@ final class WifiDirectBridgeCore {
             }
             return handleStop(request, now);
         }
-        if (!foreground) {
+        if (!serviceActive(now)) {
             return false;
         }
         if (!WifiDirectBridgeProtocol.isFresh(request, now)) {
@@ -1074,7 +1149,7 @@ final class WifiDirectBridgeCore {
         }
     }
 
-    /** Periodic foreground tick (Activity posts ~100 ms) and deterministic test driver. */
+    /** Periodic service tick (service posts ~100 ms) and deterministic test driver. */
     synchronized void onTick() {
         long now = clock.elapsedRealtimeMs();
         if (sessionId == null || state == null) {

@@ -190,6 +190,9 @@ _SOURCE_REASONS = frozenset(
         "restoration_not_injected",
         "invalid_evidence",
         "unavailable_evidence",
+        "worker_inactive",
+        "worker_unknown",
+        "android_platform_not_active",
     }
 )
 
@@ -1512,6 +1515,7 @@ class LiveCollector:
         windows_runner: Callable[[], Any] | None = None,
         ap_observers: Mapping[str, Callable[[Mapping[str, Any]], Any]] | None = None,
         foreground_observers: Mapping[str, Callable[[Mapping[str, Any]], Any]] | None = None,
+        activity_observers: Mapping[str, Callable[[Mapping[str, Any]], Any]] | None = None,
         android_vpn_policy_observer: Callable[[Mapping[str, Any]], Any] | None = None,
         liveness_probe: Callable[[Mapping[str, Any]], Any] | None = None,
         restoration_observer: Callable[[Mapping[str, Any]], Any] | None = None,
@@ -1553,7 +1557,11 @@ class LiveCollector:
             raise ValueError("max_thermal_level must be a non-negative integer")
         if not callable(clock) or not callable(sleep):
             raise ValueError("clock and sleep must be callable")
-        for name, mapping in (("ap_observers", ap_observers), ("foreground_observers", foreground_observers)):
+        for name, mapping in (
+            ("ap_observers", ap_observers),
+            ("foreground_observers", foreground_observers),
+            ("activity_observers", activity_observers),
+        ):
             if mapping is not None and not isinstance(mapping, Mapping):
                 raise ValueError(name + " must be a mapping keyed by platform")
             if isinstance(mapping, Mapping):
@@ -1580,6 +1588,7 @@ class LiveCollector:
         self._windows_runner = windows_runner
         self._ap_observers = dict(ap_observers or {})
         self._foreground_observers = dict(foreground_observers or {})
+        self._activity_observers = dict(activity_observers or {})
         self._android_vpn_policy_observer = android_vpn_policy_observer
         self._liveness_probe = liveness_probe
         self._restoration_observer = restoration_observer
@@ -2138,6 +2147,35 @@ class LiveCollector:
             )
         return unknown, _unknown_entry("invalid_evidence"), elapsed
 
+    def _collect_activity_override(
+        self, platform: str, phase: str, budget: _Budget
+    ) -> tuple[dict[str, Any], dict[str, Any], int]:
+        observer = self._activity_observers.get(platform)
+        unknown = {"status": "unknown", "state": "unknown"}
+        outcome, value, elapsed = self._callback(
+            observer, self._context(phase, platform, budget), budget
+        )
+        if outcome != "ok":
+            reason = {"not_injected": "not_injected", "timeout": "timeout", "error": "callback_error"}[outcome]
+            return unknown, _unknown_entry(reason), elapsed
+        state: Any = None
+        if isinstance(value, bool):
+            state = "active" if value else "inactive"
+        elif isinstance(value, str):
+            state = value
+        elif isinstance(value, Mapping) and value.get("status") in ("ok", "observed"):
+            if isinstance(value.get("state"), str):
+                state = value.get("state")
+            elif type(value.get("active")) is bool:
+                state = "active" if value["active"] else "inactive"
+        if isinstance(state, str) and state.strip().lower() in ("active", "inactive"):
+            return (
+                {"status": "ok", "state": state.strip().lower()},
+                _status_entry("ok"),
+                elapsed,
+            )
+        return unknown, _unknown_entry("invalid_evidence"), elapsed
+
     def _collect_android_vpn_policy(self, phase: str, budget: _Budget) -> tuple[str, dict[str, Any], int]:
         outcome, value, elapsed = self._callback(
             self._android_vpn_policy_observer, self._context(phase, "android", budget), budget
@@ -2336,6 +2374,12 @@ class LiveCollector:
                             for entry in state["sources"].values()
                         )
                     callback_ms += elapsed
+                if platform in self._activity_observers:
+                    act_entry, act_source, elapsed = self._collect_activity_override(platform, phase, budget)
+                    state["activity"] = act_entry
+                    if isinstance(state.get("sources"), dict):
+                        state["sources"]["activity"] = act_source
+                    callback_ms += elapsed
             vpn_policy, vpn_policy_source, elapsed = self._collect_android_vpn_policy(phase, budget)
             callback_ms += elapsed
             liveness, liveness_source, elapsed = self._collect_liveness(phase, budget)
@@ -2471,6 +2515,24 @@ class LiveCollector:
             "windows": w_fg.get("state") if w_fg.get("status") == "ok" else "unknown",
         }
 
+        activity_a = android.get("activity") or {"status": "unknown", "state": "unknown"}
+        activity_w = windows.get("activity") or {"status": "unknown", "state": "unknown"}
+        activity_present = bool(
+            "activity" in android or "activity" in windows or self._activity_observers
+        )
+        activity_public = None
+        if activity_present:
+            act_ok = (activity_a.get("status") in ("ok", "observed")
+                      and activity_w.get("status") in ("ok", "observed"))
+            activity_public = {
+                "status": "observed" if act_ok else "unknown",
+                "android": (activity_a.get("state") if activity_a.get("status") in ("ok", "observed")
+                            and activity_a.get("state") in ("active", "inactive") else "unknown"),
+                "windows": (activity_w.get("state") if activity_w.get("status") in ("ok", "observed")
+                            and activity_w.get("state") in ("active", "inactive") else "unknown"),
+                "evidence": "explicit",
+            }
+
         perms_in = android.get("permissions") or {}
         perms_public = {
             "local_network": perms_in.get("local_network") if perms_in.get("local_network") in ("granted", "not_granted") else "unknown",
@@ -2558,7 +2620,13 @@ class LiveCollector:
                 and_missing.append("permission_" + name)
             elif value != "granted":
                 and_unknown.append("permission_" + name)
-        if foreground_public["status"] == "observed":
+        if activity_public is not None:
+            if activity_public["status"] == "observed":
+                if activity_public["android"] != "active":
+                    and_missing.append("worker")
+            else:
+                and_unknown.append("worker")
+        elif foreground_public["status"] == "observed":
             if foreground_public["android"] != "foreground":
                 and_missing.append("foreground")
         else:
@@ -2595,7 +2663,13 @@ class LiveCollector:
                 win_missing.append("vpn_interface_not_up")
         else:
             win_unknown.extend(["wlan_interface", "vpn_interface"])
-        if w_fg.get("status") == "ok":
+        if activity_public is not None:
+            if activity_public["status"] == "observed":
+                if activity_public["windows"] != "active":
+                    win_missing.append("worker")
+            else:
+                win_unknown.append("worker")
+        elif w_fg.get("status") == "ok":
             if w_fg.get("state") != "foreground":
                 win_missing.append("foreground")
         else:
@@ -2667,6 +2741,8 @@ class LiveCollector:
             },
             "run_id": self._run_id,
         }
+        if activity_public is not None:
+            observation["activity"] = activity_public
         if phase in ("preflight", "during") and _nonempty_str(auth_id):
             observation["authorization_id"] = auth_id
         if phase == "restoration":
@@ -2741,6 +2817,7 @@ class LiveCollector:
                 "mobile_resample_delay_ms": int(round(self._mobile_resample_delay_s * 1000)),
                 "trusted_ap_observers_injected": {p: (p in self._ap_observers and callable(self._ap_observers[p])) for p in PLATFORMS},
                 "foreground_observers_injected": {p: (p in self._foreground_observers and callable(self._foreground_observers[p])) for p in PLATFORMS},
+                "activity_observers_injected": {p: (p in self._activity_observers and callable(self._activity_observers[p])) for p in PLATFORMS},
                 "android_vpn_policy_injected": callable(self._android_vpn_policy_observer),
                 "liveness_probe_injected": callable(self._liveness_probe),
                 "restoration_observer_injected": callable(self._restoration_observer),
@@ -2797,13 +2874,22 @@ class LiveCollector:
                 blockers.append(prefix + "thermal:thermal_unknown")
             elif _is_int(thermal.get("level")) and thermal["level"] > self._max_thermal_level:
                 blockers.append(prefix + "thermal:thermal_limit_exceeded")
-            foreground = obs.get("foreground") or {}
-            if foreground.get("status") != "observed":
-                blockers.append(prefix + "foreground:foreground_unknown")
+            if "activity" in obs:
+                activity = obs.get("activity") or {}
+                if activity.get("status") != "observed":
+                    blockers.append(prefix + "activity:worker_unknown")
+                else:
+                    for platform in PLATFORMS:
+                        if activity.get(platform) != "active":
+                            blockers.append(prefix + "activity:worker_inactive:" + platform)
             else:
-                for platform in PLATFORMS:
-                    if foreground.get(platform) != "foreground":
-                        blockers.append(prefix + "foreground:foreground_not_foreground:" + platform)
+                foreground = obs.get("foreground") or {}
+                if foreground.get("status") != "observed":
+                    blockers.append(prefix + "foreground:foreground_unknown")
+                else:
+                    for platform in PLATFORMS:
+                        if foreground.get(platform) != "foreground":
+                            blockers.append(prefix + "foreground:foreground_not_foreground:" + platform)
             perms = obs.get("android_permissions") or {}
             for name in REQUIRED_PERMISSIONS:
                 if perms.get(name) == "unknown":

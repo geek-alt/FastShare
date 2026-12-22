@@ -20,19 +20,25 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 
 /**
- * v0.6B.1 native debug-only preservation monitor runtime.
+ * v0.6B.1 native debug-only preservation monitor runtime owned by the debug
+ * lab foreground service, not by an Activity.
  *
  * <p>One dedicated collector {@link HandlerThread} receives:
  * <ul>
  *   <li>app-UID default-network callbacks ({@code registerDefaultNetworkCallback}),</li>
  *   <li>Wi-Fi transport network callbacks ({@code registerNetworkCallback} with
- *       {@code TRANSPORT_WIFI}) for identity/validated changes,</li>
+ *       {@code TRANSPORT_WIFI} and API 31+ {@code FLAG_INCLUDE_LOCATION_INFO})
+ *       for identity/validated changes,</li>
  *   <li>thermal status callbacks (API 29+, executor posts to the collector
  *       HandlerThread; API 26-28 thermal sampling is unknown/fail-closed), and</li>
- *   <li>foreground lifecycle callbacks posted from the Activity.</li>
+ *   <li>real visible-UI telemetry callbacks forwarded from the Activity via
+ *       the service (platform.json foreground only).</li>
  * </ul>
- * Mobile counters, Wi-Fi identity/validation, VPN/routes, thermal and
- * foreground are read on that thread at a target interval of 100 ms or less.
+ *
+ * <p>Mobile counters, Wi-Fi identity/validation, VPN/routes, thermal and
+ * service-active worker-heartbeat evidence are read on that thread at a target
+ * interval of 100 ms or less. Runtime checks never use Activity focus/resume;
+ * platform.json preserves real foreground telemetry separately.
  *
  * <p>An independent single-thread scheduled guard ({@code GUARD_INTERVAL_MS =
  * 50 ms}) uses the monotonic elapsedRealtime clock, heartbeats, collector
@@ -40,11 +46,12 @@ import java.util.concurrent.TimeUnit;
  * It never relies on Activity UI ticks for detection; on an armed unsafe
  * latch it immediately dispatches the emergency cancel callback (exactly
  * once) and atomically publishes {@code files/direct-bridge/monitor.json}
- * at most once per 50 ms. Before a session is armed it runs read-only
- * foreground baseline sampling and never cancels anything.
+ * at most once per 50 ms. Before a session is armed it runs read-only service
+ * baseline sampling and never cancels anything.
  *
- * <p>No logging, no identifiers in JSON, no sockets, no policy inference from
- * mere connectivity and no new permissions/components.
+ * <p>No logging, no identifiers in JSON, no sockets, no permission requests,
+ * no policy inference from mere connectivity and no new permissions/components
+ * beyond the debug service declaration.
  */
 final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.PreservationMonitor {
     static final long SAMPLE_INTERVAL_MS = 100L;
@@ -55,13 +62,15 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
     private final Context appContext;
     private final File filesDir;
     private final WifiDirectBridgeCore.Clock clock;
+    private final WifiDirectLabHeartbeat heartbeat;
     private final WifiDirectMonitorEngine engine;
     private final WifiDirectMonitorCollector collector;
     private final Object lifecycleLock = new Object();
+    private final Object publishLock = new Object();
 
     private volatile boolean running;
-    private volatile boolean foreground;
-    private volatile boolean windowFocused;
+    private volatile boolean uiResumed;
+    private volatile boolean uiWindowFocused;
     private volatile Handler collectorHandler;
     private HandlerThread collectorThread;
     private ScheduledExecutorService guardExecutor;
@@ -152,72 +161,66 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
         }
     };
 
+    /** Fail-closed 4-argument form: inactive heartbeat evidence until armed. */
     WifiDirectPreservationMonitor(Context context, File filesDir,
             WifiDirectBridgeCore.Clock clock,
             WifiDirectMonitorEngine.EmergencyCancel emergencyCancel) {
+        this(context, filesDir, clock, new WifiDirectLabHeartbeat(), emergencyCancel);
+    }
+
+    WifiDirectPreservationMonitor(Context context, File filesDir,
+            WifiDirectBridgeCore.Clock clock, WifiDirectLabHeartbeat heartbeat,
+            WifiDirectMonitorEngine.EmergencyCancel emergencyCancel) {
+        if (heartbeat == null) {
+            throw new IllegalArgumentException("heartbeat_required");
+        }
         Context application = context.getApplicationContext();
         this.appContext = application != null ? application : context;
         this.filesDir = filesDir;
         this.clock = clock;
+        this.heartbeat = heartbeat;
         this.engine = new WifiDirectMonitorEngine(emergencyCancel);
-        this.collector = new WifiDirectMonitorCollector(this.appContext);
+        this.collector = new WifiDirectMonitorCollector(this.appContext, heartbeat);
     }
 
     /**
-     * Foreground lifecycle entry. True starts/resumes read-only baseline
-     * monitoring (threads + callbacks). False stops idle baseline; an armed
-     * session keeps monitoring until cleanup disarms it.
+     * Starts read-only baseline monitoring threads/callbacks for an active
+     * service. It does not make runtime evidence active: only armed service +
+     * fresh verified worker heartbeat does that. Safe to call once per service
+     * runtime.
      */
-    void onForeground(boolean active) {
-        foreground = active;
-        if (!active) {
-            windowFocused = false;
-        }
-        Handler handler;
+    void startServiceMonitoring() {
         synchronized (lifecycleLock) {
-            if (active) {
-                if (!running) {
-                    startThreadsLocked();
-                }
-                handler = collectorHandler;
-            } else {
-                if (running && !engine.isArmed()) {
-                    stopThreadsLocked();
-                    return;
-                }
-                handler = collectorHandler;
+            if (running) {
+                return;
             }
+            startThreadsLocked();
         }
-        if (handler != null) {
-            final boolean activeValue = active;
+    }
+
+    /**
+     * Real visible-UI telemetry forwarded from the Activity through the owning
+     * service. Affects platform.json foreground telemetry only; never runtime
+     * active checks and never starts/stops monitor threads.
+     */
+    void setUiVisibility(boolean resumed, boolean windowFocused) {
+        boolean nextFocused = resumed && windowFocused;
+        boolean changed = uiResumed != resumed || uiWindowFocused != nextFocused;
+        uiResumed = resumed;
+        uiWindowFocused = nextFocused;
+        Handler handler = collectorHandler;
+        if (changed && handler != null) {
             handler.post(() -> {
-                collector.setActivityForeground(activeValue);
-                collector.setWindowFocus(activeValue && windowFocused);
+                collector.setUiVisibility(uiResumed, uiWindowFocused);
                 requestImmediateSampleLocally();
             });
         }
     }
 
     /**
-     * Real window-focus callback from the foreground Activity. Platform
-     * foreground requires resumed AND focused AND exact foreground importance.
+     * Stops all monitor threads/callbacks and removes stale monitor.json and
+     * platform.json so consumers fail closed immediately on service stop.
      */
-    void onWindowFocus(boolean focused) {
-        boolean value = focused && foreground;
-        if (windowFocused == value) {
-            return;
-        }
-        windowFocused = value;
-        Handler handler = collectorHandler;
-        if (handler != null) {
-            handler.post(() -> {
-                collector.setWindowFocus(windowFocused);
-                requestImmediateSampleLocally();
-            });
-        }
-    }
-
-    /** Stops all monitor threads/callbacks; called when the Activity is destroyed. */
     void shutdown() {
         long now = clock.elapsedRealtimeMs();
         synchronized (lifecycleLock) {
@@ -229,6 +232,14 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
             hostDeadlineMs = 0L;
             engine.disarmSession(now, WifiDirectMonitorEngine.BridgeState.none());
             stopThreadsLocked();
+            uiResumed = false;
+            uiWindowFocused = false;
+            synchronized (publishLock) {
+                lastPublishedJson = null;
+                lastPublishedPlatformJson = null;
+                WifiDirectBridgeFiles.invalidateMonitor(filesDir);
+                WifiDirectBridgeFiles.invalidatePlatform(filesDir);
+            }
         }
     }
 
@@ -256,7 +267,7 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
     public boolean armBeforeStart(long nowElapsedMs, long hostDeadlineMs,
             long establishmentDeadlineMs) {
         synchronized (lifecycleLock) {
-            if (!running || !foreground || engine.isArmed()) {
+            if (!running || engine.isArmed() || !heartbeat.isActive(nowElapsedMs)) {
                 return false;
             }
             // Policy is blocked whenever mandatory baseline evidence is missing.
@@ -330,9 +341,9 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
             establishmentDeadlineMs = 0L;
             hostDeadlineMs = 0L;
             engine.disarmSession(nowElapsedMs, WifiDirectMonitorEngine.BridgeState.none());
-            if (!foreground) {
-                stopThreadsLocked();
-            }
+            // The service owns monitor lifetime. Disarming after a terminal
+            // cleanup returns to read-only baseline monitoring; it never stops
+            // threads based on Activity visibility.
         }
     }
 
@@ -348,7 +359,9 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
         engine.resetForNewMonitoring();
         collector.resetBaseline();
         sampleGeneration = 0L;
+        lastPublishedJson = null;
         lastPublishedPlatformJson = null;
+        WifiDirectBridgeFiles.invalidateMonitor(filesDir);
         WifiDirectBridgeFiles.invalidatePlatform(filesDir);
         HandlerThread thread = new HandlerThread(COLLECTOR_THREAD_NAME);
         thread.start();
@@ -369,8 +382,7 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
         guardExecutor = guard;
         guard.scheduleWithFixedDelay(guardRunnable, 0L, GUARD_INTERVAL_MS, TimeUnit.MILLISECONDS);
         handler.post(() -> {
-            collector.setActivityForeground(foreground);
-            collector.setWindowFocus(foreground && windowFocused);
+            collector.setUiVisibility(uiResumed, uiWindowFocused);
             requestImmediateSampleLocally();
         });
     }
@@ -498,7 +510,7 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
         engine.onCollectorHeartbeat(start);
         WifiDirectMonitorEngine.Checks checks;
         try {
-            checks = collector.sample();
+            checks = collector.sample(clock.elapsedRealtimeMs());
         } catch (RuntimeException error) {
             checks = WifiDirectMonitorEngine.Checks.unknown();
         }
@@ -526,31 +538,43 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
      * removes the file so readers cannot consume a stale snapshot.
      */
     private void publishPlatform(DirectPlatformStatus status) {
-        if (status == null) {
-            lastPublishedPlatformJson = null;
-            WifiDirectBridgeFiles.invalidatePlatform(filesDir);
-            return;
-        }
-        try {
-            String json = status.toJson();
-            WifiDirectBridgeFiles.writePlatform(filesDir, json);
-            lastPublishedPlatformJson = json;
-        } catch (IOException | RuntimeException error) {
-            lastPublishedPlatformJson = null;
-            WifiDirectBridgeFiles.invalidatePlatform(filesDir);
+        synchronized (publishLock) {
+            if (!running) {
+                return; // service stop/shutdown won the race: never publish stale evidence
+            }
+            if (status == null) {
+                lastPublishedPlatformJson = null;
+                WifiDirectBridgeFiles.invalidatePlatform(filesDir);
+                return;
+            }
+            try {
+                String json = status.toJson();
+                WifiDirectBridgeFiles.writePlatform(filesDir, json);
+                lastPublishedPlatformJson = json;
+            } catch (IOException | RuntimeException error) {
+                lastPublishedPlatformJson = null;
+                WifiDirectBridgeFiles.invalidatePlatform(filesDir);
+            }
         }
     }
 
     private void publishMonitor(long now) {
-        String json = engine.pollPublishJson(now);
-        if (json == null) {
-            return;
-        }
-        try {
-            WifiDirectBridgeFiles.writeMonitor(filesDir, json);
-            lastPublishedJson = json;
-        } catch (IOException ignored) {
-            // Rate-limited retry happens on a later changed publish.
+        synchronized (publishLock) {
+            if (!running) {
+                return; // stopped monitor never rewrites a snapshot after shutdown
+            }
+            String json = engine.pollPublishJson(now);
+            if (json == null) {
+                return;
+            }
+            try {
+                WifiDirectBridgeFiles.writeMonitor(filesDir, json);
+                lastPublishedJson = json;
+            } catch (IOException ignored) {
+                // Remove any older snapshot so consumers fail closed immediately.
+                lastPublishedJson = null;
+                WifiDirectBridgeFiles.invalidateMonitor(filesDir);
+            }
         }
     }
 

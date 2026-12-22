@@ -243,7 +243,7 @@ class LabVpnPolicyTests(unittest.TestCase):
         consumer = AndroidMonitorConsumer(adb_path="adb", serial=serial)
         sample = [10.0, time.monotonic() - 0.05]
         guard = SimpleNamespace(
-            consumer=consumer, _clock_offset_ms=0.0, healthy=True,
+            consumer=consumer, _clock_offset_ms=0.0, active_mode=True, healthy=True,
             current_sample=lambda: tuple(sample),
             wait_for_next_sample=lambda seq, timeout: None,
         )
@@ -290,7 +290,7 @@ class LabVpnPolicyTests(unittest.TestCase):
         from direct_fast_monitor import AndroidMonitorConsumer
         consumer = AndroidMonitorConsumer(adb_path="adb", serial=serial)
         guard = SimpleNamespace(
-            consumer=consumer, _clock_offset_ms=0.0, healthy=healthy,
+            consumer=consumer, _clock_offset_ms=0.0, active_mode=True, healthy=healthy,
             current_sample=lambda: tuple(sample),
             wait_for_next_sample=wait or (lambda seq, timeout: None),
         )
@@ -770,6 +770,7 @@ def app_platform_raw(uid_int=int(UID), **overrides):
         "location": True,
         "location_mode": 3,
         "foreground": True,
+        "active": True,
         "thermal": 0,
         "start_host": 100.0,
     }
@@ -781,7 +782,7 @@ def app_platform_raw(uid_int=int(UID), **overrides):
 class AppPlatformTests(unittest.TestCase):
     def setUp(self):
         self.clock = fixture.FakeClock()
-        self.windows = [fixture.windows_raw()]
+        self.windows = [fixture.windows_active_raw()]
         self.provider = None
 
     def tearDown(self):
@@ -834,10 +835,11 @@ class AppPlatformTests(unittest.TestCase):
         self.assertEqual(state["permissions"]["local_network"], "granted")
         self.assertEqual(state["permissions"]["nearby_wifi_devices"], "granted")
         self.assertEqual(state["foreground"], {"status": "ok", "reason": None, "state": "foreground"})
+        self.assertEqual(state["activity"], {"status": "ok", "reason": None, "state": "active"})
         self.assertEqual(state["location"]["status"], "ok")
         self.assertEqual(state["location"]["mode"], 3)
         self.assertEqual(state["thermal"], {"status": "observed", "reason": None, "level": 0})
-        for key in ("permissions", "foreground", "location", "thermal"):
+        for key in ("permissions", "foreground", "activity", "location", "thermal"):
             self.assertEqual(state["sources"][key]["status"], "ok")
         # Exact keys are gone; no synthetic legacy shell text required.
         self.assertNotIn("package", raw)
@@ -854,6 +856,8 @@ class AppPlatformTests(unittest.TestCase):
         self.assertEqual(obs["android_permissions"]["nearby_wifi_devices"], "granted")
         self.assertTrue(obs["android_permissions"]["installed"])
         self.assertEqual(obs["foreground"]["android"], "foreground")
+        self.assertEqual(obs["activity"]["android"], "active")
+        self.assertEqual(obs["activity"]["windows"], "active")
         self.assertEqual(obs["thermal"]["status"], "observed")
         self.assertEqual(obs["thermal"]["level"], 0)
         self.assertEqual(obs["location"]["android"], {"status": "ok", "mode": 3})
@@ -862,6 +866,97 @@ class AppPlatformTests(unittest.TestCase):
         self.assertIn("vpn_route_id", obs["routes"]["android"])
         self.assertNotIn(UID, json.dumps(obs))
         self.assertNotIn("start_ms", json.dumps(obs))
+
+    def test_platform_background_visibility_with_active_service_continues(self):
+        raw = app_platform_raw(foreground=False, active=True)
+        state = self.normalize(raw)
+        self.assertEqual(state["status"], "ok")
+        self.assertEqual(state["foreground"]["state"], "background")
+        self.assertEqual(state["activity"]["state"], "active")
+        reader = AppPlatformReader(self.clock, raw)
+        provider = self.start(reader)
+        obs = provider("preflight")
+        self.assertEqual(obs["foreground"]["android"], "background")
+        self.assertEqual(obs["foreground"]["windows"], "background")
+        self.assertEqual(obs["activity"], {
+            "status": "observed", "android": "active", "windows": "active",
+            "evidence": "explicit",
+        })
+        self.assertEqual(fixture.failing(dw._evaluate_preflight(obs, "lease-test-1", 0)), [])
+
+    def test_platform_false_active_rejected_even_when_ui_visible(self):
+        raw = app_platform_raw(foreground=True, active=False)
+        state = self.normalize(raw)
+        self.assertEqual(state["status"], "unknown")
+        self.assertEqual(state["reason"], "android_platform_not_active")
+        self.assertEqual(state["foreground"]["state"], "foreground")
+        self.assertEqual(state["activity"]["state"], "inactive")
+        reader = AppPlatformReader(self.clock, raw)
+        provider = self.start(reader)
+        obs = provider("preflight")
+        self.assertEqual(obs["foreground"]["android"], "foreground")
+        self.assertEqual(obs["activity"]["android"], "inactive")
+        failing = fixture.failing(dw._evaluate_preflight(obs, "lease-test-1", 0))
+        self.assertTrue(any(c["reason"] == "worker_inactive:android" for c in failing))
+
+    def test_platform_missing_active_rejected_without_foreground_fallback(self):
+        missing = copy.deepcopy(app_platform_raw(foreground=True))
+        del missing["_platform"]["active"]
+        state = self.normalize(missing)
+        self.assertEqual(state["status"], "unknown")
+        self.assertEqual(state["reason"], "android_platform_invalid")
+        reader = AppPlatformReader(self.clock, missing)
+        provider = self.start_unsettled(reader)
+        missing_obs = None
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            obs = provider("during")
+            if obs["sources"]["android_status_reason"] == "android_platform_invalid":
+                missing_obs = obs
+                break
+        self.assertIsNotNone(missing_obs)
+        self.assertEqual(missing_obs["activity"]["status"], "unknown")
+        failing = fixture.failing(dw._evaluate_preflight(missing_obs, "lease-test-1", 0))
+        self.assertTrue(any(c["reason"] == "worker_unknown" for c in failing))
+
+    def test_stale_active_frame_rejected_without_foreground_fallback(self):
+        raw = app_platform_raw(foreground=True, active=True)
+        reader = AppPlatformReader(self.clock, raw, offset=0.30)
+        provider = self.start_unsettled(reader)
+        stale = None
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            obs = provider("during")
+            if obs["sources"]["android_status_reason"] == "android_platform_stale":
+                stale = obs
+                break
+        self.assertIsNotNone(stale)
+        self.assertNotEqual(stale["activity"]["status"], "observed")
+        failing = fixture.failing(dw._evaluate_preflight(stale, "lease-test-1", 0))
+        self.assertTrue(any(c["reason"] == "worker_unknown" for c in failing))
+
+    def test_windows_false_or_missing_activity_rejected(self):
+        inactive_windows = fixture.windows_active_raw()
+        inactive_windows["activity"] = {"status": "ok", "state": "inactive",
+                                        "reason": "worker_inactive"}
+        self.windows = [inactive_windows]
+        reader = AppPlatformReader(self.clock, app_platform_raw())
+        provider = self.start(reader)
+        obs = provider("preflight")
+        self.assertEqual(obs["activity"]["android"], "active")
+        self.assertEqual(obs["activity"]["windows"], "inactive")
+        failing = fixture.failing(dw._evaluate_preflight(obs, "lease-test-1", 0))
+        self.assertTrue(any(c["reason"] == "worker_inactive:windows" for c in failing))
+        self.close_provider()
+
+        self.clock = fixture.FakeClock()
+        self.windows = [fixture.windows_raw()]  # no explicit activity evidence
+        reader = AppPlatformReader(self.clock, app_platform_raw())
+        provider = self.start(reader)
+        obs = provider("preflight")
+        self.assertNotEqual(obs["activity"]["status"], "observed")
+        failing = fixture.failing(dw._evaluate_preflight(obs, "lease-test-1", 0))
+        self.assertTrue(any(c["reason"] == "worker_unknown" for c in failing))
 
     def test_platform_bounds_accept_edges(self):
         for mode in (1, 2, 3):
@@ -895,7 +990,8 @@ class AppPlatformTests(unittest.TestCase):
             "start_ms": [-1, True], "end_ms": [999, 1101, True],
             "nearby": [False, 1], "local_network": [False, "true"],
             "precise": [False, 1], "location": [False, None],
-            "foreground": [False, 1], "location_mode": [0, 4, True],
+            "foreground": [1, None], "active": [1, "true", None],
+            "location_mode": [0, 4, True],
             "thermal": [-1, 7, True], "start_host": [float("nan"), float("inf"), True, "100"],
         }
         for key, values in bad_fields.items():

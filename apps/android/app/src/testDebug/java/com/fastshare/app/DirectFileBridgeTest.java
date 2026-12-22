@@ -578,6 +578,30 @@ public final class DirectFileBridgeTest {
         assertEquals("error approval_expired", result());
     }
 
+    @Test public void serviceActiveTickContinuesWhileUiHiddenButApprovalNeedsVisibleUi() throws Exception {
+        openOk();
+        advance(20L, 21L);
+        startSendPending(2, 1024, 11L, 11L);
+        advance(50L, 22L);
+        assertFalse("hidden UI cannot confirm a pending send", bridge.approvePending(false));
+        assertEquals(DirectFileBridge.PHASE_SEND_PENDING, bridge.snapshot().phase);
+        assertTrue(bridge.approvePending(true));
+        bridge.publishIfDirty();
+        // Activity may now be paused/background: the service-active worker
+        // tick keeps refreshing the native session without UI focus.
+        statusResponse = "progress 10 1024";
+        bridge.tick(true);
+        assertEquals(DirectFileBridge.PHASE_TRANSFERRING, bridge.snapshot().phase);
+        assertEquals("progress 10 1024", result());
+        // Hidden UI cannot accept/decline offers even while service is active.
+        assertFalse(bridge.acceptOffer(false));
+        assertFalse(bridge.declineOffer(false));
+        // Service inactive/stopped evidence fails closed immediately.
+        bridge.tick(false);
+        assertEquals(DirectFileBridge.PHASE_CANCELLED, bridge.snapshot().phase);
+        assertEquals("error paused", result());
+    }
+
     @Test public void pauseCancelsActiveNativeSessionAndBlocksLocalApproval() throws Exception {
         openOk();
         advance(20L, 21L);
@@ -585,7 +609,7 @@ public final class DirectFileBridgeTest {
         advance(50L, 22L);
         assertTrue(bridge.approvePending(true));
         bridge.publishIfDirty();
-        bridge.tick(false); // Activity paused: cancellation uses worker path
+        bridge.tick(false); // service inactive/stopped: cancellation uses worker path
         assertEquals("cancel " + SESSION, commands.get(commands.size() - 1));
         assertEquals(DirectFileBridge.PHASE_CANCELLED, bridge.snapshot().phase);
         assertEquals("error paused", result());

@@ -160,8 +160,10 @@ def real_qualification_observation(frame_seq, *, session_id="session-secret-1"):
         "internet": {"status": "passed", "dns": "passed", "external_tcp": "passed"},
         "mobile": {"status": "observed", "samples": 2, "counter_bytes": 1000},
         "thermal": {"status": "observed", "level": 0},
-        "foreground": {"status": "observed", "android": "foreground",
-                       "windows": "foreground"},
+        "foreground": {"status": "observed", "android": "background",
+                       "windows": "background"},
+        "activity": {"status": "observed", "android": "active",
+                     "windows": "active", "evidence": "explicit"},
         "android_permissions": {"local_network": "granted",
                                 "nearby_wifi_devices": "granted"},
         "wifi_validation": {"status": "observed", "android": True, "windows": True,
@@ -223,6 +225,7 @@ class FakeGuard:
         self.consumer = SimpleNamespace(args=list(args))
         self.ready = True
         self.healthy = True
+        self.active_mode = True
         self.closed = False
         self.close_calls = 0
 
@@ -232,6 +235,7 @@ class FakeGuard:
             "closed": self.closed,
             "ready": self.ready,
             "healthy": self.healthy,
+            "active_mode": self.active_mode,
             "faulted": False,
             "failure_reason": None,
             "clock_offset_ms": 1234,
@@ -557,6 +561,11 @@ class QualificationPredicateTests(unittest.TestCase):
             ("collection_too_slow:windows", 0,
              "collection_too_slow:windows:pairs_0"),
             ("timeout_invalid", 0, "timeout_invalid:pairs_0"),
+            ("worker_unknown", 0, "worker_unknown:pairs_0"),
+            ("monitor_not_active", 0, "monitor_not_active:pairs_0"),
+            ("guard_not_active:windows", 0, "guard_not_active:windows:pairs_0"),
+            ("preservation:activity:worker_inactive", 0,
+             "preservation:activity:worker_inactive:pairs_0"),
         )
         for failure, pairs, expected in cases:
             with self.subTest(failure=failure):
@@ -951,6 +960,49 @@ class TrialTests(unittest.TestCase):
         self.assertTrue(RecordingAndroidTransport.instances[0]._closed)
         self.assertTrue(RecordingWindowsTransport.instances[0]._closed)
         self.assertEqual(record["run_calls"], 1)
+
+    def test_trial_accepts_omitted_windows_foreground_args_in_active_mode(self):
+        record = {}
+        self.patches(fake_run=make_fake_run(record))
+        kwargs = dict(self.env.kwargs)
+        kwargs.pop("windows_foreground_pid")
+        kwargs.pop("windows_foreground_app_path")
+        report = trial_mod.run_direct_lab_trial(**kwargs)
+        self.assertIs(report["ok"], True)
+        self.assertIn("--verify-association",
+                      record["live_file"].bridge._transports["windows"]._host_args)
+
+    def test_trial_requires_active_manager_and_guard_mode(self):
+        def fresh(sub):
+            tmp = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp.cleanup)
+            directory = Path(tmp.name) / sub
+            directory.mkdir()
+            return make_env(str(directory))
+
+        env = fresh("one")
+        env.manager.guards["android"].active_mode = False
+        calls = []
+        self.patches(record_assess=calls)
+        with self.assertRaises(trial_mod.LabTrialError) as caught:
+            trial_mod.run_direct_lab_trial(**env.kwargs)
+        self.assertEqual(caught.exception.code, "monitor_not_active")
+        self.assertEqual(calls, [])
+
+        env2 = fresh("two")
+        env2.manager.guards["windows"].active_mode = False
+        with self.assertRaises(trial_mod.LabTrialError) as caught:
+            trial_mod.run_direct_lab_trial(**env2.kwargs)
+        self.assertEqual(caught.exception.code, "monitor_not_active")
+        self.assertEqual(calls, [])
+
+        env3 = fresh("three")
+        original = env3.manager.guards["windows"].report
+        env3.manager.guards["windows"].report = lambda: dict(original(), active_mode=False)
+        with self.assertRaises(trial_mod.LabTrialError) as caught:
+            trial_mod.run_direct_lab_trial(**env3.kwargs)
+        self.assertEqual(caught.exception.code, "guard_not_active:windows")
+        self.assertEqual(calls, [])
 
     def test_selected_directions_bind_result_and_drop_unknown_keys(self):
         for sender in ("android", "windows"):

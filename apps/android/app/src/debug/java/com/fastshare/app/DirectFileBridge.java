@@ -11,10 +11,12 @@ import java.util.regex.Pattern;
 
 /**
  * Pure-Java state machine and file adapter for the debug direct-file test.
- * All methods are synchronous; the Activity invokes every method on one
- * background worker, never on the UI thread. Android supplies real elapsed
- * time, the connected core/evidence snapshot, the preservation-monitor sample
- * and {@code NativeBridge::directCommand}; JVM tests supply fakes.
+ * All methods are synchronous; the debug lab service invokes every method on
+ * one dedicated background worker, never on the UI thread. Android supplies
+ * real elapsed time, the connected core/evidence snapshot, the
+ * preservation-monitor sample and {@code NativeBridge::directCommand}; JVM
+ * tests supply fakes. The worker keeps running across Activity pause/background
+ * and rebind while the foreground service's verified heartbeat is active.
  *
  * <p>Safety model:
  * <ul>
@@ -26,13 +28,14 @@ import java.util.regex.Pattern;
  *       windows_seq to advance; retired sessions are never revived.</li>
  *   <li>the effective age passed to native adds elapsedRealtime - issued_ms to
  *       the prior age_ms and must remain below 500 ms.</li>
- *   <li>a send start stays result "pending" until a separate local on-screen
+ *   <li>a send start stays result "pending" until a separate local visible-UI
  *       confirmation; a receive start also waits for local confirmation, and
- *       native accept/decline is reachable only from local offer buttons after
- *       an actual native offer. No remote request accepts an offer.</li>
- *   <li>pause, ownership loss, stale/unhealthy monitor, heartbeat loss or core
- *       session change cancels the native session immediately (off UI) and
- *       retires it.</li>
+ *       native accept/decline is reachable only from genuine visible-UI offer
+ *       buttons after an actual native offer. No remote request accepts an
+ *       offer.</li>
+ *   <li>inactive service evidence, ownership loss, stale/unhealthy monitor,
+ *       heartbeat loss or core session change cancels the native session
+ *       immediately (off UI) and retires it.</li>
  *   <li>paths are restricted to the deterministic generated send fixture and
  *       the empty private receive folder under direct-files/&lt;session&gt;.</li>
  * </ul>
@@ -328,15 +331,23 @@ final class DirectFileBridge {
     }
 
     /**
-     * One background worker step. First enforces pause/guard safety, then (only
-     * while the Activity is resumed) atomically consumes one request, and
-     * otherwise refreshes native status asynchronously. Finally publishes one
+     * One background worker step. {@code serviceActive} is verified service
+     * runtime evidence (foreground service active + fresh worker heartbeat),
+     * NOT Activity resume/focus. Inactive service evidence cancels fail-closed
+     * with the fixed "paused" code. While active it atomically consumes one
+     * request and asynchronously refreshes native status, then publishes one
      * atomic reply if anything changed.
      */
-    synchronized void tick(boolean uiActive) {
-        enforceGuardsLocked(uiActive);
+    synchronized void tick(boolean serviceActive) {
+        tick(serviceActive, "paused");
+    }
+
+    /** Service-owned variant allowing a fixed safe inactive reason code. */
+    synchronized void tick(boolean serviceActive, String inactiveReason) {
+        String inactiveCode = safeCode(inactiveReason, "paused");
+        enforceGuardsLocked(serviceActive, inactiveCode);
         boolean handled = false;
-        if (uiActive) {
+        if (serviceActive) {
             try {
                 String json = WifiDirectBridgeFiles.consumeFileRequest(filesDir,
                         DirectFileProtocol.MAX_REQUEST_CHARS);
@@ -350,7 +361,7 @@ final class DirectFileBridge {
         if (!handled) {
             refreshNativeStatusLocked();
         }
-        enforceGuardsLocked(uiActive);
+        enforceGuardsLocked(serviceActive, inactiveCode);
         publishIfDirtyQuietly();
     }
 
@@ -377,13 +388,15 @@ final class DirectFileBridge {
 
     /**
      * Explicit local confirmation for a pending send fixture or receive
-     * listener setup. {@code uiActive} must be true only for a resumed,
-     * visible Activity; nothing remote can supply it. Revalidates every guard,
-     * the monitor sequence and the effective age immediately before native
-     * start. The send fixture is generated here, off the UI thread.
+     * listener setup. {@code uiVisible} must be true only for a genuine
+     * visible UI action (Activity resumed, window-focused, foreground process
+     * importance, not destroyed); nothing remote can supply it and service
+     * active evidence is checked separately by every guard. Revalidates every
+     * guard, the monitor sequence and the effective age immediately before
+     * native start. The send fixture is generated here, off the UI thread.
      */
-    synchronized boolean approvePending(boolean uiActive) {
-        if (!uiActive || pendingStart == null || retired || sessionId == null
+    synchronized boolean approvePending(boolean uiVisible) {
+        if (!uiVisible || pendingStart == null || retired || sessionId == null
                 || !PHASE_SEND_PENDING.equals(phase)) {
             return false;
         }
@@ -466,8 +479,8 @@ final class DirectFileBridge {
     }
 
     /** Local denial while awaiting confirmation; never calls native decline. */
-    synchronized boolean denyPending(boolean uiActive) {
-        if (!uiActive || pendingStart == null || retired
+    synchronized boolean denyPending(boolean uiVisible) {
+        if (!uiVisible || pendingStart == null || retired
                 || !PHASE_SEND_PENDING.equals(phase)) {
             return false;
         }
@@ -487,8 +500,8 @@ final class DirectFileBridge {
      * impossible before an offer has been observed and never callable from the
      * request-op handler. Guards are rechecked at click time.
      */
-    synchronized boolean acceptOffer(boolean uiActive) {
-        if (!uiActive || retired || !PHASE_OFFER_WAITING.equals(phase)
+    synchronized boolean acceptOffer(boolean uiVisible) {
+        if (!uiVisible || retired || !PHASE_OFFER_WAITING.equals(phase)
                 || !nativeStarted || sessionId == null) {
             return false; // decline/accept only after an actual offer
         }
@@ -515,8 +528,8 @@ final class DirectFileBridge {
     }
 
     /** Local refusal of an offer. Only legal after an actual native offer. */
-    synchronized boolean declineOffer(boolean uiActive) {
-        if (!uiActive || retired || !PHASE_OFFER_WAITING.equals(phase)
+    synchronized boolean declineOffer(boolean uiVisible) {
+        if (!uiVisible || retired || !PHASE_OFFER_WAITING.equals(phase)
                 || !nativeStarted || sessionId == null) {
             return false;
         }
@@ -542,10 +555,11 @@ final class DirectFileBridge {
     }
 
     /**
-     * Forced safety cancellation from onPause, the monitor emergency latch or
-     * onDestroy. It does not require current guards because it is the fail-safe
-     * cleanup path. A verified DONE reply is preserved while native cleanup
-     * still runs; every other live state becomes a terminal error/cancelled.
+     * Forced safety cancellation from service stop/inactive evidence, the
+     * monitor emergency latch or teardown. It does not require current guards
+     * because it is the fail-safe cleanup path. A verified DONE reply is
+     * preserved while native cleanup still runs; every other live state becomes
+     * a terminal error/cancelled.
      */
     synchronized void cancelForSafety(String reasonCode) {
         if (sessionId == null) {
@@ -1260,12 +1274,12 @@ final class DirectFileBridge {
 
     // ------------------------------------------------------------------ guard/safety helpers
 
-    private void enforceGuardsLocked(boolean uiActive) {
+    private void enforceGuardsLocked(boolean serviceActive, String inactiveCode) {
         if (!isGuardedPhase(phase) || retired || sessionId == null) {
             return;
         }
-        if (!uiActive) {
-            cancelForSafety("paused");
+        if (!serviceActive) {
+            cancelForSafety(inactiveCode);
             return;
         }
         long now = clock.elapsedRealtimeMs();

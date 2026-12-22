@@ -2151,5 +2151,52 @@ class TestIntegrationSurface(WatchdogTestBase):
         self.assert_threads_quiet()
 
 
+class ActivityObservationTests(unittest.TestCase):
+    def test_explicit_paired_activity_passes_while_ui_is_background(self):
+        obs = make_observation("lease-activity")
+        obs["foreground"] = {"status": "observed", "android": "background",
+                             "windows": "background"}
+        obs["activity"] = {"status": "observed", "android": "active",
+                           "windows": "active", "evidence": "explicit"}
+        checks = dw._evaluate_preflight(obs, "lease-activity", 0)
+        self.assertEqual([c for c in checks if c.get("reason")], [])
+        by_name = {c["check"]: c for c in checks}
+        self.assertEqual(by_name["activity"]["status"], "pass")
+        self.assertNotIn("foreground", by_name)
+
+    def test_inactive_or_unknown_activity_reports_worker_faults(self):
+        for platform in ("android", "windows"):
+            obs = make_observation("lease-activity")
+            obs["activity"] = {"status": "observed", "android": "active",
+                               "windows": "active", "evidence": "explicit"}
+            obs["activity"][platform] = "inactive"
+            reasons = [c.get("reason") for c in dw._evaluate_preflight(obs, "lease-activity", 0)]
+            self.assertIn("worker_inactive:" + platform, reasons)
+
+        for activity in (
+            None,
+            {},
+            {"status": "unknown", "android": "active", "windows": "active"},
+            {"status": "observed", "android": "unknown", "windows": "active"},
+            {"status": "observed", "android": "active", "windows": "unknown"},
+            {"status": "observed", "android": "active", "windows": "active",
+             "evidence": "ui_foreground"},
+        ):
+            obs = make_observation("lease-activity")
+            obs["activity"] = activity
+            reasons = [c.get("reason") for c in dw._evaluate_preflight(obs, "lease-activity", 0)]
+            self.assertIn("worker_unknown", reasons)
+
+    def test_legacy_foreground_diagnostics_remain_compatible(self):
+        obs = make_observation("lease-legacy")
+        by_name = {c["check"]: c for c in dw._evaluate_preflight(obs, "lease-legacy", 0)}
+        self.assertEqual(by_name["foreground"]["status"], "pass")
+        self.assertNotIn("activity", by_name)
+        obs["foreground"] = {"status": "observed", "android": "background",
+                             "windows": "foreground"}
+        reasons = [c.get("reason") for c in dw._evaluate_preflight(obs, "lease-legacy", 0)]
+        self.assertIn("foreground_not_foreground:android", reasons)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

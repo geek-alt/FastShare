@@ -1,8 +1,9 @@
 """Private FastShare device-lab coordinator. No standalone radio/approval CLI.
 
 The radio lease authorizes association only. File consent must be separately
-confirmed by the operator and by both foreground apps. The same paired path
-must remain live while waiting for the offer and through counter collection.
+confirmed by the operator and by both active lab monitors/services (actual UI
+visibility is optional diagnostics). The same paired path must remain live
+while waiting for the offer and through counter collection.
 """
 import ctypes
 import hashlib
@@ -24,9 +25,10 @@ from direct_ledger import Ledger
 
 
 def calibrated_monitor(*, adb_path, serial, windows_pid):
-    """Use only the lab window and paired clock bounds prior to activation."""
+    """Use only the lab active monitor and paired clock bounds before activation."""
     from direct_fast_monitor import FastMonitorPolicy, build_fast_monitor
     manager = build_fast_monitor(
+        active_mode=True,
         adb_path=adb_path, android_serial=serial, interval_ms=25, windows_interval_ms=75,
         # Six minutes of samples at 75 ms covers warm-up and a 180 s lease.
         windows_samples=4800,
@@ -63,7 +65,8 @@ class LabVpnPolicy:
         prefix = [adb_path, "-d", "-s", serial, "shell"]
         require(type(guard.consumer) is AndroidMonitorConsumer
                 and guard.consumer.args[:-1] == prefix + ["run-as", package, "sh", "-c"]
-                and guard._clock_offset_ms is not None, "unverified_monitor")
+                and guard._clock_offset_ms is not None
+                and getattr(guard, "active_mode", None) is True, "unverified_monitor")
         def read(*args):
             return subprocess.check_output(prefix + list(args), timeout=3, text=True,
                                            stderr=subprocess.DEVNULL).strip()

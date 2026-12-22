@@ -28,6 +28,9 @@ Qualification requires all of the following, performed as one consecutive
   * each guard report's maximum accepted collection time is <= 100 ms;
   * 100 distinct provider observations, each fresh with age < 500 ms, with a
     strictly advancing android_frame.seq;
+  * monitor and guard reports explicitly require active mode, and every
+    observation carries explicit paired activity evidence (both platforms
+    active) rather than legacy UI foreground evidence;
   * watchdog _preservation_checks(obs, baseline, None, max_thermal) passes
     for every observation.  The first observation establishes the baseline via
     _extract_baseline without requiring an authorization id or lease;
@@ -186,6 +189,11 @@ def _build_report(
 
 
 def _check_monitor_state(manager: Any, guards: Mapping[str, Any]) -> str | None:
+    active_mode = _read_attr(manager, "active_mode")
+    if active_mode is _ERROR:
+        return "manager_invalid"
+    if active_mode is not True:
+        return "monitor_not_active"
     closed = _read_attr(manager, "closed")
     if closed is not _MISSING:
         if closed is True:
@@ -213,6 +221,11 @@ def _check_monitor_state(manager: Any, guards: Mapping[str, Any]) -> str | None:
 
     for name in ("android", "windows"):
         guard = guards[name]
+        guard_active = _read_attr(guard, "active_mode")
+        if guard_active is _ERROR:
+            return "guard_invalid:" + name
+        if guard_active is not True:
+            return "guard_not_active:" + name
         closed = _read_attr(guard, "closed")
         if closed is True:
             return "guard_closed:" + name
@@ -407,6 +420,11 @@ def _validate_provider_observation(
     code, kind = _validate_wifi_and_location(obs)
     if code is not None:
         return code, kind
+
+    # Lab qualification requires explicit paired activity evidence. A legacy
+    # foreground-only observation is never accepted as a fallback here.
+    if "activity" not in obs:
+        return "worker_unknown", "watchdog_failures"
 
     try:
         checks = _watchdog._preservation_checks(obs, baseline, None, MAX_THERMAL_LEVEL)

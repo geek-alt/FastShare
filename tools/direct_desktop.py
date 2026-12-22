@@ -1,6 +1,6 @@
 """Tkinter operator adapter for one guarded FastShare Direct lab trial.
 
-Import is offline-safe: no Tk root, subprocess, device, socket, ledger or
+Import is offline-safe: no Tk root, child process, device, socket, ledger or
 network access happens until the command-line entry point is invoked.
 
 The launcher supplies only the technical fields (adb path, USB serial, lab
@@ -14,11 +14,11 @@ once per run for the explicit radio and bounded-liveness decisions and are
 never persisted, logged or reused for another run.
 
 After the final consent click the Tk root stays withdrawn while the trial is
-active. On direct_lab_run's foreground prompt only, the adapter brings the
-exact configured FastShare main window (PID and image path) to the front via
-Windows UI Automation; direct_lab_run/direct_lab_focus still validates that
-handoff. No approval control is ever invoked. Only the final redacted summary
-or fixed error code is shown and emitted after direct_lab_run.main returns.
+active. Neither app is focused, brought to the front or otherwise manipulated:
+the service may continue while background, and the operator switches back to
+either app only for that app's actual manual approval prompts. No approval
+control is invoked on either app. Only the final redacted summary or fixed
+error code is shown and emitted after direct_lab_run.main returns.
 """
 from __future__ import annotations
 
@@ -27,8 +27,6 @@ import json
 import os
 import re
 import secrets
-import shutil
-import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -36,7 +34,6 @@ from pathlib import Path
 from typing import Any
 
 import direct_lab_run
-from direct_fast_monitor import DIRECT_LAB_FOREGROUND_APP
 from direct_file_session import validate_selection
 from direct_ledger import CAP
 
@@ -50,7 +47,6 @@ __all__ = [
     "SELECTED_FILE_TOKEN",
     "TkDialogs",
     "describe_file_approval",
-    "focus_fastshare_window",
     "main",
     "parse_args",
     "parse_selected_file_prompt",
@@ -68,7 +64,7 @@ SELECTED_FILE_TOKEN = getattr(direct_lab_run, "FILE_SELECTED_CONFIRM_TOKEN", Non
 PROMPT_ADB = "Path to adb executable: "
 PROMPT_SERIAL = "USB Android serial: "
 PROMPT_APK = "Android lab base.apk path: "
-PROMPT_PID = "Windows FastShare foreground PID: "
+PROMPT_PID = "Windows FastShare PID: "
 PROMPT_LEDGER = "Path to existing private Direct ledger file: "
 PROMPT_LABEL = "Enter the exact saved pairing label to select: "
 PROMPT_OS = (
@@ -102,7 +98,6 @@ PROMPT_LIVENESS = (
 )
 
 _OUTPUT_LABELS = "Saved pairing labels (opaque): "
-_FOREGROUND_PROMPT = "Switch to the Windows FastShare lab and keep both apps in front now"
 _SELECTED_FILE_PREFIX = (
     "Type "
     + (SELECTED_FILE_TOKEN if isinstance(SELECTED_FILE_TOKEN, str) else "")
@@ -250,12 +245,10 @@ class DesktopOperator:
         config: LaunchConfig,
         dialogs: Any,
         *,
-        focus_fn: Callable[[int, Any], Any] | None = None,
         approval_ref_factory: Callable[[str], str] | None = None,
     ) -> None:
         self.config = config
         self.dialogs = dialogs
-        self._focus_fn = focus_fn if focus_fn is not None else focus_fastshare_window
         self._approval_ref_factory = (
             approval_ref_factory
             if approval_ref_factory is not None
@@ -266,9 +259,6 @@ class DesktopOperator:
         self._radio_ref: str | None = None
         self._liveness_ref: str | None = None
         self._final_consent_clicked = False
-        self._foreground_prompt_seen = False
-        self._focus_attempted = False
-        self._focus_result: bool | None = None
         self._final_lines: list[str] = []
 
     @property
@@ -286,18 +276,6 @@ class DesktopOperator:
     @property
     def final_consent_clicked(self) -> bool:
         return self._final_consent_clicked
-
-    @property
-    def foreground_prompt_seen(self) -> bool:
-        return self._foreground_prompt_seen
-
-    @property
-    def focus_attempted(self) -> bool:
-        return self._focus_attempted
-
-    @property
-    def focus_result(self) -> bool | None:
-        return self._focus_result
 
     def _approval_reference(self, kind: str) -> str:
         attribute = "_radio_ref" if kind == "radio" else "_liveness_ref"
@@ -449,7 +427,7 @@ class DesktopOperator:
         raise DesktopPromptError("unknown_prompt")
 
     def output_fn(self, line: str) -> None:
-        """Capture redacted final output; focus FastShare only after consent."""
+        """Capture redacted final output without focusing either native app."""
         if not isinstance(line, str):
             return
         if line.startswith(_OUTPUT_LABELS):
@@ -463,16 +441,6 @@ class DesktopOperator:
                 self._labels = labels
             else:
                 self._labels = ()
-            return
-        if line == _FOREGROUND_PROMPT:
-            self._foreground_prompt_seen = True
-            if self._final_consent_clicked and not self._focus_attempted:
-                self._focus_attempted = True
-                try:
-                    result = self._focus_fn(self.config.pid, DIRECT_LAB_FOREGROUND_APP)
-                except Exception:
-                    result = False
-                self._focus_result = result is True
             return
         self._final_lines.append(line)
 
@@ -724,10 +692,10 @@ class TkDialogs:
                 "Approve Windows DNS lookups and TCP connection checks to "
                 "www.microsoft.com:443 over the normal route, up to 4 per second for "
                 "60 seconds. No HTTP request and no payload.\n\n"
-                "This is the final consent. After you approve, the launcher brings "
-                "only the configured FastShare main window to the front and starts "
-                "the supervised trial. Both native apps still require their own "
-                "manual decisions.",
+                "This is the final consent. After you approve, the launcher starts "
+                "the supervised trial. Both services may continue while background; "
+                "switch back to either app only for actual manual approval prompts. "
+                "Both native apps still require their own decisions.",
                 [("Approve bounded liveness checks", True)],
                 cancel_text="Reject / Cancel",
                 default=False,
@@ -809,109 +777,6 @@ class TkDialogs:
             pass
 
 
-# Windows UI Automation only restores and focuses the already-running FastShare
-# main window after its exact PID and image path have been matched. It never
-# invokes or clicks application controls.
-_UIA_FOCUS_SCRIPT = r"""
-$ErrorActionPreference = 'Stop'
-try {
-    Add-Type -AssemblyName UIAutomationClient
-    Add-Type -AssemblyName UIAutomationTypes
-    $pidValue = 0
-    if (-not [int]::TryParse($env:FASTSHARE_FOCUS_PID, [ref]$pidValue)) { exit 2 }
-    if ($pidValue -le 0) { exit 2 }
-    $expectedRaw = $env:FASTSHARE_FOCUS_PATH
-    if ([string]::IsNullOrWhiteSpace($expectedRaw)) { exit 3 }
-    $expected = [System.IO.Path]::GetFullPath($expectedRaw)
-    $process = Get-Process -Id $pidValue -ErrorAction Stop
-    $actual = [System.IO.Path]::GetFullPath($process.Path)
-    if (-not [string]::Equals($actual, $expected, [System.StringComparison]::OrdinalIgnoreCase)) { exit 4 }
-    $AE = [System.Windows.Automation.AutomationElement]
-    $root = $AE::RootElement
-    $pidCondition = New-Object System.Windows.Automation.PropertyCondition($AE::ProcessIdProperty, $pidValue)
-    $windowCondition = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
-    $condition = New-Object System.Windows.Automation.AndCondition($pidCondition, $windowCondition)
-    $windows = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $condition)
-    $best = $null
-    $bestArea = -1.0
-    foreach ($window in $windows) {
-        try {
-            $current = $window.Current
-            if ($current.IsOffscreen) { continue }
-            $rect = $current.BoundingRectangle
-            $area = 0.0
-            if (-not $rect.IsEmpty) { $area = [double]$rect.Width * [double]$rect.Height }
-            if ($area -gt $bestArea) { $best = $window; $bestArea = $area }
-        } catch { }
-    }
-    if ($null -eq $best) { exit 5 }
-    try {
-        $windowPattern = $best.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
-        $windowPattern.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Normal)
-    } catch { }
-    $best.SetFocus()
-    Start-Sleep -Milliseconds 80
-    exit 0
-} catch {
-    exit 1
-}
-"""
-
-
-def _is_windows() -> bool:
-    return os.name == "nt"
-
-
-def focus_fastshare_window(pid: int, expected_path: Any) -> bool:
-    """Bring only the exact configured FastShare main window to the front.
-
-    Uses Windows UI Automation through a constrained local PowerShell child.
-    Failure is reported as False; direct_lab_focus still validates the handoff.
-    """
-    if type(pid) is not int or not (0 < pid <= 0xFFFFFFFF):
-        return False
-    if not isinstance(expected_path, (str, Path)) or "\x00" in str(expected_path):
-        return False
-    text = str(expected_path)
-    if not text.strip() or not Path(text).is_absolute():
-        return False
-    if not _is_windows():
-        return False
-    executable = shutil.which("powershell.exe") or shutil.which("powershell")
-    if not executable:
-        return False
-    environment = dict(os.environ)
-    environment["FASTSHARE_FOCUS_PID"] = str(pid)
-    environment["FASTSHARE_FOCUS_PATH"] = text
-    kwargs: dict[str, Any] = dict(
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        shell=False,
-        timeout=5.0,
-        env=environment,
-        check=False,
-    )
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    if creationflags:
-        kwargs["creationflags"] = creationflags
-    try:
-        completed = subprocess.run(
-            [
-                executable,
-                "-NoLogo",
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                _UIA_FOCUS_SCRIPT,
-            ],
-            **kwargs,
-        )
-    except Exception:
-        return False
-    return getattr(completed, "returncode", None) == 0
-
-
 def _default_runner(*, input_fn: Callable[[str], str], output_fn: Callable[[str], None], selected: bool) -> int:
     return direct_lab_run.main(
         input_fn=input_fn, output_fn=output_fn, selected=selected
@@ -949,7 +814,6 @@ def run_desktop(
     *,
     runner: Callable[..., int] | None = None,
     dialogs: Any = None,
-    focus_fn: Callable[[int, Any], Any] | None = None,
     approval_ref_factory: Callable[[str], str] | None = None,
     emit: Callable[[str], Any] | None = None,
 ) -> int:
@@ -968,7 +832,6 @@ def run_desktop(
     operator = DesktopOperator(
         config,
         dialogs,
-        focus_fn=focus_fn,
         approval_ref_factory=approval_ref_factory,
     )
     final_line = "ERROR operator_error"
@@ -1022,7 +885,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--adb", required=True, help="path to the adb executable")
     parser.add_argument("--serial", required=True, help="USB Android device serial")
     parser.add_argument("--apk", required=True, help="Android lab base.apk path")
-    parser.add_argument("--pid", required=True, type=_pid_argument, help="FastShare foreground PID")
+    parser.add_argument("--pid", required=True, type=_pid_argument, help="FastShare process PID")
     parser.add_argument("--ledger", required=True, help="path to the existing private ledger")
     parser.add_argument(
         "--generated",

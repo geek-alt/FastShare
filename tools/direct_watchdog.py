@@ -56,8 +56,11 @@ phase in "preflight", "during", "restoration"):
   internet: {status: "passed", dns: "passed", external_tcp: "passed"}
   mobile: {status: "observed", samples: >=2, counter_bytes: int >= 0}
   thermal: {status: "observed", level: int 0..max_thermal_level}
+  activity: {status: "observed", android: "active", windows: "active"}
+      # Explicit paired activity evidence; foreground visibility is optional
+      # diagnostics and is never inferred as activity.
   foreground: {status: "observed", android: "foreground",
-      windows: "foreground"}
+      windows: "foreground"}    # legacy non-lab diagnostics only
   android_permissions: {local_network: "granted",
       nearby_wifi_devices: "granted"}
 
@@ -163,6 +166,7 @@ _UNKNOWN_REASON_BASES = frozenset({
     "mobile_unknown",
     "thermal_unknown",
     "foreground_unknown",
+    "worker_unknown",
     "android_permissions_unknown",
     "direct_residuals_unknown",
     "trial_pairings_unknown",
@@ -762,6 +766,22 @@ def _eval_foreground(foreground: Any) -> str | None:
     return reason
 
 
+def _eval_activity(activity: Any) -> str | None:
+    if not isinstance(activity, Mapping) or activity.get("status") != "observed":
+        return "worker_unknown"
+    evidence = activity.get("evidence")
+    if evidence is not None and evidence != "explicit":
+        return "worker_unknown"
+    reason: str | None = None
+    for platform in PLATFORMS:
+        state = activity.get(platform)
+        if state is None or state == "unknown":
+            reason = _merge_reason(reason, "worker_unknown")
+        elif state != "active":
+            reason = _merge_reason(reason, "worker_inactive:" + platform)
+    return reason
+
+
 def _eval_android_permissions(permissions: Any) -> str | None:
     if not isinstance(permissions, Mapping):
         return "android_permissions_unknown"
@@ -836,9 +856,15 @@ def _preservation_checks(
         _mkcheck("internet", _eval_internet(obs.get("internet"))),
         _mkcheck("mobile", _eval_mobile(obs.get("mobile"), base_counter)),
         _mkcheck("thermal", _eval_thermal(obs.get("thermal"), max_thermal_level)),
-        _mkcheck("foreground", _eval_foreground(obs.get("foreground"))),
-        _mkcheck("android_permissions", _eval_android_permissions(obs.get("android_permissions"))),
     ])
+    if "activity" in obs:
+        checks.append(_mkcheck("activity", _eval_activity(obs.get("activity"))))
+    else:
+        # Legacy non-lab observations keep the old foreground requirement.
+        checks.append(_mkcheck("foreground", _eval_foreground(obs.get("foreground"))))
+    checks.append(
+        _mkcheck("android_permissions", _eval_android_permissions(obs.get("android_permissions")))
+    )
     return checks
 
 

@@ -7,7 +7,14 @@ package com.fastshare.app;
  *
  * <p>The JSON object has exactly these keys, in order: version, uid, seq,
  * start_ms, end_ms, nearby, local_network, precise, location, location_mode,
- * foreground, thermal. It contains no SSID, BSSID, IP, session or identifier.
+ * foreground, active, thermal. It contains no SSID, BSSID, IP, session or
+ * identifier.
+ *
+ * <p>{@code active} is service runtime evidence: the debug lab foreground
+ * service was started and its dedicated worker heartbeat is fresh and
+ * verified. {@code foreground} is real visible-UI telemetry (Activity
+ * resumed AND window-focused AND exact foreground process importance); it is
+ * never made true by the service and never gates runtime work.
  */
 final class DirectPlatformStatus {
     static final int VERSION = 1;
@@ -22,11 +29,12 @@ final class DirectPlatformStatus {
     final boolean location;
     final int locationMode;
     final boolean foreground;
+    final boolean active;
     final int thermal;
 
     DirectPlatformStatus(int uid, int seq, long startMs, long endMs, boolean nearby,
             boolean localNetwork, boolean precise, boolean location, int locationMode,
-            boolean foreground, int thermal) {
+            boolean foreground, boolean active, int thermal) {
         if (uid < 0 || seq <= 0 || startMs < 0L || endMs < startMs
                 || locationMode < -1 || thermal < 0) {
             throw new IllegalArgumentException("invalid_platform_status");
@@ -40,6 +48,7 @@ final class DirectPlatformStatus {
         this.precise = precise;
         this.location = location;
         this.locationMode = locationMode;
+        this.active = active;
         this.foreground = foreground;
         this.thermal = thermal;
     }
@@ -57,6 +66,7 @@ final class DirectPlatformStatus {
         j.put("location", location);
         j.put("location_mode", locationMode);
         j.put("foreground", foreground);
+        j.put("active", active);
         j.put("thermal", thermal);
         return j.done();
     }

@@ -14,18 +14,21 @@ namespace FastShare.Windows
         internal long Sequence;
         internal long TakenAtMs;
         internal long DurationMs;
-        internal bool Foreground;
+        internal bool Foreground; // Diagnostic only; never required during transfers.
         internal bool RouteMatched;
         internal bool AdapterMatched;
         internal string Reason;
 
         internal bool Healthy
         {
-            get { return Reason == "ok" && Foreground && RouteMatched && AdapterMatched; }
+            // Foreground focus is diagnostic only. Transfers run in the background while the
+            // worker heartbeat is live; the unforced route and exact active Wi-Fi Direct adapter
+            // (and supervisor-side access point/identity checks) remain mandatory.
+            get { return Reason == "ok" && RouteMatched && AdapterMatched; }
         }
     }
 
-    /// <summary>Read-only local evidence: foreground ownership plus an unforced route check.</summary>
+    /// <summary>Read-only local evidence: diagnostic foreground state plus an unforced route check.</summary>
     internal interface IDirectEvidenceSource : IDisposable
     {
         DirectEvidenceSample Sample(string localIp, string peerIp);
@@ -256,9 +259,8 @@ namespace FastShare.Windows
                 }
                 sample.RouteMatched = routeMatched;
                 sample.AdapterMatched = adapterMatched;
-                if (foreground == null) sample.Reason = "foreground_unknown";
-                else if (foreground == false) sample.Reason = "foreground_lost";
-                else sample.Reason = routeReason;
+                // Losing or minimizing the window never overrides healthy route/adapter evidence.
+                sample.Reason = routeReason;
             }
             catch (Exception)
             {

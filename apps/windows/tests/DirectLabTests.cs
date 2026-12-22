@@ -40,7 +40,7 @@ namespace FastShare.Windows.Tests
             suite.Add("Direct lab bridge: receive offer waits for local accept, then verifies the received file; decline ends declined", BridgeReceiveFlowTests);
             suite.Add("Direct lab bridge: mismatched offers and wrong roles are declined without user approval", BridgeOfferMismatchTests);
             suite.Add("Direct lab bridge: immutable session, pins, fresh age, advancing paired samples, seq and no revival", BridgeMatchingTests);
-            suite.Add("Direct lab bridge: inactivity, foreground/route evidence loss and slow evidence cancel fail closed", BridgeFailClosedTests);
+            suite.Add("Direct lab bridge: inactivity, route/adapter evidence loss and slow evidence cancel fail closed", BridgeFailClosedTests);
             suite.Add("Direct lab bridge: cancel/close requests and native failures fail closed", BridgeCancelAndNativeFailureTests);
             suite.Add("Direct lab protocol: optional receiver timing command, strict parsing and decimal MB/s math", TimingProtocolTests);
             suite.Add("Direct lab bridge: terminal close acknowledges ok only after verified native close and retains verified result", BridgeTerminalCloseTests);
@@ -49,6 +49,10 @@ namespace FastShare.Windows.Tests
             suite.Add("WPF Direct lab: receive offer requires explicit Accept, then shows progress, verified result and receipt", DirectLabOfferAcceptFlow);
             suite.Add("WPF Direct lab: unhealthy evidence blocks start; Decline and Cancel test show terminal results", DirectLabDeclineCancelAndEvidenceFlow);
             suite.Add("WPF Direct lab: receiver timing shows short-test decimal MB/s and survives close ack ok; old DLL hides timing", DirectLabTimingUiFlow);
+            suite.Add("Direct lab worker heartbeat: exact compact UTF-8 JSON without BOM, GetTickCount64 freshness and stale/format rejection", WorkerHeartbeatFormatTests);
+            suite.Add("Direct lab worker heartbeat: armed loop publishes every <=100 ms, background transfer ignores foreground, disarm invalidates, re-arm advances seq", BridgeWorkerHeartbeatLifecycleTests);
+            suite.Add("Direct lab worker heartbeat: stalled loop becomes stale, stops the active session and recovers; unwritable heartbeat blocks start", BridgeHeartbeatStallAndFailureTests);
+            suite.Add("WPF Direct lab: minimized window completes a background transfer with a fresh worker heartbeat and cleans up on disarm", DirectLabMinimizedBackgroundFlow);
         }
 
         // ============================ Pure protocol tests ============================
@@ -814,7 +818,7 @@ namespace FastShare.Windows.Tests
                 Check.False(h.Snapshot.IsTerminal, "session not terminated while renewing");
                 Check.False(h.Native.Commands.Any(c => c == "cancel " + Session), "no cancel while renewing");
             }
-            // Route/foreground evidence loss before start: start never reaches native.
+            // Route/adapter evidence loss before start: start never reaches native.
             using (BridgeHarness h = new BridgeHarness())
             {
                 h.Arm();
@@ -843,20 +847,29 @@ namespace FastShare.Windows.Tests
                 Check.True(h.WaitStatus(delegate(string r) { return r == "error evidence_stale"; }), "slow evidence rejected; status=" + h.ReadStatus());
                 Check.False(h.Native.Commands.Any(c => c.StartsWith("start ", StringComparison.Ordinal)), "slow evidence never starts");
             }
-            // Evidence loss during an active session cancels immediately and never falls back.
+            // Route/adapter evidence loss during an active session cancels immediately and never falls back.
             using (BridgeHarness h = new BridgeHarness())
             {
                 StartSend(h, 1024);
                 Check.True(h.Native.Commands.Any(c => c.StartsWith("start ", StringComparison.Ordinal)), "started");
                 h.Evidence.Healthy = false;
-                h.Evidence.Reason = "foreground_lost";
-                Check.True(h.WaitStatus(delegate(string r) { return r == "error foreground_lost"; }, 2000), "foreground loss during transfer; status=" + h.ReadStatus());
+                h.Evidence.Reason = "lan_route";
+                Check.True(h.WaitStatus(delegate(string r) { return r == "error lan_route"; }, 2000), "route loss during transfer; status=" + h.ReadStatus());
                 Check.True(h.Native.Commands.Any(c => c == "cancel " + Session), "evidence loss cancels natively");
                 Check.True(h.Native.Commands.Any(c => c == "close " + Session), "evidence loss closes natively");
                 Check.Equal(1, h.Native.Commands.Count(c => c.StartsWith("start ", StringComparison.Ordinal)), "no retry or LAN fallback start");
                 h.Evidence.Healthy = true;
                 Thread.Sleep(80);
                 Check.True(h.Snapshot.IsTerminal, "lost evidence cannot be revived by healthy samples");
+            }
+            // Background/minimized window (diagnostic foreground false) is healthy while route and adapter match.
+            using (BridgeHarness h = new BridgeHarness())
+            {
+                h.Evidence.Foreground = false;
+                StartSend(h, 1024);
+                Check.True(h.WaitStatus(delegate(string r) { return r == "starting"; }), "start accepted without foreground");
+                Check.False(h.Native.Commands.Any(c => c == "cancel " + Session), "foreground loss alone never cancels");
+                Check.False(h.Snapshot.IsTerminal, "background session stays active");
             }
         }
 
@@ -1519,6 +1532,374 @@ namespace FastShare.Windows.Tests
             }
         }
 
+        // ============================ Worker heartbeat and background operation ============================
+
+        private static void WorkerHeartbeatFormatTests()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "FastShare-heartbeat-path");
+            Check.Equal(Path.Combine(root, "direct-bridge", "worker.json"), DirectLabPaths.WorkerPath(root), "worker path is fixed under app data");
+            Check.Equal("worker.json", DirectLabPaths.WorkerFileName, "fixed worker filename");
+            long tick = 987654321012L;
+            byte[] payload = DirectLabWorkerHeartbeat.BuildPayload(4242, 7, tick);
+            string text = Encoding.UTF8.GetString(payload);
+            Check.Equal("{\"version\":1,\"pid\":4242,\"seq\":7,\"tick_ms\":987654321012,\"armed\":true}", text, "exact compact JSON key order and values");
+            Check.Equal((byte)'{', payload[0], "first byte is { with no UTF-8 BOM");
+            Check.Equal(text.Length, payload.Length, "ASCII payload length matches byte count");
+            Check.Equal(0x7D, (int)payload[payload.Length - 1], "payload ends with } and no newline");
+            DirectLabWorkerHeartbeatRecord record;
+            string error;
+            Check.True(DirectLabWorkerHeartbeat.TryValidate(payload, tick, out record, out error), "fresh at the same GetTickCount64 tick: " + error);
+            Check.Equal(1, record.Version, "version parsed");
+            Check.Equal(4242, record.Pid, "pid parsed");
+            Check.Equal(7L, record.Seq, "seq parsed");
+            Check.Equal(tick, record.TickMs, "tick_ms parsed");
+            Check.True(record.Armed, "armed parsed");
+            Check.True(DirectLabWorkerHeartbeat.TryValidate(payload, tick + 499, out record, out error), "age 499 ms is fresh");
+            Check.True(DirectLabWorkerHeartbeat.IsFresh(tick, tick + 499), "freshness helper at 499 ms");
+            Check.False(DirectLabWorkerHeartbeat.TryValidate(payload, tick + 500, out record, out error), "age 500 ms is stale");
+            Check.Equal("stale_heartbeat", error, "stale error code");
+            Check.False(DirectLabWorkerHeartbeat.IsFresh(tick, tick + 500), "freshness helper at 500 ms");
+            Check.False(DirectLabWorkerHeartbeat.TryValidate(payload, tick - 1, out record, out error), "future tick is rejected");
+            Check.Equal("future_tick", error, "future error code");
+
+            // Saved stale copy proof: a heartbeat that claims armed:true is rejected once its tick is 500 ms old.
+            Check.False(DirectLabWorkerHeartbeat.TryValidate(payload, tick + 60000, out record, out error), "saved armed copy is stale later");
+            Check.Equal("stale_heartbeat", error, "saved copy stale code");
+
+            byte[] bom = new byte[payload.Length + 3];
+            bom[0] = 0xEF; bom[1] = 0xBB; bom[2] = 0xBF;
+            Buffer.BlockCopy(payload, 0, bom, 3, payload.Length);
+            Check.False(DirectLabWorkerHeartbeat.TryValidate(bom, tick, out record, out error), "UTF-8 BOM rejected");
+            Check.Equal("bom_not_allowed", error, "BOM error code");
+
+            string[] bad = new string[]
+            {
+                "",
+                " " + text,
+                text + " ",
+                text + "\n",
+                text + "\r\n",
+                text.Replace("\"version\":1", "\"version\":2"),
+                text.Replace("\"version\":1", "\"version\":1.0"),
+                text.Replace("\"armed\":true", "\"armed\":false"),
+                text.Replace("\"armed\":true", "\"armed\":1"),
+                text.Replace("\"pid\":4242", "\"pid\":0"),
+                text.Replace("\"pid\":4242", "\"pid\":-1"),
+                text.Replace("\"pid\":4242", "\"pid\":2147483648"),
+                text.Replace("\"seq\":7", "\"seq\":0"),
+                text.Replace("\"seq\":7", "\"seq\":-7"),
+                text.Replace("\"seq\":7", "\"seq\":07"),
+                text.Replace("\"seq\":7", "\"seq\":7,\"seq\":7"),
+                text.Replace("\"tick_ms\":987654321012", "\"tick_ms\":-1"),
+                text.Replace("\"tick_ms\":987654321012", "\"tick_ms\":0987654321012"),
+                text.Replace(",\"armed\":true", ""),
+                text.Replace("}", ",\"extra\":1}"),
+                text.Replace("\"version\":1,", ""),
+                text.Replace("\"armed\":true", "\"armed\":true,\"session\":\"x\""),
+                "{\"version\":1,\"pid\":4242,\"seq\":7,\"armed\":true,\"tick_ms\":987654321012}",
+                text.Replace("987654321012", "987654321012.0"),
+                text.Replace("987654321012", "9.8e11")
+            };
+            foreach (string candidate in bad)
+            {
+                byte[] bytes = new UTF8Encoding(false).GetBytes(candidate);
+                Check.False(DirectLabWorkerHeartbeat.TryValidate(bytes, tick, out record, out error), "bad heartbeat accepted: " + candidate);
+                Check.True(!string.IsNullOrEmpty(error), "bad heartbeat has an error code");
+                Check.True(record == null, "bad heartbeat returns no record");
+            }
+            Check.False(DirectLabWorkerHeartbeat.TryValidate(new byte[] { 0x7B, 0xFF, 0x7D }, tick, out record, out error), "invalid UTF-8 rejected");
+            Check.Equal("invalid_utf8", error, "invalid UTF-8 error");
+            Check.False(DirectLabWorkerHeartbeat.TryValidate(null, tick, out record, out error), "null rejected");
+            Check.False(DirectLabWorkerHeartbeat.TryValidate(new byte[5000], tick, out record, out error), "oversize rejected");
+        }
+
+        private static void BridgeWorkerHeartbeatLifecycleTests()
+        {
+            using (BridgeHarness h = new BridgeHarness(new DirectLabTimings { WorkerTickMs = 5, EvidenceIntervalMs = 20, StatusPollMs = 8, ConfirmTimeoutMs = 5000, StartTimeoutMs = 5000, CancelGraceMs = 120, JoinTimeoutMs = 2500, ActiveHeartbeatMs = 5000 }))
+            {
+                string workerPath = DirectLabPaths.WorkerPath(h.Paths.AppDataRoot);
+                Check.Equal(Path.Combine(h.Paths.AppDataRoot, "direct-bridge", "worker.json"), workerPath, "fixed app-private worker path");
+                Check.False(File.Exists(workerPath), "no worker heartbeat before arm");
+                Stopwatch armWatch = Stopwatch.StartNew();
+                h.Arm();
+                DirectLabWorkerHeartbeatRecord first = null;
+                Check.True(h.WaitFor(delegate { first = ReadValidHeartbeatOrNull(workerPath); return first != null; }, 500), "fresh heartbeat appears within 500 ms of arm");
+                armWatch.Stop();
+                Check.True(armWatch.ElapsedMilliseconds < 500, "first heartbeat fresh under 500 ms; took " + armWatch.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture) + " ms");
+                int pid = Process.GetCurrentProcess().Id;
+                Check.Equal(1, first.Version, "version 1");
+                Check.Equal(pid, first.Pid, "pid is the live WPF process");
+                Check.True(first.Seq >= 1, "seq is positive");
+                Check.True(first.Armed, "armed is true");
+                long nowTick = DirectLabClock.NowMs();
+                Check.True(nowTick >= first.TickMs && nowTick - first.TickMs < 500, "tick_ms is a fresh GetTickCount64 tick");
+
+                // Exact compact JSON, no BOM/newline, and no session, pin or address data.
+                byte[] raw = ReadHeartbeatBytes(workerPath);
+                Check.True(raw != null && raw.Length > 0, "heartbeat bytes readable");
+                string rawText = Encoding.UTF8.GetString(raw);
+                Check.False(raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF, "no UTF-8 BOM");
+                Check.Equal((byte)'{', raw[0], "starts with {");
+                Check.Equal((byte)'}', raw[raw.Length - 1], "ends with }");
+                Check.Contains("\"version\":1,\"pid\":" + pid.ToString(CultureInfo.InvariantCulture) + ",\"seq\":", rawText, "compact key order");
+                Check.Contains(",\"tick_ms\":", rawText, "tick_ms present");
+                Check.True(rawText.EndsWith(",\"armed\":true}", StringComparison.Ordinal), "exact armed:true suffix");
+                Check.NotContains(Session, rawText, "heartbeat has no session id");
+                Check.NotContains(PinA, rawText, "heartbeat has no local pin");
+                Check.NotContains(LocalIp, rawText, "heartbeat has no local address");
+                Check.NotContains(PeerIp, rawText, "heartbeat has no peer address");
+
+                // Armed idle cadence: seq strictly advances, tick gaps stay <=100 ms, each record is fresh.
+                List<DirectLabWorkerHeartbeatRecord> samples = new List<DirectLabWorkerHeartbeatRecord>();
+                Stopwatch cadenceWatch = Stopwatch.StartNew();
+                while (cadenceWatch.ElapsedMilliseconds < 450)
+                {
+                    DirectLabWorkerHeartbeatRecord record = ReadValidHeartbeatOrNull(workerPath);
+                    if (record != null && (samples.Count == 0 || record.Seq != samples[samples.Count - 1].Seq))
+                    {
+                        if (samples.Count > 0) Check.True(record.Seq > samples[samples.Count - 1].Seq, "seq strictly advances");
+                        samples.Add(record);
+                    }
+                    Thread.Sleep(6);
+                }
+                Check.True(samples.Count >= 5, "heartbeat keeps updating while armed idle; samples=" + samples.Count.ToString(CultureInfo.InvariantCulture));
+                long maxGap = 0;
+                for (int i = 1; i < samples.Count; i++)
+                {
+                    long gap = samples[i].TickMs - samples[i - 1].TickMs;
+                    Check.True(gap >= 0, "tick_ms is monotonic");
+                    if (gap > maxGap) maxGap = gap;
+                }
+                Check.True(maxGap > 0 && maxGap <= 100, "heartbeat tick gap <=100 ms; max=" + maxGap.ToString(CultureInfo.InvariantCulture));
+
+                // Background transfer: foreground diagnostic false never blocks or cancels; route/adapter remain required.
+                h.Evidence.Foreground = false;
+                h.WriteRequestAtomic(BuildRequest(Session, 1, "open", true, LocalIp, PeerIp, 9440, "", 1024, 0, 0, DirectLabClock.NowMs(), 0));
+                Check.True(h.WaitSnapshot(delegate(DirectLabSnapshot s) { return s.Phase == DirectLabPhase.AwaitingConfirmation; }), "open accepted in background");
+                h.Bridge.ConfirmSession();
+                Check.True(h.WaitStatus(delegate(string r) { return r == "pin " + PinA; }), "explicit confirmation pin in background");
+                h.WriteRequestAtomic(BuildRequest(Session, 2, "start", true, LocalIp, PeerIp, 9440, PinB, 1024, 1, 1, DirectLabClock.NowMs(), 0));
+                Check.True(h.WaitStatus(delegate(string r) { return r == "starting"; }), "start accepted in background; status=" + h.ReadStatus());
+                h.Native.SetStatus("progress 512 1024");
+                Check.True(h.WaitSnapshot(delegate(DirectLabSnapshot s) { return s.Phase == DirectLabPhase.Transferring && s.ProgressDone == 512; }), "progress in background");
+                DirectLabWorkerHeartbeatRecord beforeProgress = ReadValidHeartbeat(workerPath);
+                Check.True(h.WaitFor(delegate
+                {
+                    DirectLabWorkerHeartbeatRecord record = ReadValidHeartbeatOrNull(workerPath);
+                    return record != null && record.Seq > beforeProgress.Seq;
+                }, 500), "heartbeat advances during background transfer");
+                string artifact = DirectLabGeneratedFile.SendFilePath(h.Paths.AppDataRoot, Session);
+                string sha = DirectLabGeneratedFile.ComputeFileSha256(artifact);
+                string receipt = "FastShare Direct receipt\nsession=" + Session + "\nbytes=1024\n";
+                string doneStatus = "done 1024 250000000 " + sha + " " + DirectLabText.HexEncodeUtf8(receipt);
+                h.Native.SetStatus(doneStatus);
+                Check.True(h.WaitSnapshot(delegate(DirectLabSnapshot s) { return s.Phase == DirectLabPhase.Verified && s.Verified; }), "verified in background; status=" + h.ReadStatus());
+                Check.Equal(doneStatus, StatusResult(h.ReadStatus()), "background done status written");
+                Check.False(h.Native.Commands.Any(c => c == "cancel " + Session), "no foreground-related cancel");
+                Check.True(ReadValidHeartbeatOrNull(workerPath) != null, "heartbeat fresh after background transfer");
+
+                // Disarm invalidates immediately and keeps the fixed file absent.
+                byte[] lastBytes = ReadHeartbeatBytes(workerPath);
+                DirectLabWorkerHeartbeatRecord last;
+                string lastError;
+                Check.True(DirectLabWorkerHeartbeat.TryValidate(lastBytes, DirectLabClock.NowMs(), out last, out lastError), "last heartbeat valid before disarm: " + lastError);
+                h.Bridge.Disarm();
+                Check.False(h.Snapshot.Armed, "disarmed snapshot");
+                Check.False(File.Exists(workerPath), "worker.json removed synchronously on disarm");
+                Thread.Sleep(120);
+                Check.False(File.Exists(workerPath), "worker.json stays removed after disarm");
+                // Stale proof for the last published bytes: accepted at 499 ms, rejected at 500 ms and in the future.
+                DirectLabWorkerHeartbeatRecord parsed;
+                string staleError;
+                Check.True(DirectLabWorkerHeartbeat.TryValidate(lastBytes, last.TickMs + 499, out parsed, out staleError), "last heartbeat still fresh at 499 ms: " + staleError);
+                Check.False(DirectLabWorkerHeartbeat.TryValidate(lastBytes, last.TickMs + 500, out parsed, out staleError), "last heartbeat stale at 500 ms");
+                Check.Equal("stale_heartbeat", staleError, "stale proof error code");
+                Check.False(DirectLabWorkerHeartbeat.TryValidate(lastBytes, last.TickMs - 1, out parsed, out staleError), "future tick rejected");
+                Check.Equal("future_tick", staleError, "future tick error code");
+
+                // Re-arm publishes a new fresh heartbeat with the same pid and strictly higher process-wide seq.
+                h.Arm();
+                DirectLabWorkerHeartbeatRecord rearmed = null;
+                Check.True(h.WaitFor(delegate { rearmed = ReadValidHeartbeatOrNull(workerPath); return rearmed != null; }, 500), "re-arm publishes fresh heartbeat");
+                Check.True(rearmed.Seq > last.Seq, "re-arm seq strictly increases; old=" + last.Seq.ToString(CultureInfo.InvariantCulture) + " new=" + rearmed.Seq.ToString(CultureInfo.InvariantCulture));
+                Check.Equal(pid, rearmed.Pid, "same process pid after re-arm");
+                h.Bridge.Disarm();
+                Check.False(File.Exists(workerPath), "second disarm removes worker.json");
+            }
+        }
+
+        private static void BridgeHeartbeatStallAndFailureTests()
+        {
+            // A blocked worker loop leaves an armed:true file on disk that becomes stale at 500 ms;
+            // the recovered loop stops the active session instead of continuing without a live heartbeat.
+            using (BridgeHarness h = new BridgeHarness(new DirectLabTimings { WorkerTickMs = 5, EvidenceIntervalMs = 20, StatusPollMs = 8, ConfirmTimeoutMs = 5000, StartTimeoutMs = 5000, CancelGraceMs = 120, JoinTimeoutMs = 2500, ActiveHeartbeatMs = 5000 }))
+            {
+                string workerPath = DirectLabPaths.WorkerPath(h.Paths.AppDataRoot);
+                h.Arm();
+                Check.True(h.WaitFor(delegate { return ReadValidHeartbeatOrNull(workerPath) != null; }, 500), "heartbeat before stall");
+                StartSend(h, 1024);
+                Check.True(h.WaitFor(delegate { return h.Native.StatusCalls >= 1; }, 500), "forced start status poll completed");
+                h.Native.BlockStatusOnceMs = 900;
+                Check.True(h.WaitFor(delegate { return h.Native.StatusBlockEntered; }, 500), "periodic status call entered the block");
+                DirectLabWorkerHeartbeatRecord before = ReadValidHeartbeat(workerPath);
+                bool becameStale = false;
+                Stopwatch staleWatch = Stopwatch.StartNew();
+                while (staleWatch.ElapsedMilliseconds < 1000)
+                {
+                    byte[] bytes = ReadHeartbeatBytes(workerPath);
+                    DirectLabWorkerHeartbeatRecord staleRecord;
+                    string staleError;
+                    if (bytes != null && !DirectLabWorkerHeartbeat.TryValidate(bytes, DirectLabClock.NowMs(), out staleRecord, out staleError) && staleError == "stale_heartbeat")
+                    {
+                        string raw = Encoding.UTF8.GetString(bytes);
+                        Check.Contains("\"armed\":true}", raw, "stale on-disk file still claims armed:true");
+                        DirectLabWorkerHeartbeatRecord frozen;
+                        string frozenError;
+                        Check.True(DirectLabWorkerHeartbeat.TryValidate(bytes, before.TickMs, out frozen, out frozenError), "frozen heartbeat parses at its own tick: " + frozenError);
+                        Check.Equal(before.Seq, frozen.Seq, "stale heartbeat seq is frozen");
+                        Check.Equal(before.TickMs, frozen.TickMs, "stale heartbeat tick is frozen");
+                        becameStale = true;
+                        break;
+                    }
+                    Thread.Sleep(8);
+                }
+                Check.True(becameStale, "blocked worker heartbeat becomes stale at >=500 ms while armed:true remains on disk");
+                Check.True(h.WaitStatus(delegate(string r) { return r == "error heartbeat_stalled"; }, 2500), "stalled worker stops the active session; status=" + h.ReadStatus());
+                Check.True(h.WaitSnapshot(delegate(DirectLabSnapshot s) { return s.Phase == DirectLabPhase.Error && s.ErrorDetail == "heartbeat_stalled"; }), "heartbeat_stalled snapshot");
+                Check.True(h.Native.Commands.Any(c => c == "cancel " + Session), "stall cancels natively");
+                Check.True(h.Native.Commands.Any(c => c == "close " + Session), "stall closes natively");
+                Check.True(h.WaitFor(delegate { return ReadValidHeartbeatOrNull(workerPath) != null; }, 800), "heartbeat recovers fresh after the stall");
+            }
+
+            // A heartbeat path that cannot be written fails closed before any native start.
+            using (BridgeHarness h = new BridgeHarness(new DirectLabTimings { WorkerTickMs = 5, EvidenceIntervalMs = 20, StatusPollMs = 8, ConfirmTimeoutMs = 5000, StartTimeoutMs = 5000, CancelGraceMs = 120, JoinTimeoutMs = 2500, ActiveHeartbeatMs = 5000 }))
+            {
+                string workerPath = DirectLabPaths.WorkerPath(h.Paths.AppDataRoot);
+                Directory.CreateDirectory(Path.GetDirectoryName(workerPath));
+                Directory.CreateDirectory(workerPath);
+                h.Arm();
+                Thread.Sleep(50);
+                h.WriteRequestAtomic(BuildRequest(Session, 1, "open", true, LocalIp, PeerIp, 9440, "", 1024, 0, 0, DirectLabClock.NowMs(), 0));
+                Check.True(h.WaitStatus(delegate(string r) { return r == "error heartbeat_unavailable"; }, 2500), "unwritable heartbeat fails closed; status=" + h.ReadStatus());
+                Check.True(h.WaitSnapshot(delegate(DirectLabSnapshot s) { return s.Phase == DirectLabPhase.Error && s.ErrorDetail == "heartbeat_unavailable"; }), "heartbeat_unavailable snapshot");
+                Check.False(h.Native.Commands.Any(c => c.StartsWith("start ", StringComparison.Ordinal)), "no start when the heartbeat cannot be published");
+                Check.True(h.Native.Commands.Any(c => c == "close " + Session), "opened session closed when heartbeat is unavailable");
+            }
+        }
+
+        private static void DirectLabMinimizedBackgroundFlow()
+        {
+            using (TempDir temp = new TempDir("direct-lab-ui-minimized"))
+            {
+                EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "LocalAppData"));
+                FakeDirectNative native = new FakeDirectNative();
+                FakeDirectEvidence evidence = new FakeDirectEvidence();
+                MainWindow window = OpenLabWindow(paths, native, evidence, FastUiTimings());
+                string workerPath = DirectLabPaths.WorkerPath(paths.AppDataRoot);
+                try
+                {
+                    window.SetAdvancedExpanded(true);
+                    Pump(window);
+                    Click(Ui<Button>(window, "DirectLabArmButton"));
+                    Check.True(WaitFor(window, delegate { return window.DirectLabArmed; }, 2000), "armed");
+                    Check.True(WaitFor(window, delegate { return ReadValidHeartbeatOrNull(workerPath) != null; }, 500), "heartbeat appears after arm");
+
+                    window.WindowState = WindowState.Minimized;
+                    Pump(window);
+                    Check.Equal(WindowState.Minimized, window.WindowState, "window is minimized");
+                    evidence.Foreground = false; // minimized/background diagnostic: no foreground focus
+
+                    WriteRequest(paths, BuildRequest(Session, 1, "open", true, LocalIp, PeerIp, 9440, "", 1024, 0, 0, DirectLabClock.NowMs(), 0));
+                    Check.True(WaitFor(window, delegate { return Ui<Border>(window, "DirectLabConfirmPanel").Visibility == Visibility.Visible; }, 2500), "confirm panel appears while minimized");
+                    Click(Ui<Button>(window, "DirectLabConfirmButton"));
+                    Check.True(WaitFor(window, delegate
+                    {
+                        string json = SafeRead(DirectLabPaths.StatusPath(paths.AppDataRoot));
+                        return json != null && StatusResult(json) == "pin " + PinA;
+                    }, 2500), "explicit confirmation works while minimized");
+                    WriteRequest(paths, BuildRequest(Session, 2, "start", true, LocalIp, PeerIp, 9440, PinB, 1024, 1, 1, DirectLabClock.NowMs(), 0));
+                    Check.True(WaitFor(window, delegate { return native.Commands.Any(c => c.StartsWith("start " + Session + " ", StringComparison.Ordinal)); }, 2500), "start reaches native while minimized");
+                    native.SetStatus("progress 512 1024");
+                    Check.True(WaitFor(window, delegate
+                    {
+                        return Ui<StackPanel>(window, "DirectLabProgressPanel").Visibility == Visibility.Visible
+                            && Math.Abs(Ui<ProgressBar>(window, "DirectLabProgress").Value - 512) < 0.01;
+                    }, 2500), "progress UI updates while minimized");
+
+                    DirectLabWorkerHeartbeatRecord first = ReadValidHeartbeat(workerPath);
+                    Check.True(WaitFor(window, delegate
+                    {
+                        DirectLabWorkerHeartbeatRecord record = ReadValidHeartbeatOrNull(workerPath);
+                        return record != null && record.Seq > first.Seq;
+                    }, 500), "heartbeat advances during minimized transfer");
+                    Check.Equal(WindowState.Minimized, window.WindowState, "window stays minimized during transfer");
+                    Check.False(evidence.Foreground, "foreground diagnostic stays false during transfer");
+
+                    string sha = ComputePatternSha(1024);
+                    string receipt = "FastShare Direct receipt\nsession=" + Session + "\n";
+                    string doneStatus = "done 1024 250000000 " + sha + " " + DirectLabText.HexEncodeUtf8(receipt);
+                    native.SetStatus(doneStatus);
+                    Check.True(WaitFor(window, delegate
+                    {
+                        return Ui<Border>(window, "DirectLabResultPanel").Visibility == Visibility.Visible
+                            && Ui<TextBlock>(window, "DirectLabResultTitle").Text == "Verified";
+                    }, 2500), "verified result shown while minimized");
+                    Check.Equal(doneStatus, StatusResult(File.ReadAllText(DirectLabPaths.StatusPath(paths.AppDataRoot))), "verified status written while minimized");
+                    Check.False(native.Commands.Any(c => c == "cancel " + Session), "no cancel from minimized/background state");
+                    DirectLabWorkerHeartbeatRecord during = ReadValidHeartbeat(workerPath);
+                    Check.True(during.Seq > first.Seq, "heartbeat sequence advanced while minimized");
+
+                    Click(Ui<Button>(window, "DirectLabArmButton"));
+                    Check.True(WaitFor(window, delegate { return !window.DirectLabArmed; }, 2000), "disarm works while minimized");
+                    Check.False(File.Exists(workerPath), "worker.json removed on disarm");
+                }
+                finally
+                {
+                    window.Close();
+                }
+                Check.False(File.Exists(workerPath), "worker.json removed on close");
+            }
+        }
+
+        private static byte[] ReadHeartbeatBytes(string path)
+        {
+            try
+            {
+                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    if (stream.Length <= 0 || stream.Length > 4096) return null;
+                    byte[] buffer = new byte[(int)stream.Length];
+                    int read = 0;
+                    while (read < buffer.Length)
+                    {
+                        int count = stream.Read(buffer, read, buffer.Length - read);
+                        if (count <= 0) break;
+                        read += count;
+                    }
+                    if (read != buffer.Length) return null;
+                    return buffer;
+                }
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+        }
+
+        private static DirectLabWorkerHeartbeatRecord ReadValidHeartbeatOrNull(string path)
+        {
+            byte[] bytes = ReadHeartbeatBytes(path);
+            if (bytes == null) return null;
+            DirectLabWorkerHeartbeatRecord record;
+            string error;
+            return DirectLabWorkerHeartbeat.TryValidate(bytes, DirectLabClock.NowMs(), out record, out error) ? record : null;
+        }
+
+        private static DirectLabWorkerHeartbeatRecord ReadValidHeartbeat(string path)
+        {
+            DirectLabWorkerHeartbeatRecord record = ReadValidHeartbeatOrNull(path);
+            Check.True(record != null, "expected a fresh valid worker heartbeat at " + Path.GetFileName(path));
+            return record;
+        }
+
         // ============================ Helpers ============================
 
         private static DirectLabTimings FastUiTimings()
@@ -1805,8 +2186,11 @@ namespace FastShare.Windows.Tests
             internal volatile string TimingResponse;
             internal volatile string CloseError;
             internal volatile bool OneShotClose;
+            internal volatile int BlockStatusOnceMs;
+            internal volatile bool StatusBlockEntered;
             private bool _closed;
             private int _closeCalls;
+            private int _statusCalls;
 
             internal string[] Commands
             {
@@ -1816,6 +2200,11 @@ namespace FastShare.Windows.Tests
             internal int CloseCalls
             {
                 get { lock (_gate) { return _closeCalls; } }
+            }
+
+            internal int StatusCalls
+            {
+                get { lock (_gate) { return _statusCalls; } }
             }
 
             internal void SetStatus(string status)
@@ -1873,6 +2262,14 @@ namespace FastShare.Windows.Tests
                             response = TimingResponse ?? "error invalid";
                             return true;
                         case "status":
+                            _statusCalls++;
+                            int blockMs = BlockStatusOnceMs;
+                            if (blockMs > 0)
+                            {
+                                BlockStatusOnceMs = 0;
+                                StatusBlockEntered = true;
+                                Thread.Sleep(blockMs);
+                            }
                             response = _status;
                             return true;
                         default:
@@ -1893,16 +2290,20 @@ namespace FastShare.Windows.Tests
             internal volatile bool Healthy = true;
             internal volatile string Reason = "ok";
             internal volatile int DurationMs = 0;
+            // Diagnostic only. Setting it false simulates a minimized/background window;
+            // route and adapter evidence still decide health.
+            internal volatile bool Foreground = true;
 
             public DirectEvidenceSample Sample(string localIp, string peerIp)
             {
                 bool healthy = Healthy;
+                bool foreground = Foreground;
                 return new DirectEvidenceSample
                 {
                     Sequence = Interlocked.Increment(ref _sequence),
                     TakenAtMs = 0,
                     DurationMs = DurationMs,
-                    Foreground = healthy,
+                    Foreground = foreground,
                     RouteMatched = healthy,
                     AdapterMatched = healthy,
                     Reason = healthy ? "ok" : Reason

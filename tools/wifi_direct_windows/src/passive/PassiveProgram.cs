@@ -36,16 +36,16 @@ namespace FastShare.WiFiDirect.Windows.Passive
                     // that survive the full idle observation.
                     if (verifyAssociation)
                     {
-                        bool lab = foregroundSelection != null && string.Equals(
-                            Path.GetFileName(Path.GetDirectoryName(foregroundSelection.ImagePath)),
-                            "bin-direct-file", StringComparison.OrdinalIgnoreCase);
+                        bool labWorkerProof = foregroundSelection != null
+                            && foregroundSelection.UsesLabWorkerProof;
                         // Initial WLAN/COM setup takes place before timed sampling.
                         // A failed baseline emits one terminal unhealthy sample so
                         // the host guard reports the specific fixed reason, then exits.
                         int baselineExit = RunBaselineGate(
-                            delegate { return source.WarmupPersistentControls(lab ? 120 : 8, null); },
+                            delegate { return source.WarmupPersistentControls(labWorkerProof ? 120 : 8, null); },
                             source, associationProvider, writer,
-                            PassiveClock.TickNowMs, PassiveClock.MonotonicMs);
+                            PassiveClock.TickNowMs, PassiveClock.MonotonicMs,
+                            labWorkerProof);
                         if (baselineExit != 0) return baselineExit;
                     }
                     double nextDue = PassiveClock.MonotonicMs();
@@ -85,8 +85,11 @@ namespace FastShare.WiFiDirect.Windows.Passive
             IPassiveAssociationProvider associationProvider,
             TextWriter writer,
             Func<long> tickProvider,
-            Func<double> monotonicMsProvider)
+            Func<double> monotonicMsProvider,
+            bool workerProof = false)
         {
+            ILabWorkerProofSource workerSource = source as ILabWorkerProofSource;
+            bool labWorkerProof = workerProof || (workerSource != null && workerSource.UsesLabWorkerProof);
             if (warmup == null || !warmup())
             {
                 // No extra Capture after warm-up failure: all checks stay unknown
@@ -100,7 +103,7 @@ namespace FastShare.WiFiDirect.Windows.Passive
                     ElapsedMs = 0,
                     Healthy = false,
                     Reason = PassiveReasonCodes.TcpUnknown,
-                    Checks = new PassiveChecks()
+                    Checks = new PassiveChecks { WorkerProof = labWorkerProof }
                 };
                 WriteSample(writer, unavailableBaseline);
                 return 1;
@@ -110,9 +113,11 @@ namespace FastShare.WiFiDirect.Windows.Passive
             PassiveRawObservation baseline = null;
             try { baseline = source != null ? source.Capture() : null; }
             catch { baseline = null; }
+            bool effectiveWorkerProof = labWorkerProof || (baseline != null && baseline.WorkerProof);
             bool rawOk = baseline != null
                 && baseline.Wifi == true && baseline.Vpn == true && baseline.Routes == true
-                && baseline.Foreground == true && baseline.Tcp == true;
+                && (effectiveWorkerProof ? baseline.Active == true : baseline.Foreground == true)
+                && baseline.Tcp == true;
             bool? association = null;
             if (rawOk)
             {
@@ -129,7 +134,7 @@ namespace FastShare.WiFiDirect.Windows.Passive
                 // reason, then record the real cold collection duration. No second
                 // Capture/Observe is attempted after baseline failure.
                 PassiveSample terminal = PassiveSampleEvaluator.Evaluate(
-                    1, sampledMs, 0, baseline, association);
+                    1, sampledMs, 0, baseline, association, effectiveWorkerProof);
                 terminal.ElapsedMs = elapsedMs;
                 WriteSample(writer, terminal);
                 return 1;

@@ -852,7 +852,7 @@ mod tests {
             windows_sequence: 1,
             station_and_internet_preserved: true,
             vpn_and_default_routes_unchanged: true,
-            both_foreground_and_approved: true,
+            both_active_and_approved: true,
             both_members_and_on_link: true,
             thermal_and_cellular_ok: true,
         }

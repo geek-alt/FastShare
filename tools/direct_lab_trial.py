@@ -131,6 +131,7 @@ _QUALIFICATION_BARE_FAILURES = frozenset({
     "provider_invalid", "provider_not_started", "provider_closed", "provider_not_warmed",
     "guard_report_invalid",
     "wifi_validation_unavailable", "wifi_validation_invalid", "wifi_not_validated",
+    "monitor_not_active", "worker_inactive", "worker_unknown",
     "location_off_or_unknown",
     "observation_invalid", "observation_not_fresh", "observation_age_invalid",
     "observation_stale",
@@ -144,7 +145,7 @@ _QUALIFICATION_BARE_FAILURES = frozenset({
 })
 _QUALIFICATION_ENDPOINT_FAILURES = frozenset({
     "guard_closed", "guard_not_started", "guard_invalid", "guard_failed",
-    "guard_unhealthy", "guard_not_ready", "monitor_not_calibrated",
+    "guard_unhealthy", "guard_not_ready", "guard_not_active", "monitor_not_calibrated",
     "collection_unavailable", "collection_invalid", "collection_too_slow",
     "guard_sample_error", "sample_missing", "sample_invalid", "seq_invalid",
     "sample_time_invalid", "sample_time_inconsistent", "sample_stale",
@@ -153,8 +154,9 @@ _QUALIFICATION_ENDPOINT_FAILURES = frozenset({
 # direct_qualification reduces watchdog reasons to preservation:<check>:<base>.
 _WATCHDOG_PRESERVATION_CHECKS = frozenset({
     "observation_fresh", "monitoring", "sta", "vpn", "routes", "tcp_sessions",
-    "internet", "mobile", "thermal", "foreground", "android_permissions",
-    "authorization", "direct_residuals", "trial_pairings", "unknown",
+    "internet", "mobile", "thermal", "foreground", "activity",
+    "android_permissions", "authorization", "direct_residuals",
+    "trial_pairings", "unknown",
 })
 _WATCHDOG_PRESERVATION_REASONS = frozenset({
     "observation_not_fresh", "observation_age_invalid", "observation_stale",
@@ -172,6 +174,7 @@ _WATCHDOG_PRESERVATION_REASONS = frozenset({
     "mobile_growth_detected",
     "thermal_unknown", "thermal_limit_exceeded",
     "foreground_unknown", "foreground_not_foreground",
+    "worker_inactive", "worker_unknown",
     "android_permissions_unknown", "android_permission_bypass_rejected",
     "android_permission_not_granted",
     "authorization_id_missing", "authorization_mismatch",
@@ -200,7 +203,7 @@ _FAST_SAMPLE_REASONS = {
         "sampling_missing", "sampling_stale", "collector_stalled", "guard_stalled",
         "host_lost", "evidence_timeout", "p2p_evidence_lost", "p2p_evidence_stale",
         "wifi_unknown", "wifi_failed", "vpn_unknown", "vpn_failed",
-        "routes_unknown", "routes_failed", "foreground_unknown", "foreground_lost",
+        "routes_unknown", "routes_failed", "active_unknown", "active_lost",
         "thermal_unknown", "thermal_exceeded", "mobile_unknown", "mobile_changed",
         "association_unknown", "association_changed",
     }),
@@ -208,7 +211,8 @@ _FAST_SAMPLE_REASONS = {
         "wifi_unavailable", "wifi_disconnected", "wifi_unknown", "wifi_error",
         "vpn_inactive", "vpn_unknown", "vpn_error", "routes_missing",
         "routes_changed", "routes_unknown", "routes_error", "foreground_lost",
-        "foreground_unknown", "association_lost", "association_unknown",
+        "foreground_unknown", "worker_inactive", "worker_unknown",
+        "association_lost", "association_unknown",
         "association_changed", "permission_missing", "permission_unknown",
         "thermal_high", "thermal_unknown", "mobile_growth", "mobile_unknown",
         "tcp_lost", "tcp_unknown", "probe_failed", "probe_timeout",
@@ -217,17 +221,18 @@ _FAST_SAMPLE_REASONS = {
 }
 _FAST_CHECK_KEYS = {
     "android": frozenset({
-        "wifi", "vpn", "routes", "foreground", "association", "thermal", "mobile",
+        "wifi", "vpn", "routes", "foreground", "active", "association",
+        "thermal", "mobile",
     }),
     "windows": frozenset({
-        "wifi", "vpn", "routes", "foreground", "association", "tcp",
+        "wifi", "vpn", "routes", "foreground", "active", "association", "tcp",
     }),
 }
 _FAST_SAMPLE_ERROR_CODES = frozenset({
     "endpoint_invalid", "sample_not_object", "sample_keys_invalid",
     "version_invalid", "endpoint_mismatch", "seq_invalid", "sampled_ms_invalid",
     "elapsed_ms_invalid", "healthy_invalid", "reason_invalid", "checks_invalid",
-    "checks_keys_invalid",
+    "checks_keys_invalid", "active_mode_invalid",
 })
 _FAST_SIMPLE_FAULT_DETAILS = frozenset({
     "sample_time_invalid", "sample_stale", "collection_too_slow",
@@ -237,7 +242,7 @@ _FAST_SIMPLE_FAULT_DETAILS = frozenset({
     "start_failed:RuntimeError", "start_failed:OSError", "start_failed:ValueError",
     "start_failed:TypeError", "start_failed:TimeoutError",
     "start_failed:FileNotFoundError", "start_failed:PermissionError",
-    "start_failed:Exception",
+    "start_failed:Exception", "worker_inactive", "worker_unknown",
 })
 _ALL_CHECK_KEYS = frozenset().union(*_FAST_CHECK_KEYS.values())
 _FAST_FAULT_DETAILS = {
@@ -714,8 +719,8 @@ class DirectLabTrial:
         serial: str,
         lab_apk_path: str,
         windows_peer_id: str,
-        windows_foreground_pid: int,
-        windows_foreground_app_path: str | Path,
+        windows_foreground_pid: int | None = None,
+        windows_foreground_app_path: str | Path | None = None,
         warm_windows: WindowsDirectBridgeTransport | None = None,
         bridge_policy: BridgePolicy | None = None,
         watchdog_policy: WatchdogPolicy | None = None,
@@ -737,6 +742,7 @@ class DirectLabTrial:
         self.windows_peer_id = windows_peer_id
         self.windows_foreground_pid = windows_foreground_pid
         self.windows_foreground_app_path = windows_foreground_app_path
+        self._effective_windows_pid: int | None = None
         self.bridge_policy = bridge_policy
         self.watchdog_policy = watchdog_policy
         self.cancel_event = cancel_event
@@ -919,6 +925,11 @@ class DirectLabTrial:
             _validation_failure_code("manager_failed", manager),
         )
         _require(manager.healthy is True and manager.ready is True, "manager_unhealthy")
+        try:
+            active_mode = manager.active_mode
+        except Exception:
+            active_mode = None
+        _require(active_mode is True, "monitor_not_active")
         guards = manager.guards
         _require(isinstance(guards, Mapping)
                  and set(guards.keys()) == {"android", "windows"},
@@ -940,6 +951,8 @@ class DirectLabTrial:
             )
             _require(report.get("failure_reason") is None and report.get("faulted") is not True,
                      guard_failure)
+            _require(report.get("active_mode") is True,
+                     "guard_not_active:" + name)
             _require(report.get("healthy") is True and report.get("ready") is True,
                      "guard_unhealthy:" + name)
             _require(_is_int(report.get("clock_offset_ms")), "guard_not_calibrated:" + name)
@@ -970,32 +983,50 @@ class DirectLabTrial:
         _require(ANDROID_PACKAGE in args, "manager_android_package_unverified")
 
     def _validate_windows_binding(self) -> None:
-        pid = self.windows_foreground_pid
-        _require(_is_int(pid) and 0 < pid <= MAX_FOREGROUND_PID,
-                 "windows_foreground_pid_invalid")
         expected = _norm_path(DIRECT_LAB_FOREGROUND_APP)
-        supplied = _norm_path(self.windows_foreground_app_path)
-        _require(expected is not None and supplied is not None and supplied == expected,
-                 "windows_foreground_app_path_invalid")
-        _require(getattr(self.provider, "_windows_foreground_pid", None) == pid,
-                 "provider_windows_pid_mismatch")
-        provider_path = _norm_path(getattr(self.provider, "_windows_foreground_app_path", None))
-        _require(provider_path is not None and provider_path == expected,
-                 "provider_windows_app_path_mismatch")
+        _require(expected is not None, "windows_foreground_app_path_invalid")
         try:
             args = list(self.manager.guards["windows"].consumer.args)
         except Exception:
             args = None
         _require(isinstance(args, list), "manager_windows_selection_unverified")
         _require("--verify-association" in args, "manager_windows_association_unverified")
-        _require("--foreground-pid" in args
-                 and args[args.index("--foreground-pid") + 1:args.index("--foreground-pid") + 2]
-                 == [str(pid)], "manager_windows_pid_mismatch")
+        _require("--foreground-pid" in args, "manager_windows_pid_mismatch")
+        pid_index = args.index("--foreground-pid")
+        _require(pid_index + 1 < len(args)
+                 and isinstance(args[pid_index + 1], str)
+                 and args[pid_index + 1].isdigit()
+                 and str(int(args[pid_index + 1])) == args[pid_index + 1],
+                 "manager_windows_pid_mismatch")
+        manager_pid = int(args[pid_index + 1])
+        _require(0 < manager_pid <= MAX_FOREGROUND_PID,
+                 "manager_windows_pid_mismatch")
         _require("--foreground-app-path" in args, "manager_windows_app_path_mismatch")
-        index = args.index("--foreground-app-path")
-        _require(index + 1 < len(args)
-                 and _norm_path(args[index + 1]) == expected,
+        path_index = args.index("--foreground-app-path")
+        _require(path_index + 1 < len(args)
+                 and _norm_path(args[path_index + 1]) == expected,
                  "manager_windows_app_path_mismatch")
+        if self.windows_foreground_pid is not None:
+            supplied_pid = self.windows_foreground_pid
+            _require(_is_int(supplied_pid) and 0 < supplied_pid <= MAX_FOREGROUND_PID,
+                     "windows_foreground_pid_invalid")
+            _require(supplied_pid == manager_pid, "manager_windows_pid_mismatch")
+            _require(getattr(self.provider, "_windows_foreground_pid", None) == supplied_pid,
+                     "provider_windows_pid_mismatch")
+        pid = manager_pid
+        if self.windows_foreground_app_path is not None:
+            supplied = _norm_path(self.windows_foreground_app_path)
+            _require(supplied is not None and supplied == expected,
+                     "windows_foreground_app_path_invalid")
+            provider_path = _norm_path(getattr(self.provider, "_windows_foreground_app_path", None))
+            _require(provider_path is not None and provider_path == expected,
+                     "provider_windows_app_path_mismatch")
+        else:
+            provider_path = getattr(self.provider, "_windows_foreground_app_path", None)
+            if provider_path is not None:
+                _require(_norm_path(provider_path) == expected,
+                         "provider_windows_app_path_mismatch")
+        self._effective_windows_pid = pid
 
     def _validate_selection(self) -> None:
         peer_id = self.windows_peer_id
@@ -1031,8 +1062,9 @@ class DirectLabTrial:
         if self._warm_windows is not None:
             _require(getattr(self._warm_windows, "_baseline_ready", False) is True,
                      "windows_baseline_pending")
+        effective_pid = self._effective_windows_pid or self.windows_foreground_pid
         windows = self._warm_windows or WindowsDirectBridgeTransport(
-            foreground_pid=self.windows_foreground_pid,
+            foreground_pid=effective_pid,
             foreground_app_path=DIRECT_LAB_FOREGROUND_APP,
             verify_association=True,
         )
@@ -1077,7 +1109,7 @@ class DirectLabTrial:
         pid_index = host_args.index("--foreground-pid")
         path_index = host_args.index("--foreground-app-path")
         _require(pid_index + 1 < len(host_args)
-                 and host_args[pid_index + 1] == str(self.windows_foreground_pid),
+                 and host_args[pid_index + 1] == str(self._effective_windows_pid),
                  "windows_transport_pid_mismatch")
         _require(path_index + 1 < len(host_args)
                  and _norm_path(host_args[path_index + 1]) == expected_path,
@@ -1323,8 +1355,8 @@ def run_direct_lab_trial(
     serial: str,
     lab_apk_path: str,
     windows_peer_id: str,
-    windows_foreground_pid: int,
-    windows_foreground_app_path: str | Path,
+    windows_foreground_pid: int | None = None,
+    windows_foreground_app_path: str | Path | None = None,
     warm_windows: WindowsDirectBridgeTransport | None = None,
     bridge_policy: BridgePolicy | None = None,
     watchdog_policy: WatchdogPolicy | None = None,

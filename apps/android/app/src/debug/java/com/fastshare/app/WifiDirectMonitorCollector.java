@@ -32,7 +32,7 @@ import java.util.regex.Pattern;
  * settings change, VPN probe/bypass, binding, socket or identifier logging.
  *
  * <p>Baseline values are captured lazily from explicit evidence while the
- * monitor is in foreground baseline mode; once frozen none can change.
+ * monitor is in service-active baseline mode; once frozen none can change.
  * Missing/redacted evidence is returned as null (unknown), never inferred
  * from mere connectivity:
  * <ul>
@@ -48,8 +48,12 @@ import java.util.regex.Pattern;
  *   <li>Thermal status (API 29+) must not exceed baseline; API 26-28 returns
  *       null (unknown, fail-closed). Mobile counters (TrafficStats) must stay
  *       exactly at baseline; unsupported (-1) returns null.</li>
- *   <li>Foreground requires resumed AND window focus AND exact process
- *       importance IMPORTANCE_FOREGROUND.</li>
+ *   <li>Active requires the debug lab foreground service to be armed and its
+ *       dedicated worker heartbeat to be fresh and verified. UI focus/resume
+ *       is never used as runtime evidence.</li>
+ *   <li>Real foreground telemetry (platform.json only) requires resumed AND
+ *       window focus AND exact process importance IMPORTANCE_FOREGROUND. It
+ *       is reported as observed and never gates radio/file work.</li>
  * </ul>
  */
 final class WifiDirectMonitorCollector {
@@ -57,9 +61,10 @@ final class WifiDirectMonitorCollector {
     private final Context appContext;
     private final byte[] salt = new byte[16];
     private boolean frozen;
-    /** Set only on the collector HandlerThread from the resume/focus callbacks. */
-    private boolean activityForeground;
-    private boolean windowFocused;
+    /** Real visible-UI telemetry callbacks (Activity resumed + window focus). */
+    private volatile boolean uiResumed;
+    private volatile boolean uiWindowFocused;
+    private final WifiDirectLabHeartbeat heartbeat;
 
     private String baselineWifiIdentityHash;
     private Network callbackStation;
@@ -90,9 +95,13 @@ final class WifiDirectMonitorCollector {
     private long baselineMobileTx = -1L;
     private long baselineMobileRx = -1L;
 
-    WifiDirectMonitorCollector(Context context) {
+    WifiDirectMonitorCollector(Context context, WifiDirectLabHeartbeat heartbeat) {
         Context application = context.getApplicationContext();
         this.appContext = application != null ? application : context;
+        if (heartbeat == null) {
+            throw new IllegalArgumentException("heartbeat_required");
+        }
+        this.heartbeat = heartbeat;
         new SecureRandom().nextBytes(salt);
     }
 
@@ -114,24 +123,21 @@ final class WifiDirectMonitorCollector {
     }
 
     /**
-     * Foreground lifecycle callback delivered on the collector HandlerThread.
-     * Only the explicit resumed state combined with process importance yields
-     * true; a background/unresumed activity yields false/null, never inferred.
+     * Real visible-UI telemetry callback delivered on the collector
+     * HandlerThread. This only feeds platform.json foreground telemetry; it
+     * never supplies the runtime active check.
      */
-    void setActivityForeground(boolean foreground) {
-        activityForeground = foreground;
+    void setUiVisibility(boolean resumed, boolean windowFocused) {
+        this.uiResumed = resumed;
+        this.uiWindowFocused = resumed && windowFocused;
     }
 
-    void setWindowFocus(boolean focused) {
-        windowFocused = focused;
-    }
-
-    synchronized WifiDirectMonitorEngine.Checks sample() {
+    synchronized WifiDirectMonitorEngine.Checks sample(long nowElapsedMs) {
         Boolean wifi = null;
         Boolean association = null;
         Boolean vpn = null;
         Boolean routes = null;
-        Boolean foreground = null;
+        Boolean active = null;
         Boolean thermal = null;
         Boolean mobile = null;
         try {
@@ -151,9 +157,11 @@ final class WifiDirectMonitorCollector {
             routes = null;
         }
         try {
-            foreground = sampleForeground();
+            // Runtime evidence: armed service + fresh verified worker
+            // heartbeat sampled on the monotonic elapsedRealtime clock.
+            active = heartbeat.isActive(nowElapsedMs);
         } catch (RuntimeException ignored) {
-            foreground = null;
+            active = null;
         }
         try {
             PowerManager pm = (PowerManager) appContext
@@ -187,7 +195,7 @@ final class WifiDirectMonitorCollector {
         } catch (RuntimeException ignored) {
             mobile = null;
         }
-        return new WifiDirectMonitorEngine.Checks(wifi, vpn, routes, foreground, thermal, mobile,
+        return new WifiDirectMonitorEngine.Checks(wifi, vpn, routes, active, thermal, mobile,
                 association);
     }
 
@@ -207,8 +215,9 @@ final class WifiDirectMonitorCollector {
         return info.importance;
     }
 
-    private Boolean sampleForeground() {
-        if (!activityForeground || !windowFocused) {
+    /** Real visible-UI foreground telemetry only (never runtime active evidence). */
+    private Boolean sampleRealForeground() {
+        if (!uiResumed || !uiWindowFocused) {
             return Boolean.FALSE;
         }
         int importance = currentImportance();
@@ -221,9 +230,10 @@ final class WifiDirectMonitorCollector {
     /**
      * Cheap real-current platform sample for files/direct-bridge/platform.json.
      * Permission grants, LocationManager mode, Location Settings mode, exact
-     * foreground importance and thermal status are read on every call. Any
-     * unsupported API or failed reading returns null so the caller invalidates
-     * the stale file instead of inventing a value.
+     * real foreground importance, service active heartbeat evidence and
+     * thermal status are read on every call. Any unsupported API or failed
+     * reading returns null so the caller invalidates the stale file instead of
+     * inventing a value.
      */
     DirectPlatformStatus samplePlatform(int seq, long startMs,
             WifiDirectBridgeCore.Clock clock) {
@@ -250,7 +260,7 @@ final class WifiDirectMonitorCollector {
             boolean location = locationManager.isLocationEnabled();
             int locationMode = Settings.Secure.getInt(appContext.getContentResolver(),
                     Settings.Secure.LOCATION_MODE, -1);
-            Boolean foreground = sampleForeground();
+            Boolean foreground = sampleRealForeground();
             if (foreground == null) {
                 return null;
             }
@@ -264,9 +274,10 @@ final class WifiDirectMonitorCollector {
                 return null;
             }
             long endMs = Math.max(startMs, clock.elapsedRealtimeMs());
+            boolean active = heartbeat.isActive(endMs);
             return new DirectPlatformStatus(uid, seq, startMs, endMs, nearby,
                     localNetwork, precise, location, locationMode,
-                    foreground.booleanValue(), thermal);
+                    foreground.booleanValue(), active, thermal);
         } catch (RuntimeException error) {
             return null;
         }

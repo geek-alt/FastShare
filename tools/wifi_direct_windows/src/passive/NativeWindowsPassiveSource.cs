@@ -15,7 +15,7 @@ namespace FastShare.WiFiDirect.Windows.Passive
     /// activation, transport creation or payload path exists. All adapter names, descriptions and TCP tuples remain
     /// internal and are never returned in PassiveRawObservation or JSON.
     /// </summary>
-    public sealed class NativeWindowsPassiveSource : IPassiveSignalSource
+    public sealed class NativeWindowsPassiveSource : IPassiveSignalSource, ILabWorkerProofSource
     {
         internal static readonly int AllowedInterfaceStateOpcode = 6;
         internal static readonly int AllowedChannelNumberOpcode = 8;
@@ -56,6 +56,7 @@ namespace FastShare.WiFiDirect.Windows.Passive
 
         private readonly object _tcpGate = new object();
         private readonly ForegroundOwnershipTracker _foregroundOwnership;
+        private readonly LabWorkerProofTracker _labWorkerProof;
         private readonly Func<HashSet<string>, bool> _tcpReader;
         private IntPtr _wlanHandle = IntPtr.Zero;
         private HashSet<string> _tcpBaseline;
@@ -139,10 +140,35 @@ namespace FastShare.WiFiDirect.Windows.Passive
         }
 
         internal NativeWindowsPassiveSource(PassiveForegroundSelection foregroundSelection, Func<HashSet<string>, bool> tcpReader)
+            : this(foregroundSelection, tcpReader, null)
         {
-            _foregroundOwnership = new ForegroundOwnershipTracker(
-                foregroundSelection, new NativeForegroundSnapshotProvider());
+        }
+
+        internal NativeWindowsPassiveSource(
+            PassiveForegroundSelection foregroundSelection,
+            Func<HashSet<string>, bool> tcpReader,
+            ILabWorkerProofSnapshotProvider labWorkerProvider)
+        {
+            if (foregroundSelection != null && foregroundSelection.UsesLabWorkerProof)
+            {
+                // Exact lab bin-direct-file selection replaces window
+                // foreground ownership with live worker proof for the whole
+                // monitoring lifetime (no foreground window query).
+                _labWorkerProof = new LabWorkerProofTracker(
+                    foregroundSelection,
+                    labWorkerProvider ?? new NativeLabWorkerSnapshotProvider());
+            }
+            else
+            {
+                _foregroundOwnership = new ForegroundOwnershipTracker(
+                    foregroundSelection, new NativeForegroundSnapshotProvider());
+            }
             _tcpReader = tcpReader;
+        }
+
+        public bool UsesLabWorkerProof
+        {
+            get { return _labWorkerProof != null; }
         }
 
         // --------------------- Read-only native P/Invoke ---------------------
@@ -281,8 +307,17 @@ namespace FastShare.WiFiDirect.Windows.Passive
                 result.Vpn = routeVpn.Vpn;
             }
             catch { result.Routes = null; result.Vpn = null; }
-            try { result.Foreground = CaptureForeground(); }
-            catch { result.Foreground = null; }
+            if (_labWorkerProof != null)
+            {
+                result.WorkerProof = true;
+                try { result.Active = _labWorkerProof.Observe(); }
+                catch { result.Active = null; }
+            }
+            else
+            {
+                try { result.Foreground = CaptureForeground(); }
+                catch { result.Foreground = null; }
+            }
             try { result.Tcp = CaptureTcp(); }
             catch { result.Tcp = null; }
             try { result.Wifi = wifi.GetAwaiter().GetResult(); }
@@ -654,8 +689,9 @@ namespace FastShare.WiFiDirect.Windows.Passive
         private bool? CaptureForeground()
         {
             // No explicit trusted selection -> unknown (null), never guessed.
-            // With a selection, every sample rechecks the bound process identity
-            // and visible unminimized top-level foreground window ownership.
+            // Normal ready selection rechecks bound process identity and visible
+            // unminimized top-level foreground window ownership every sample.
+            // Lab bin-direct-file uses _labWorkerProof instead of this method.
             return _foregroundOwnership.Observe();
         }
 

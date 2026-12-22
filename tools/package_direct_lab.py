@@ -33,10 +33,11 @@ REQUIRED_ENTRY_PYTHON = (
     "direct_lab_run.py",
     "direct_selected.py",
 )
-REQUIRED_PYTHON = ("verify_receipt.py",)
+REQUIRED_PYTHON = ("verify_receipt.py", "direct_activity_log.py")
 # Runtime modules of the selected-file lab. Other direct*.py files (smoke tests,
 # USB-only diagnostics, one-off experiments) are deliberately excluded.
 KNOWN_RUNTIME_PYTHON = (
+    "direct_activity_log.py",
     "direct_android_transport.py",
     "direct_app_reads.py",
     "direct_bounded_probe.py",
@@ -384,8 +385,12 @@ def _instructions(start_arc: str, apk_arc: str) -> bytes:
         "1. Verify every file against SHA256SUMS (format: sha256, two spaces, path).",
         "2. Install or update the separate lab app with this matching APK:",
         "   " + apk_arc,
-        "3. Keep normal Wi-Fi, VPN, routing and security settings unchanged. Leave",
-        "   the phone unlocked and keep both lab apps in front during a trial.",
+        "3. Keep normal Wi-Fi, VPN, routing and security settings unchanged. Keep",
+        "   the phone unlocked for initial manual actions. Start the Android lab's",
+        "   ongoing foreground service from its visible screen; the Windows armed",
+        "   worker and Android foreground service may continue while background.",
+        "   Neither lab UI needs to stay in front during a trial; switch back only",
+        "   for actual local approvals.",
         "4. This bundle never includes, creates, resets or deletes a ledger.",
         "   Each attempt uses temporary identities. Pass the existing ledger",
         "   with -LedgerPath if it is not at the default path. A failed attempt keeps",

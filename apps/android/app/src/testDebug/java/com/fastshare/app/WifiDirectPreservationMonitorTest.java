@@ -53,12 +53,12 @@ public class WifiDirectPreservationMonitorTest {
             "version", "endpoint", "seq", "sampled_ms", "elapsed_ms", "healthy", "reason",
             "checks"));
     private static final Set<String> CHECK_KEYS = new HashSet<>(Arrays.asList(
-            "wifi", "vpn", "routes", "foreground", "thermal", "mobile", "association"));
+            "wifi", "vpn", "routes", "active", "thermal", "mobile", "association"));
     private static final Set<String> CHECK_REASON_PREFIXES = new HashSet<>(Arrays.asList(
             "ok", "sampling_missing", "sampling_stale", "collector_stalled", "guard_stalled",
             "host_lost", "p2p_evidence_lost", "p2p_evidence_stale", "wifi_unknown",
             "wifi_failed", "vpn_unknown", "vpn_failed", "routes_unknown", "routes_failed",
-            "foreground_unknown", "foreground_lost", "thermal_unknown", "thermal_exceeded",
+            "active_unknown", "active_lost", "thermal_unknown", "thermal_exceeded",
             "mobile_unknown", "mobile_changed", "association_unknown", "association_changed"));
 
     private static JsonObject parseStrict(String json) throws IOException {
@@ -95,9 +95,9 @@ public class WifiDirectPreservationMonitorTest {
     }
 
     private static WifiDirectMonitorEngine.Checks checks(Boolean wifi, Boolean vpn,
-            Boolean routes, Boolean foreground, Boolean thermal, Boolean mobile,
+            Boolean routes, Boolean active, Boolean thermal, Boolean mobile,
             Boolean association) {
-        return new WifiDirectMonitorEngine.Checks(wifi, vpn, routes, foreground, thermal,
+        return new WifiDirectMonitorEngine.Checks(wifi, vpn, routes, active, thermal,
                 mobile, association);
     }
 
@@ -196,7 +196,7 @@ public class WifiDirectPreservationMonitorTest {
         assertTrue(c.get("wifi").getAsBoolean());
         assertEquals(JsonNull.INSTANCE, c.get("vpn"));
         assertTrue(c.get("routes").getAsBoolean());
-        assertTrue(c.get("foreground").getAsBoolean());
+        assertTrue(c.get("active").getAsBoolean());
         assertTrue(c.get("thermal").getAsBoolean());
         assertTrue(c.get("mobile").getAsBoolean());
         assertTrue(c.get("association").getAsBoolean());
@@ -215,6 +215,27 @@ public class WifiDirectPreservationMonitorTest {
         assertEquals(5L, thirdObj.get("elapsed_ms").getAsLong());
         assertTrue(thirdObj.get("healthy").getAsBoolean());
         assertEquals("ok", thirdObj.get("reason").getAsString());
+    }
+
+    @Test
+    public void monitorJsonUsesActiveServiceCheckAndActiveLossLatchesWithoutForegroundKey()
+            throws Exception {
+        EngineHarness h = new EngineHarness();
+        h.seedBaselineHealthy(1000L);
+        WifiDirectMonitorEngine.BridgeState st = state(true, 100_000L, false, false, 0L, 0L);
+        h.engine.armSession();
+        h.engine.onCollectorHeartbeat(1100L);
+        h.engine.onSample(1100L, 2L, 1100L, 0L,
+                checks(true, true, true, false, true, true, true), st);
+        assertTrue(h.engine.isLatchedUnsafe());
+        assertEquals("active_lost", h.engine.latchReason());
+        assertEquals(Arrays.asList("active_lost"), h.cancels);
+        String json = h.engine.pollPublishJson(1200L);
+        assertNotNull(json);
+        assertFalse("monitor.json must not carry the replaced foreground key",
+                json.contains("foreground"));
+        assertTrue(json.contains("\"active\":false"));
+        assertPublishSchema(json);
     }
 
     @Test

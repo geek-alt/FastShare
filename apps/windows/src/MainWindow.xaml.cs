@@ -6453,7 +6453,7 @@ namespace FastShare.Windows
             {
                 string evidence;
                 if (s.Phase == DirectLabPhase.Armed || s.Phase == DirectLabPhase.Disarmed)
-                    evidence = "Evidence: waiting for a session. Foreground ownership and the unforced Direct route are required before start and during.";
+                    evidence = "Evidence: waiting for a session. The unforced Direct route to the exact active Wi-Fi Direct adapter is required before start and during; the background worker publishes its live heartbeat.";
                 else
                     evidence = "Evidence: " + (s.EvidenceHealthy ? "healthy" : (s.EvidenceReason ?? "unknown")) + " \u00B7 age "
                         + s.EvidenceAgeMs.ToString(CultureInfo.InvariantCulture) + " ms";

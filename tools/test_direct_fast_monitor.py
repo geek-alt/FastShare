@@ -63,9 +63,14 @@ def make_sample(
     healthy=True,
     reason="ok",
     checks=None,
+    active_mode=False,
     **overrides,
 ):
-    keys = fm.ANDROID_CHECK_KEYS if endpoint == "android" else fm.WINDOWS_CHECK_KEYS
+    if active_mode:
+        keys = (fm.ACTIVE_ANDROID_CHECK_KEYS if endpoint == "android"
+                else fm.ACTIVE_WINDOWS_CHECK_KEYS)
+    else:
+        keys = fm.ANDROID_CHECK_KEYS if endpoint == "android" else fm.WINDOWS_CHECK_KEYS
     values = {key: True for key in keys}
     if checks is not None:
         values.update(checks)
@@ -365,11 +370,24 @@ class TestSchemaAndConstants(OfflineTestBase):
         )
         self.assertEqual(fm.ANDROID_PACKAGE, "com.fastshare.app.directlab")
         self.assertEqual(fm.ANDROID_MONITOR_REL, "files/direct-bridge/monitor.json")
+        self.assertEqual(
+            tuple(fm.ACTIVE_ANDROID_CHECK_KEYS),
+            ("wifi", "vpn", "routes", "active", "association", "thermal", "mobile"),
+        )
+        self.assertEqual(
+            tuple(fm.ACTIVE_WINDOWS_CHECK_KEYS),
+            ("wifi", "vpn", "routes", "active", "association", "tcp"),
+        )
         # Per-endpoint reason vocabularies are exact, fixed and distinct.
         self.assertEqual(len(fm.ANDROID_SAMPLE_REASON_CODES), 23)
-        self.assertEqual(len(fm.WINDOWS_SAMPLE_REASON_CODES), 29)
+        self.assertEqual(len(fm.WINDOWS_SAMPLE_REASON_CODES), 31)
         self.assertEqual(len(set(fm.ANDROID_SAMPLE_REASON_CODES)), 23)
-        self.assertEqual(len(set(fm.WINDOWS_SAMPLE_REASON_CODES)), 29)
+        self.assertEqual(len(set(fm.WINDOWS_SAMPLE_REASON_CODES)), 31)
+        self.assertIn("active_unknown", fm.ANDROID_SAMPLE_REASON_CODES)
+        self.assertIn("active_lost", fm.ANDROID_SAMPLE_REASON_CODES)
+        self.assertNotIn("foreground_lost", fm.ANDROID_SAMPLE_REASON_CODES)
+        self.assertIn("worker_inactive", fm.WINDOWS_SAMPLE_REASON_CODES)
+        self.assertIn("worker_unknown", fm.WINDOWS_SAMPLE_REASON_CODES)
         self.assertEqual(fm.SAMPLE_REASON_CODES, fm.WINDOWS_SAMPLE_REASON_CODES)
         self.assertEqual(
             fm.SAMPLE_REASON_CODES_BY_ENDPOINT,
@@ -533,6 +551,103 @@ class TestSchemaAndConstants(OfflineTestBase):
                         fm.validate_sample(sample, endpoint=endpoint)
                 self.assertEqual(caught.exception.code, expected)
                 self.assertEqual(str(caught.exception), expected)
+
+
+class ActiveModeTests(OfflineTestBase):
+    def test_active_schema_accepts_active_and_rejects_legacy_ui_frame(self):
+        for endpoint in ("android", "windows"):
+            sample = make_sample(endpoint, active_mode=True)
+            validated = fm.validate_sample(sample, endpoint=endpoint, active_mode=True)
+            self.assertIs(validated["checks"]["active"], True)
+            with self.assertRaises(fm.FastSampleError) as caught:
+                fm.validate_sample(make_sample(endpoint), endpoint=endpoint, active_mode=True)
+            self.assertEqual(caught.exception.code, "checks_keys_invalid")
+            with self.assertRaises(fm.FastSampleError) as caught:
+                fm.validate_sample(sample, endpoint=endpoint)
+            self.assertEqual(caught.exception.code, "checks_keys_invalid")
+        with self.assertRaises(fm.FastSampleError) as caught:
+            fm.validate_sample(make_sample("windows", active_mode=True), active_mode="yes")
+        self.assertEqual(caught.exception.code, "active_mode_invalid")
+
+    def test_active_guard_accepts_healthy_active_sample_and_reports_mode(self):
+        for endpoint in ("android", "windows"):
+            consumer = ManualConsumer(endpoint)
+            guard = fm.FastMonitorGuard(
+                endpoint, consumer, active_mode=True, host_clock_ms=lambda: 1005,
+            )
+            guard.start()
+            consumer.push(make_sample(endpoint, active_mode=True, sampled_ms=1000), 1005)
+            self.assertTrue(guard.healthy)
+            self.assertTrue(guard.active_mode)
+            self.assertIs(guard.report()["active_mode"], True)
+            self.assertEqual(guard.accepted_count, 1)
+            guard.close()
+
+    def test_active_guard_rejects_old_ui_frame_without_fallback(self):
+        for endpoint in ("android", "windows"):
+            consumer = ManualConsumer(endpoint)
+            guard = fm.FastMonitorGuard(
+                endpoint, consumer, active_mode=True, host_clock_ms=lambda: 1005,
+            )
+            guard.start()
+            consumer.push(make_sample(endpoint, sampled_ms=1000), 1005)
+            self.assertEqual(guard.failure_reason, "schema_invalid:checks_keys_invalid")
+            self.assertFalse(guard.healthy)
+            guard.close()
+
+    def test_false_or_missing_active_reports_worker_faults(self):
+        for endpoint in ("android", "windows"):
+            consumer = ManualConsumer(endpoint)
+            guard = fm.FastMonitorGuard(
+                endpoint, consumer, active_mode=True, host_clock_ms=lambda: 1005,
+            )
+            guard.start()
+            consumer.push(
+                make_sample(endpoint, active_mode=True, sampled_ms=1000,
+                            checks={"active": False}),
+                1005,
+            )
+            self.assertEqual(guard.failure_reason, "worker_inactive")
+            guard.close()
+
+            consumer = ManualConsumer(endpoint)
+            guard = fm.FastMonitorGuard(
+                endpoint, consumer, active_mode=True, host_clock_ms=lambda: 1005,
+            )
+            guard.start()
+            consumer.push(
+                make_sample(endpoint, active_mode=True, sampled_ms=1000,
+                            checks={"active": None}),
+                1005,
+            )
+            self.assertEqual(guard.failure_reason, "worker_unknown")
+            guard.close()
+
+    def test_windows_worker_unhealthy_reasons_are_fixed_and_terminal(self):
+        for reason in ("worker_inactive", "worker_unknown"):
+            consumer = ManualConsumer("windows")
+            guard = fm.FastMonitorGuard(
+                "windows", consumer, active_mode=True, host_clock_ms=lambda: 1300,
+            )
+            guard.start()
+            sample = make_sample(
+                "windows", active_mode=True, sampled_ms=1000, elapsed_ms=250,
+                healthy=False, reason=reason, checks={"active": None},
+            )
+            consumer.push(sample, 1300)
+            self.assertEqual(guard.failure_reason, "sample_unhealthy:" + reason)
+            guard.close()
+
+    def test_build_fast_monitor_propagates_active_mode(self):
+        manager = fm.build_fast_monitor(active_mode=True)
+        self.assertTrue(manager.active_mode)
+        self.assertIs(manager.report()["active_mode"], True)
+        for guard in manager.guards.values():
+            self.assertTrue(guard.active_mode)
+            self.assertIs(guard.report()["active_mode"], True)
+        with self.assertRaises(fm.FastMonitorError) as caught:
+            fm.build_fast_monitor(active_mode="yes")
+        self.assertEqual(caught.exception.code, "active_mode_invalid")
 
 
 class TestPercentiles(OfflineTestBase):
@@ -2077,8 +2192,10 @@ class TestStaticAuditAndCrossSource(OfflineTestBase):
         java_check_keys = re.findall(
             r'putNullableBool\(checksJson, "([^"]+)"', build_json,
         )
-        self.assertEqual(set(java_check_keys), set(fm.ANDROID_CHECK_KEYS))
-        self.assertEqual(len(java_check_keys), len(fm.ANDROID_CHECK_KEYS))
+        # Android lab monitor always publishes the active check instead of UI
+        # foreground visibility.
+        self.assertEqual(set(java_check_keys), set(fm.ACTIVE_ANDROID_CHECK_KEYS))
+        self.assertEqual(len(java_check_keys), len(fm.ACTIVE_ANDROID_CHECK_KEYS))
 
         cs = WINDOWS_PASSIVE_MODELS.read_text(encoding="utf-8")
         reason_block = cs[
@@ -2094,11 +2211,15 @@ class TestStaticAuditAndCrossSource(OfflineTestBase):
         cs_fields = re.findall(r'sb\.Append\("(?:,)?\\"([a-z_]+)\\":', passive_json)
         self.assertIn("version", cs_fields)
         self.assertIn("checks", cs_fields)
-        self.assertEqual(len(cs_fields), 14)
         schema_fields = set(cs_fields[:8])
         self.assertEqual(schema_fields, set(fm.SAMPLE_KEYS))
         cs_check_fields = set(cs_fields[8:])
-        self.assertEqual(cs_check_fields, set(fm.WINDOWS_CHECK_KEYS))
+        self.assertEqual(
+            cs_check_fields,
+            set(fm.WINDOWS_CHECK_KEYS) | set(fm.ACTIVE_WINDOWS_CHECK_KEYS),
+        )
+        self.assertIn("active", cs_check_fields)
+        self.assertIn("foreground", cs_check_fields)
 
 
 if __name__ == "__main__":

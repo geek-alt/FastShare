@@ -90,6 +90,8 @@ namespace FastShare.WiFiDirect.Windows.Host
                 case "foreground_lost":
                 case "foreground_unknown":
                 case "foreground_down":
+                case "worker_inactive":
+                case "worker_unknown":
                 case "tcp_lost":
                 case "tcp_unknown":
                 case "tcp_down":

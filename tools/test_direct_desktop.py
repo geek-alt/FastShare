@@ -1,4 +1,4 @@
-"""Offline tests for direct_desktop. No live Tk, device, adb, network or focus."""
+"""Offline tests for direct_desktop. No live Tk, device, adb or network."""
 import contextlib
 import io
 import json
@@ -15,7 +15,6 @@ import direct_ledger
 import direct_lab_run
 import direct_lab_trial
 import test_direct_lab_run as lab_fakes
-from direct_fast_monitor import DIRECT_LAB_FOREGROUND_APP
 
 ADB = r"C:\private-tools\adb.exe"
 SERIAL = "USB-LAB-1"
@@ -164,18 +163,6 @@ class FakeDialogs:
         self.closed = True
 
 
-class FocusRecorder:
-    def __init__(self, result=True):
-        self.calls = []
-        self.result = result
-
-    def __call__(self, pid, path):
-        self.calls.append((pid, path))
-        if isinstance(self.result, Exception):
-            raise self.result
-        return self.result
-
-
 def approve_all(dialogs, *, sender="android"):
     dialogs.responses.update(
         label=LABEL,
@@ -236,12 +223,6 @@ def run_fake_lab(
     if captured["liveness"] != direct_lab_run.LIVENESS_CONFIRM_TOKEN:
         output_fn("ERROR liveness_not_confirmed")
         return 1
-    if dialogs is not None:
-        dialogs.active = True
-    output_fn(direct_lab_run.FOREGROUND_PROMPT)
-    captured["active_dialog_calls"] = list(dialogs.calls) if dialogs is not None else []
-    if dialogs is not None:
-        dialogs.active = False
     if fail_code is not None:
         output_fn("ERROR " + fail_code)
         return 1
@@ -255,11 +236,10 @@ def run_fake_lab(
 
 
 class DesktopOperatorTests(unittest.TestCase):
-    def make_operator(self, dialogs, *, selected=True, focus=None, approval_ref_factory=None):
+    def make_operator(self, dialogs, *, selected=True, approval_ref_factory=None):
         return direct_desktop.DesktopOperator(
             make_config(selected=selected),
             dialogs,
-            focus_fn=focus,
             approval_ref_factory=approval_ref_factory,
         )
 
@@ -269,7 +249,8 @@ class DesktopOperatorTests(unittest.TestCase):
         self.assertEqual(operator.input_fn("Path to adb executable: "), ADB)
         self.assertEqual(operator.input_fn("USB Android serial: "), SERIAL)
         self.assertEqual(operator.input_fn("Android lab base.apk path: "), APK)
-        self.assertEqual(operator.input_fn("Windows FastShare foreground PID: "), str(PID))
+        self.assertEqual(operator.input_fn(direct_desktop.PROMPT_PID), str(PID))
+        self.assertEqual(direct_desktop.PROMPT_PID, "Windows FastShare PID: ")
         self.assertEqual(
             operator.input_fn("Path to existing private Direct ledger file: "), LEDGER
         )
@@ -279,8 +260,7 @@ class DesktopOperatorTests(unittest.TestCase):
     def test_exact_prompts_and_explicit_clicks_never_type_tokens(self):
         dialogs = FakeDialogs()
         approve_all(dialogs, sender="windows")
-        focus = FocusRecorder()
-        operator = self.make_operator(dialogs, focus=focus)
+        operator = self.make_operator(dialogs)
         operator.output_fn("Saved pairing labels (opaque): " + LABEL + ", " + LABEL2)
         self.assertEqual(operator.labels, (LABEL, LABEL2))
         self.assertEqual(operator.input_fn(direct_desktop.PROMPT_LABEL), LABEL)
@@ -318,7 +298,6 @@ class DesktopOperatorTests(unittest.TestCase):
         self.assertEqual(info.sha256, SELECTED_DIGEST)
         self.assertEqual(info.sender, "windows")
         self.assertEqual(info.port, 45000)
-        self.assertEqual(focus.calls, [])
 
     def test_selected_prompt_matches_direct_lab_run_formatter(self):
         helper = getattr(direct_lab_run, "_selected_file_prompt", None)
@@ -414,7 +393,7 @@ class DesktopOperatorTests(unittest.TestCase):
 
     def test_reject_cancel_defaults_and_invalid_answers_never_approve(self):
         dialogs = FakeDialogs()  # all defaults are cancel/reject
-        operator = self.make_operator(dialogs, focus=FocusRecorder())
+        operator = self.make_operator(dialogs)
         operator.output_fn("Saved pairing labels (opaque): " + LABEL + ", " + LABEL2)
         self.assertEqual(operator.input_fn(direct_desktop.PROMPT_LABEL), "")
         self.assertEqual(dialogs.label_calls, [(LABEL, LABEL2)])
@@ -434,8 +413,6 @@ class DesktopOperatorTests(unittest.TestCase):
         self.assertTrue(liveness_ref)
         self.assertEqual(operator.input_fn(direct_desktop.PROMPT_LIVENESS), "")
         self.assertFalse(operator.final_consent_clicked)
-        operator.output_fn(direct_lab_run.FOREGROUND_PROMPT)
-        self.assertEqual(operator._focus_attempted, False)
         self.assertEqual(dialogs.calls, ["label", "os", "radio", "sender", "file", "liveness"])
 
         # Truthy non-bool, unknown labels, unexpected senders are not approvals.
@@ -554,10 +531,11 @@ class DesktopOperatorTests(unittest.TestCase):
         self.assertEqual(same.radio_reference, "same-reference")
         self.assertIsNone(same.liveness_reference)
 
-    def test_focus_is_gated_by_final_consent_click_and_foreground_prompt_once(self):
-        focus = FocusRecorder()
-        dialogs = FakeDialogs(label=LABEL, os=True, radio=True, sender="android", file=True)
-        operator = self.make_operator(dialogs, focus=focus)
+    def test_no_focus_handoff_prompt_or_side_effect_exists(self):
+        dialogs = FakeDialogs(
+            label=LABEL, os=True, radio=True, sender="android", file=True, liveness=True
+        )
+        operator = self.make_operator(dialogs)
         operator.output_fn("Saved pairing labels (opaque): " + LABEL)
         for prompt in (
             direct_desktop.PROMPT_LABEL,
@@ -569,50 +547,35 @@ class DesktopOperatorTests(unittest.TestCase):
             direct_desktop.PROMPT_LIVENESS_REF,
         ):
             operator.input_fn(prompt)
-        operator.output_fn(direct_lab_run.FOREGROUND_PROMPT)
-        self.assertEqual(focus.calls, [])
-        self.assertFalse(operator.focus_attempted)
-        self.assertTrue(operator.foreground_prompt_seen)
-
-        # Rejecting the final consent never triggers focus on a later prompt.
-        dialogs.responses["liveness"] = False
-        self.assertEqual(operator.input_fn(direct_desktop.PROMPT_LIVENESS), "")
-        operator.output_fn(direct_lab_run.FOREGROUND_PROMPT)
-        self.assertEqual(focus.calls, [])
         self.assertFalse(operator.final_consent_clicked)
-
-        # Explicit final click arms the next foreground prompt; only once.
-        dialogs.responses["liveness"] = True
         self.assertEqual(
             operator.input_fn(direct_desktop.PROMPT_LIVENESS),
             direct_lab_run.LIVENESS_CONFIRM_TOKEN,
         )
-        self.assertEqual(focus.calls, [])
-        operator.output_fn(direct_lab_run.FOREGROUND_PROMPT)
-        self.assertEqual(focus.calls, [(PID, DIRECT_LAB_FOREGROUND_APP)])
-        self.assertTrue(operator.focus_attempted)
-        self.assertTrue(operator.focus_result)
-        operator.output_fn(direct_lab_run.FOREGROUND_PROMPT)
-        self.assertEqual(focus.calls, [(PID, DIRECT_LAB_FOREGROUND_APP)])
-
-        # Focus failure is swallowed so direct_lab_focus can fail closed.
-        for result in (False, True, RuntimeError("focus failed")):
-            failing_focus = FocusRecorder(result=result)
-            dialogs = FakeDialogs(liveness=True)
-            operator = self.make_operator(dialogs, focus=failing_focus)
-            self.assertEqual(
-                operator.input_fn(direct_desktop.PROMPT_LIVENESS),
-                direct_lab_run.LIVENESS_CONFIRM_TOKEN,
-            )
-            operator.output_fn(direct_lab_run.FOREGROUND_PROMPT)
-            self.assertEqual(failing_focus.calls, [(PID, DIRECT_LAB_FOREGROUND_APP)])
-            self.assertIs(operator.focus_result, result is True)
+        self.assertTrue(operator.final_consent_clicked)
+        for old_attr in (
+            "focus_attempted", "focus_result", "foreground_prompt_seen",
+        ):
+            self.assertFalse(hasattr(operator, old_attr))
+        for old_module_attr in (
+            "focus_fastshare_window", "_UIA_FOCUS_SCRIPT", "_FOREGROUND_PROMPT",
+        ):
+            self.assertFalse(hasattr(direct_desktop, old_module_attr))
+        self.assertFalse(hasattr(direct_lab_run, "FOREGROUND_PROMPT"))
+        self.assertFalse(hasattr(direct_lab_run, "wait_for_foreground"))
+        source = Path(direct_desktop.__file__).read_text(encoding="utf-8").lower()
+        for forbidden in (
+            "focus_fastshare_window", "uia_focus", "uiautomation", "powershell",
+            "setforegroundwindow", "setwindowvisualstate", "foreground_prompt",
+            "foreground", "focus_fn", "handoff",
+        ):
+            self.assertNotIn(forbidden, source)
 
     def test_final_result_accepts_only_redacted_summary_or_safe_error(self):
         operator = self.make_operator(FakeDialogs())
         secret = "SECRET-TOKEN-123"
         operator.output_fn("Saved pairing labels (opaque): " + LABEL)
-        operator.output_fn(direct_lab_run.FOREGROUND_PROMPT)
+        operator.output_fn("Switch to the Windows FastShare lab and keep both apps in front now")
         operator.output_fn(secret)
         rc, line = operator.final_result(0)
         self.assertEqual((rc, line), (1, "ERROR result_invalid"))
@@ -646,9 +609,8 @@ class DesktopOperatorTests(unittest.TestCase):
 
 
 class DesktopRunTests(unittest.TestCase):
-    def test_selected_default_runs_once_shows_result_and_focuses_after_final_click(self):
+    def test_selected_default_runs_once_shows_result_without_focus(self):
         dialogs = approve_all(FakeDialogs(label=LABEL, sender="windows"), sender="windows")
-        focus = FocusRecorder()
         emitted = []
         runner_calls = []
 
@@ -666,12 +628,11 @@ class DesktopRunTests(unittest.TestCase):
             make_config(),
             runner=runner,
             dialogs=dialogs,
-            focus_fn=focus,
             emit=emitted.append,
         )
         self.assertEqual(rc, 0)
         self.assertEqual(runner_calls, [True])
-        self.assertEqual(focus.calls, [(PID, DIRECT_LAB_FOREGROUND_APP)])
+        self.assertFalse(dialogs.active)
         self.assertEqual(len(dialogs.result_calls), 1)
         ok, text = dialogs.result_calls[0]
         self.assertTrue(ok)
@@ -683,7 +644,7 @@ class DesktopRunTests(unittest.TestCase):
         self.assertEqual(dialogs.calls[-1], "show_result")
         self.assertEqual(dialogs.closed, True)
 
-        # No prompt UI was invoked while the trial phase was active.
+        # No prompt UI follows the final consent; result is shown once at end.
         self.assertFalse(dialogs.active)
         file_info = dialogs.file_calls[0]
         self.assertEqual(file_info.name, SELECTED_NAME)
@@ -698,7 +659,6 @@ class DesktopRunTests(unittest.TestCase):
 
     def test_generated_flag_uses_existing_generated_flow(self):
         dialogs = approve_all(FakeDialogs(sender="android"), sender="android")
-        focus = FocusRecorder()
         emitted = []
         selected_values = []
 
@@ -716,7 +676,6 @@ class DesktopRunTests(unittest.TestCase):
             make_config(selected=False),
             runner=runner,
             dialogs=dialogs,
-            focus_fn=focus,
             emit=emitted.append,
         )
         self.assertEqual(rc, 0)
@@ -725,7 +684,6 @@ class DesktopRunTests(unittest.TestCase):
         self.assertEqual(dialogs.file_calls[0].name, "direct-test.bin")
         self.assertEqual(dialogs.file_calls[0].size, GENERATED_SIZE)
         self.assertEqual(json.loads(emitted[0])["bytes"], GENERATED_SIZE)
-        self.assertEqual(focus.calls, [(PID, DIRECT_LAB_FOREGROUND_APP)])
 
     def test_errors_show_only_fixed_error_and_runner_is_never_retried(self):
         cases = []
@@ -766,7 +724,6 @@ class DesktopRunTests(unittest.TestCase):
                     make_config(),
                     runner=counted,
                     dialogs=dialogs,
-                    focus_fn=FocusRecorder(),
                     emit=emitted.append,
                 )
                 self.assertEqual(rc, expected_rc)
@@ -781,7 +738,6 @@ class DesktopRunTests(unittest.TestCase):
         refs = []
         for _ in range(2):
             dialogs = approve_all(FakeDialogs(label=LABEL))
-            focus = FocusRecorder()
             emitted = []
 
             def runner(*, input_fn, output_fn, selected):
@@ -807,7 +763,6 @@ class DesktopRunTests(unittest.TestCase):
                     make_config(),
                     runner=runner,
                     dialogs=dialogs,
-                    focus_fn=focus,
                     emit=emitted.append,
                 )
             self.assertEqual(rc, 0)
@@ -839,7 +794,6 @@ class DesktopRunTests(unittest.TestCase):
                     config,
                     runner=runner,
                     dialogs=dialogs,
-                    focus_fn=FocusRecorder(),
                     emit=emitted.append,
                 )
                 self.assertEqual(rc, 1)
@@ -863,7 +817,6 @@ class DesktopRunTests(unittest.TestCase):
 
 class DirectLabRunIntegrationTests(unittest.TestCase):
     def run_with_real_main(self, *, selected, dialogs):
-        focus = FocusRecorder()
         emitted = []
         seen = {}
         expected_size = SELECTED_SIZE if selected else GENERATED_SIZE
@@ -905,31 +858,26 @@ class DirectLabRunIntegrationTests(unittest.TestCase):
                 input_fn(direct_desktop.PROMPT_LIVENESS),
                 direct_lab_run.LIVENESS_CONFIRM_TOKEN,
             )
-            dialogs.active = True
-            output_fn(direct_lab_run.FOREGROUND_PROMPT)
-            dialogs.active = False
             return good_report(expected_size, sender=expected_sender), expected_size
 
         with mock.patch.object(direct_lab_run, "_execute", side_effect=fake_execute):
             rc = direct_desktop.run_desktop(
                 make_config(selected=selected),
                 dialogs=dialogs,
-                focus_fn=focus,
                 emit=emitted.append,
             )
-        return rc, seen, focus, dialogs, emitted, expected_size
+        return rc, seen, dialogs, emitted, expected_size
 
     def test_real_direct_lab_run_main_selected_and_generated(self):
         for selected in (True, False):
             with self.subTest(selected=selected):
                 sender = "windows" if selected else "android"
                 dialogs = approve_all(FakeDialogs(label=LABEL, sender=sender), sender=sender)
-                rc, seen, focus, dialogs, emitted, size = self.run_with_real_main(
+                rc, seen, dialogs, emitted, size = self.run_with_real_main(
                     selected=selected, dialogs=dialogs
                 )
                 self.assertEqual(rc, 0)
                 self.assertIs(seen["selected"], selected)
-                self.assertEqual(focus.calls, [(PID, DIRECT_LAB_FOREGROUND_APP)])
                 self.assertEqual(len(emitted), 1)
                 summary = json.loads(emitted[0])
                 self.assertEqual(summary["schema"], direct_lab_run.SCHEMA)
@@ -972,7 +920,6 @@ class DirectLabRunIntegrationTests(unittest.TestCase):
             dialogs = approve_all(
                 FakeDialogs(label=LABEL, sender="windows"), sender="windows"
             )
-            focus = FocusRecorder()
             emitted = []
             records = {}
 
@@ -1004,18 +951,13 @@ class DirectLabRunIntegrationTests(unittest.TestCase):
                 records["probe_factory"] = (authorization, kwargs)
                 return lab_fakes.FakeProbe(authorization)
 
-            def fake_wait(pid, timeout_s=direct_lab_run.FOREGROUND_TIMEOUT_S):
-                records["wait"] = (
-                    pid,
-                    timeout_s,
-                    list(focus.calls),
-                    list(dialogs.calls),
+            def fake_worker(pid):
+                provider_started = bool(
+                    lab_fakes.FakeProvider.instances
+                    and lab_fakes.FakeProvider.instances[0].started
                 )
-                return True
-
-            def fake_armed(pid, timeout_s=direct_lab_run.WINDOWS_LAB_ARMED_TIMEOUT_S):
-                records.setdefault("armed", []).append(
-                    (pid, timeout_s, list(focus.calls), list(dialogs.calls))
+                records.setdefault("worker", []).append(
+                    (pid, list(dialogs.calls), provider_started)
                 )
                 return True
 
@@ -1078,12 +1020,14 @@ class DirectLabRunIntegrationTests(unittest.TestCase):
                 )
                 stack.enter_context(
                     mock.patch.object(
-                        direct_lab_run, "wait_for_foreground", side_effect=fake_wait
+                        direct_lab_run,
+                        "windows_worker_active",
+                        side_effect=fake_worker,
                     )
                 )
                 stack.enter_context(
                     mock.patch.object(
-                        direct_lab_run, "windows_lab_armed", side_effect=fake_armed
+                        direct_lab_run, "ActivityLog", lab_fakes.FakeActivityLog
                     )
                 )
                 stack.enter_context(
@@ -1095,7 +1039,6 @@ class DirectLabRunIntegrationTests(unittest.TestCase):
                     rc = direct_desktop.run_desktop(
                         make_config(selected=True, ledger=str(ledger_path)),
                         dialogs=dialogs,
-                        focus_fn=focus,
                         emit=emitted.append,
                     )
 
@@ -1132,30 +1075,26 @@ class DirectLabRunIntegrationTests(unittest.TestCase):
             ):
                 self.assertIn(expected, detail)
 
-            # First arm precheck occurs before any dialog or focus; the second
-            # occurs after focus and warmth, before the gated probe can be armed.
-            armed = records["armed"]
-            self.assertEqual(len(armed), 2)
-            self.assertEqual(armed[0], (PID, 5.0, [], []))
-            self.assertEqual(armed[1][:2], (PID, 5.0))
-            self.assertEqual(armed[1][2], [(PID, DIRECT_LAB_FOREGROUND_APP)])
+            # First worker precheck occurs before any dialog; the second occurs
+            # after warmth, before the gated probe can be armed. No focus handoff.
+            worker = records["worker"]
+            self.assertEqual(len(worker), 2)
+            self.assertEqual(worker[0], (PID, [], False))
             self.assertEqual(
-                armed[1][3],
-                ["label", "os", "radio", "sender", "file", "liveness"],
+                worker[1],
+                (PID, ["label", "os", "radio", "sender", "file", "liveness"], True),
             )
-
-            # Real prompts reached the explicit choices in order; focus happened on
-            # the foreground prompt before the real focus-validation boundary call.
             selection = lab_fakes.FakeOperatorSelection.instances[0]
             self.assertEqual(selection.select_calls[0][0], LABEL)
             self.assertIs(selection.select_calls[0][1], True)
-            self.assertEqual(focus.calls, [(PID, DIRECT_LAB_FOREGROUND_APP)])
-            wait_pid, wait_timeout, focus_at_wait, dialogs_at_wait = records["wait"]
-            self.assertEqual((wait_pid, wait_timeout), (PID, 20.0))
-            self.assertEqual(focus_at_wait, [(PID, DIRECT_LAB_FOREGROUND_APP)])
-            self.assertEqual(
-                dialogs_at_wait,
-                ["label", "os", "radio", "sender", "file", "liveness"],
+            self.assertEqual(len(lab_fakes.FakeActivityLog.instances), 1)
+            activity_log = lab_fakes.FakeActivityLog.instances[0]
+            self.assertTrue(activity_log.started)
+            self.assertTrue(activity_log.closed)
+            self.assertIs(activity_log.manager, lab_fakes.FakeManager.instances[0])
+            self.assertLess(
+                activity_log.manager.events.index("activity_log_close"),
+                activity_log.manager.events.index("close"),
             )
 
             # Generated references are fresh, separate and bound to the consent.
@@ -1177,7 +1116,8 @@ class DirectLabRunIntegrationTests(unittest.TestCase):
             self.assertEqual(trial_kwargs["adb_path"], ADB)
             self.assertEqual(trial_kwargs["serial"], SERIAL)
             self.assertEqual(trial_kwargs["lab_apk_path"], APK)
-            self.assertEqual(trial_kwargs["windows_foreground_pid"], PID)
+            self.assertNotIn("windows_foreground_pid", trial_kwargs)
+            self.assertNotIn("windows_foreground_app_path", trial_kwargs)
             self.assertEqual(records["lease"]["approval_reference"], radio_ref)
 
             # Fake resources closed, ledger was existing-only and unchanged, and the
@@ -1211,7 +1151,7 @@ class DirectLabRunIntegrationTests(unittest.TestCase):
                 self.assertNotIn(sensitive, final_text)
 
 
-class CliAndFocusTests(unittest.TestCase):
+class CliTests(unittest.TestCase):
     def test_parse_args_default_selected_and_generated_flag(self):
         base = [
             "--adb", ADB,
@@ -1285,104 +1225,22 @@ class CliAndFocusTests(unittest.TestCase):
             self.assertEqual(direct_desktop.main(base + ["--generated"]), 0)
             self.assertFalse(run.call_args.args[0].selected)
 
-    def test_focus_helper_rejects_invalid_inputs_without_subprocess(self):
-        with mock.patch.object(direct_desktop.subprocess, "run") as run:
-            for pid, path in (
-                (0, DIRECT_LAB_FOREGROUND_APP),
-                (-1, DIRECT_LAB_FOREGROUND_APP),
-                (True, DIRECT_LAB_FOREGROUND_APP),
-                (PID, ""),
-                (PID, None),
-                (PID, Path("relative.exe")),
-                (PID, "bad\x00path"),
-            ):
-                with self.subTest(pid=pid, path=path):
-                    self.assertFalse(direct_desktop.focus_fastshare_window(pid, path))
-            run.assert_not_called()
-
-    def test_focus_helper_prepares_uiautomation_command_without_approval_clicks(self):
-        completed = SimpleNamespace(returncode=0)
-        with mock.patch.object(direct_desktop, "_is_windows", return_value=True), \
-                mock.patch.object(direct_desktop.shutil, "which", return_value="powershell.exe") as which, \
-                mock.patch.object(direct_desktop.subprocess, "run", return_value=completed) as run:
-            self.assertTrue(
-                direct_desktop.focus_fastshare_window(PID, DIRECT_LAB_FOREGROUND_APP)
-            )
-        which.assert_called_once_with("powershell.exe")
-        args, kwargs = run.call_args
-        argv = args[0]
-        self.assertEqual(argv[0], "powershell.exe")
-        self.assertIn("-NoProfile", argv)
-        self.assertIn("-NonInteractive", argv)
-        self.assertEqual(argv[-2], "-Command")
-        script = argv[-1]
-        for expected in (
-            "UIAutomationClient",
-            "UIAutomationTypes",
-            "AutomationElement",
-            "WindowPattern",
-            "SetWindowVisualState",
-            "SetFocus",
-            "ProcessIdProperty",
-            "GetFullPath",
-        ):
-            self.assertIn(expected, script)
+    def test_no_subprocess_or_windows_focus_helper_is_exposed(self):
+        source = Path(direct_desktop.__file__).read_text(encoding="utf-8").lower()
         for forbidden in (
-            "InvokePattern",
-            "SendInput",
-            "mouse_event",
-            "keybd_event",
-            "PostMessage",
-            "SendKeys",
-            "accept",
-            "approve",
-            "click",
+            "subprocess", "shutil", "powershell", "uiautomation",
+            "windowpattern", "setwindowvisualstate", "setfocus()",
+            "focus_fastshare_window", "fastshare_focus_pid",
         ):
-            self.assertNotIn(forbidden, script)
-        self.assertFalse(kwargs["shell"])
-        self.assertEqual(kwargs["env"]["FASTSHARE_FOCUS_PID"], str(PID))
-        self.assertEqual(
-            kwargs["env"]["FASTSHARE_FOCUS_PATH"], str(DIRECT_LAB_FOREGROUND_APP)
-        )
-        self.assertEqual(kwargs["stdout"], direct_desktop.subprocess.DEVNULL)
-        self.assertEqual(kwargs["stderr"], direct_desktop.subprocess.DEVNULL)
-        self.assertIs(kwargs["stdin"], direct_desktop.subprocess.DEVNULL)
-        self.assertEqual(kwargs["timeout"], 5.0)
-
-    def test_focus_helper_failure_returns_false(self):
-        with mock.patch.object(direct_desktop, "_is_windows", return_value=False):
-            self.assertFalse(
-                direct_desktop.focus_fastshare_window(PID, DIRECT_LAB_FOREGROUND_APP)
-            )
-        with mock.patch.object(direct_desktop, "_is_windows", return_value=True), \
-                mock.patch.object(direct_desktop.shutil, "which", return_value=None):
-            self.assertFalse(
-                direct_desktop.focus_fastshare_window(PID, DIRECT_LAB_FOREGROUND_APP)
-            )
-        with mock.patch.object(direct_desktop, "_is_windows", return_value=True), \
-                mock.patch.object(direct_desktop.shutil, "which", return_value="powershell.exe"), \
-                mock.patch.object(
-                    direct_desktop.subprocess, "run",
-                    return_value=SimpleNamespace(returncode=5),
-                ):
-            self.assertFalse(
-                direct_desktop.focus_fastshare_window(PID, DIRECT_LAB_FOREGROUND_APP)
-            )
-        with mock.patch.object(direct_desktop, "_is_windows", return_value=True), \
-                mock.patch.object(direct_desktop.shutil, "which", return_value="powershell.exe"), \
-                mock.patch.object(
-                    direct_desktop.subprocess, "run",
-                    side_effect=direct_desktop.subprocess.TimeoutExpired("powershell", 5),
-                ):
-            self.assertFalse(
-                direct_desktop.focus_fastshare_window(PID, DIRECT_LAB_FOREGROUND_APP)
-            )
+            self.assertNotIn(forbidden, source)
+        self.assertFalse(hasattr(direct_desktop, "focus_fastshare_window"))
+        self.assertFalse(hasattr(direct_desktop, "_is_windows"))
 
     def test_import_and_dialog_construction_do_not_start_subprocesses(self):
         # The module is already imported; constructing an operator with fake dialogs
         # performs no subprocess, filesystem, device or UI work.
-        with mock.patch.object(direct_desktop.subprocess, "run") as run, \
-                mock.patch.object(direct_desktop.subprocess, "Popen") as popen:
+        with mock.patch("subprocess.run") as run, \
+                mock.patch("subprocess.Popen") as popen:
             dialogs = FakeDialogs()
             operator = direct_desktop.DesktopOperator(make_config(), dialogs)
             self.assertEqual(operator.input_fn(direct_desktop.PROMPT_PORT), "45000")

@@ -363,8 +363,9 @@ fn parse_flags(token: &str) -> Option<[bool; 5]> {
 fn flags_are_true(flags: [bool; 5]) -> bool {
     // 11111 maps in order to:
     // station_and_internet_preserved, vpn_and_default_routes_unchanged,
-    // both_foreground_and_approved, both_members_and_on_link,
-    // thermal_and_cellular_ok.
+    // both_active_and_approved (independently verified fresh worker
+    // activity and manual consent on both peers, never UI focus alone),
+    // both_members_and_on_link, thermal_and_cellular_ok.
     flags.iter().all(|flag| *flag)
 }
 
@@ -532,7 +533,7 @@ fn start_command(parts: &[&str]) -> String {
         windows_sequence: request.windows_sequence,
         station_and_internet_preserved: request.flags[0],
         vpn_and_default_routes_unchanged: request.flags[1],
-        both_foreground_and_approved: request.flags[2],
+        both_active_and_approved: request.flags[2],
         both_members_and_on_link: request.flags[3],
         thermal_and_cellular_ok: request.flags[4],
     };
@@ -649,7 +650,7 @@ fn renew_command(parts: &[&str]) -> String {
         windows_sequence: request.windows_sequence,
         station_and_internet_preserved: request.flags[0],
         vpn_and_default_routes_unchanged: request.flags[1],
-        both_foreground_and_approved: request.flags[2],
+        both_active_and_approved: request.flags[2],
         both_members_and_on_link: request.flags[3],
         thermal_and_cellular_ok: request.flags[4],
     };
@@ -1184,7 +1185,7 @@ mod tests {
             windows_sequence: 1,
             station_and_internet_preserved: true,
             vpn_and_default_routes_unchanged: true,
-            both_foreground_and_approved: true,
+            both_active_and_approved: true,
             both_members_and_on_link: true,
             thermal_and_cellular_ok: true,
         };
@@ -1428,6 +1429,7 @@ mod tests {
 
         // False flags, zero sequences, stale age.
         assert_eq!(command(&replace(12, "11110")), "error guard");
+        assert_eq!(command(&replace(12, "11011")), "error guard");
         assert_eq!(command(&replace(9, "0")), "error guard");
         assert_eq!(command(&replace(10, "0")), "error guard");
         assert_eq!(command(&replace(11, "500")), "error guard");
@@ -1648,7 +1650,7 @@ mod tests {
                 windows_sequence: 1,
                 station_and_internet_preserved: true,
                 vpn_and_default_routes_unchanged: true,
-                both_foreground_and_approved: true,
+                both_active_and_approved: true,
                 both_members_and_on_link: true,
                 thermal_and_cellular_ok: true,
             };
@@ -1865,7 +1867,7 @@ mod tests {
                 windows_sequence: 1,
                 station_and_internet_preserved: true,
                 vpn_and_default_routes_unchanged: true,
-                both_foreground_and_approved: true,
+                both_active_and_approved: true,
                 both_members_and_on_link: true,
                 thermal_and_cellular_ok: true,
             };

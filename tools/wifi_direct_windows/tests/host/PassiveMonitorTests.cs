@@ -273,6 +273,7 @@ namespace FastShare.WiFiDirect.Windows.Host.Tests
                 "vpn_inactive", "vpn_unknown", "vpn_error",
                 "routes_missing", "routes_changed", "routes_unknown", "routes_error",
                 "foreground_lost", "foreground_unknown",
+                "worker_inactive", "worker_unknown",
                 "association_lost", "association_unknown", "association_changed",
                 "permission_missing", "permission_unknown",
                 "thermal_high", "thermal_unknown", "mobile_growth", "mobile_unknown",

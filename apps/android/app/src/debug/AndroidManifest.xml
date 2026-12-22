@@ -5,6 +5,12 @@
         android:name="android.permission.NEARBY_WIFI_DEVICES"
         android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <!-- Debug-only location foreground-service permission for continuous
+         access-point evidence (FLAG_INCLUDE_LOCATION_INFO) while the
+         user-started lab service runs in the background. Requires the
+         existing while-in-use precise location grant; no background location
+         permission is declared and no permission is granted by the app. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
 
     <application>
         <!-- Debug-only, read-only feasibility probe. Not present in release builds. -->
@@ -38,8 +44,21 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
-        <!-- Debug-only v0.6B Wi-Fi Direct foreground bridge. Explicit launch only;
-             never accepts intent extras to authorize; reads app-private inbox. -->
+        <!-- Debug-only background-capable Direct lab. The user starts/stops it
+             only from the visible activity after existing precise location,
+             Location and notification prerequisites pass. connectedDevice is
+             required for Wi-Fi Direct; location keeps precise while-in-use AP
+             identity available while the ongoing visible notification is shown.
+             Not exported; owns bridge/monitor/file workers across Activity
+             pause/background/rebind and cancels fail-closed on stop/stall. -->
+        <service
+            android:name=".WifiDirectLabService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice|location" />
+
+        <!-- Debug-only v0.6B Wi-Fi Direct UI/binding for the background lab.
+             Explicit launch only; never accepts intent extras to authorize;
+             reads app-private inbox through the owning service. -->
         <activity
             android:name=".WifiDirectBridgeActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"

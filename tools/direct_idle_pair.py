@@ -1,13 +1,20 @@
-"""Measure paired idle native guards. No group, transfer, pairing or liveness requests."""
+"""Measure paired idle native guards for the user-armed Windows lab worker.
+
+Requires a live, fresh worker heartbeat in direct-bridge/worker.json; no UI
+focus is required. No group, transfer, pairing or liveness requests.
+"""
 import argparse
 import os
 from pathlib import Path
 import time
 
 from direct_file_live import LabVpnPolicy, calibrated_monitor
+from direct_lab_focus import windows_worker_active
 
 
 def measure(serial, pid):
+    if windows_worker_active(pid) is not True:
+        raise RuntimeError("windows_lab_not_armed")
     adb = str(Path(os.environ["ANDROID_HOME"], "platform-tools/adb.exe"))
     manager = calibrated_monitor(adb_path=adb, serial=serial, windows_pid=pid)
     policy = LabVpnPolicy(manager, adb_path=adb, serial=serial)
@@ -49,6 +56,6 @@ def measure(serial, pid):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("serial", help="physical phone USB serial")
-    parser.add_argument("pid", type=int, help="foreground bin-direct-file/FastShare.exe PID")
+    parser.add_argument("pid", type=int, help="user-armed bin-direct-file/FastShare.exe PID matching live direct-bridge/worker.json")
     args = parser.parse_args()
     measure(args.serial, args.pid)

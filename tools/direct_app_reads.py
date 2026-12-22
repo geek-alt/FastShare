@@ -1,7 +1,8 @@
 """Optional AppStreams: PreservationStreams without the expensive app dumps.
 
 The direct-lab Android app publishes one compact private JSON snapshot named
-platform.json about every 100 ms.  AppStreams keeps the existing synchronized
+platform.json about every 100 ms.  Version 1 includes explicit service
+activity ("active") alongside real UI visibility ("foreground") diagnostics.  AppStreams keeps the existing synchronized
 USB shell streams for connectivity, Wi-Fi status, routes, per-UID routes, TCP
 sessions and mobile counters, and replaces the package/window/location/thermal
 shell reads with one persistent run-as shell loop that reads platform.json
@@ -38,7 +39,7 @@ _MAX_PLATFORM_JSON_CHARS = 65536
 _DROPPED_READS = ("package", "window", "location", "thermal")
 _PLATFORM_FIELD_ORDER = (
     "version", "uid", "seq", "start_ms", "end_ms", "nearby", "local_network",
-    "precise", "location", "location_mode", "foreground", "thermal",
+    "precise", "location", "location_mode", "foreground", "active", "thermal",
 )
 PLATFORM_KEYS = frozenset(_PLATFORM_FIELD_ORDER)
 
@@ -110,7 +111,7 @@ def parse_platform_json(text, expected_uid):
         raise ValueError("platform_time_invalid")
     if end_ms - start_ms > MAX_PLATFORM_COLLECTION_MS:
         raise ValueError("platform_collection_too_slow")
-    for key in ("nearby", "local_network", "precise", "location", "foreground"):
+    for key in ("nearby", "local_network", "precise", "location", "foreground", "active"):
         if type(value[key]) is not bool:
             raise ValueError("platform_boolean_invalid")
     location_mode = value["location_mode"]

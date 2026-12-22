@@ -46,7 +46,8 @@ EXPECTED_RESULT_KEYS = {
 }
 PLATFORM_RESULT_KEYS = {
     "version", "uid", "seq", "start_ms", "end_ms", "nearby", "local_network",
-    "precise", "location", "location_mode", "foreground", "thermal", "start_host",
+    "precise", "location", "location_mode", "foreground", "active", "thermal",
+    "start_host",
 }
 
 
@@ -66,7 +67,8 @@ def platform_dict(**overrides):
         "version": 1, "uid": int(UID), "seq": 1,
         "start_ms": 100000, "end_ms": 100040,
         "nearby": True, "local_network": True, "precise": True,
-        "location": True, "location_mode": 3, "foreground": True, "thermal": 2,
+        "location": True, "location_mode": 3, "foreground": True, "active": True,
+        "thermal": 2,
     }
     value.update(overrides)
     return value
@@ -354,8 +356,14 @@ class ConfigAndParseTests(unittest.TestCase):
             self.assertEqual(reads.parse_platform_json(json.dumps(value), int(UID)), value)
         # Booleans are real booleans; false evidence is valid schema evidence.
         value = platform_dict(nearby=False, local_network=False, precise=False,
-                              foreground=False, thermal=0)
+                              foreground=False, active=False, thermal=0)
         self.assertEqual(reads.parse_platform_json(json.dumps(value), UID), value)
+        # Real UI visibility and service activity are independent booleans.
+        background_active = platform_dict(foreground=False, active=True)
+        self.assertEqual(
+            reads.parse_platform_json(json.dumps(background_active), UID),
+            background_active,
+        )
 
     def test_strict_json_rejects_malformed_duplicate_extra_and_missing(self):
         valid = json.dumps(platform_dict())
@@ -387,7 +395,8 @@ class ConfigAndParseTests(unittest.TestCase):
             {"start_ms": -1}, {"start_ms": 100050}, {"end_ms": 99999},
             {"start_ms": 100000.0}, {"end_ms": True}, {"end_ms": 100101},
             {"nearby": 1}, {"local_network": "true"}, {"precise": None},
-            {"location": 1}, {"foreground": 0}, {"location_mode": 0},
+            {"location": 1}, {"foreground": 0}, {"active": 0},
+            {"active": "true"}, {"active": None}, {"location_mode": 0},
             {"location_mode": 4}, {"location_mode": True}, {"location_mode": "3"},
             {"location": False, "location_mode": 3}, {"location": False, "location_mode": 1},
             {"thermal": True}, {"thermal": "2"}, {"thermal": 2.0},

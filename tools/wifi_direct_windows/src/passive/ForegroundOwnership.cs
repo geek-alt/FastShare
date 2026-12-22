@@ -53,6 +53,13 @@ namespace FastShare.WiFiDirect.Windows.Passive
         public uint ProcessId { get; private set; }
         public string ImagePath { get; private set; }
 
+        /// <summary>
+        /// True only for the exact fixed lab bin-direct-file app image. Lab
+        /// monitoring uses the live worker heartbeat proof instead of window
+        /// foreground ownership; normal ready diagnostics keep foreground.
+        /// </summary>
+        public bool UsesLabWorkerProof { get; private set; }
+
         private PassiveForegroundSelection() { }
 
         public static string KnownWorkspaceReadyAppPath()
@@ -60,6 +67,13 @@ namespace FastShare.WiFiDirect.Windows.Passive
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
             string root = Path.GetFullPath(Path.Combine(baseDir, "..", "..", ".."));
             return Path.GetFullPath(Path.Combine(root, "apps", "windows", "ready", "FastShare.exe"));
+        }
+
+        public static string KnownLabAppPath()
+        {
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            string root = Path.GetFullPath(Path.Combine(baseDir, "..", "..", ".."));
+            return Path.GetFullPath(Path.Combine(root, "apps", "windows", "bin-direct-file", "FastShare.exe"));
         }
 
         public static bool TryCreateKnown(uint processId, out PassiveForegroundSelection selection)
@@ -87,10 +101,12 @@ namespace FastShare.WiFiDirect.Windows.Passive
                 return false;
             }
             if (!normalized.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return false;
+            string labPath = KnownLabAppPath();
             selection = new PassiveForegroundSelection
             {
                 ProcessId = processId,
-                ImagePath = normalized
+                ImagePath = normalized,
+                UsesLabWorkerProof = string.Equals(normalized, labPath, StringComparison.OrdinalIgnoreCase)
             };
             return true;
         }
@@ -111,15 +127,15 @@ namespace FastShare.WiFiDirect.Windows.Passive
                 return false;
             }
             string known = KnownWorkspaceReadyAppPath();
-            string lab = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
-                "..", "..", "..", "apps",
-                "windows", "bin-direct-file", "FastShare.exe"));
-            if (string.Equals(normalized, lab, StringComparison.OrdinalIgnoreCase)) known = lab;
+            string lab = KnownLabAppPath();
+            bool isLab = string.Equals(normalized, lab, StringComparison.OrdinalIgnoreCase);
+            if (isLab) known = lab;
             if (!string.Equals(normalized, known, StringComparison.OrdinalIgnoreCase)) return false;
             selection = new PassiveForegroundSelection
             {
                 ProcessId = processId,
-                ImagePath = known
+                ImagePath = known,
+                UsesLabWorkerProof = isLab
             };
             return true;
         }

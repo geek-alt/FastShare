@@ -13,9 +13,12 @@ Android wire (endpoint "android"):
   Requests written to the app-private inbox contain EXACTLY these keys:
     session, config, seq, op, ttl_ms, peer, issued_ms
   No approval_reference is sent to Android; approval is handled in the
-  manually foregrounded, user-approved .WifiDirectBridgeActivity UI.  The
-  activity is launched separately by the operator; this module never starts
-  it.  Android requests are written by:
+  operator-started, user-approved .WifiDirectBridgeActivity UI, backed by an
+  ongoing foreground service with a notification while the lab is active.
+  Leaving the Activity backgrounded or focusing another window does not grant
+  or replace local approval, and the UI still reviews pairing/session and the
+  actual offered file.  The activity is launched separately by the operator;
+  this module never starts it.  Android requests are written by:
       adb -d [-s USB_SERIAL] shell run-as com.fastshare.app.directlab \
           sh -c '<fixed command/status loop>'
   where the fixed script is quoted as one remote shell word with

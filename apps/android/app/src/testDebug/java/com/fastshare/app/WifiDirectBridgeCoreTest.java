@@ -654,7 +654,105 @@ public class WifiDirectBridgeCoreTest {
         assertTrue(pending.radio.calls.isEmpty());
     }
 
-    // ------------------------------------------------------------------ pause / late callbacks / cleanup
+    // ------------------------------------------------------------------ service-active / visible UI / late callbacks / cleanup
+
+    @Test
+    public void explicitLocalApprovalRequiresGenuineVisibleUiAndServiceActiveEvidence()
+            throws Exception {
+        Harness h = new Harness();
+        assertTrue(h.send(request(SESSION_A, "B1-A", 1, "prepare", 8000, "", h.clock.now)));
+        assertEquals("pending", h.core.state());
+        assertFalse("hidden UI cannot approve", h.core.canApprove(false));
+        assertFalse("hidden UI cannot approve", h.core.approve(false));
+        assertEquals("pending", h.core.state());
+        assertTrue(h.core.canApprove(true));
+        assertTrue(h.core.approve(true));
+        assertEquals("ready", h.core.state());
+
+        // Denial is also restricted to genuine visible UI actions.
+        Harness deny = new Harness();
+        assertTrue(deny.send(request(SESSION_A, "B1-A", 1, "prepare", 8000, "", deny.clock.now)));
+        assertFalse(deny.core.canDeny(false));
+        assertFalse(deny.core.deny(false));
+        assertEquals("pending", deny.core.state());
+        assertTrue(deny.core.deny(true));
+        assertEquals("error", deny.core.state());
+        assertEquals("approval_denied", deny.core.reason());
+
+        // Service-inactive evidence (not Activity pause) gates remote commands
+        // and runtime guard evidence; visible UI alone cannot override it.
+        Harness inactive = new Harness();
+        assertTrue(inactive.send(request(SESSION_A, "B1-A", 1, "prepare", 8000, "", inactive.clock.now)));
+        inactive.core.onServiceInactive();
+        assertFalse(inactive.core.isActive());
+        assertEquals("stopped", inactive.core.state());
+        assertEquals("paused", inactive.core.reason());
+        assertFalse(inactive.core.canApprove(false));
+        assertFalse(inactive.core.canApprove(true));
+        assertFalse(inactive.send(request(SESSION_A, "B1-A", 2, "start", 8000, "", inactive.clock.now)));
+        inactive.core.onServiceActive();
+        assertTrue(inactive.core.isActive());
+        assertEquals("stopped", inactive.core.state());
+        assertFalse(inactive.send(request(SESSION_A, "B1-A", 3, "start", 8000, "", inactive.clock.now)));
+        assertTrue(inactive.radio.calls.isEmpty());
+    }
+
+    @Test
+    public void freshServiceHeartbeatProviderGatesApprovalCommandsAndFileBridge()
+            throws Exception {
+        FakeClock clock = new FakeClock();
+        FakeRadio radio = new FakeRadio();
+        boolean[] fresh = {true};
+        WifiDirectBridgeCore gated = new WifiDirectBridgeCore(radio, clock, null,
+                now -> fresh[0]);
+        assertTrue(gated.handleRequestJson(
+                request(SESSION_A, "B1-A", 1, "prepare", 8000, "", clock.now)));
+        fresh[0] = false;
+        assertFalse("stale heartbeat cannot approve", gated.canApprove(true));
+        assertFalse("stale heartbeat cannot approve", gated.approve(true));
+        assertEquals("pending", gated.state());
+        fresh[0] = true;
+        assertTrue(gated.approve(true));
+        fresh[0] = false;
+        assertFalse("stale heartbeat cannot start", gated.handleRequestJson(
+                request(SESSION_A, "B1-A", 2, "start", 8000, "", clock.now)));
+        assertEquals("ready", gated.state());
+        fresh[0] = true;
+        assertTrue(gated.handleRequestJson(
+                request(SESSION_A, "B1-A", 3, "start", 8000, "", clock.now)));
+        radio.active = true;
+        gated.onTick();
+        radio.deliverLatest(SESSION_A, sampleEvidence());
+        assertEquals("connected", gated.state());
+        assertTrue(gated.directFileBridgeAlive(clock.now));
+        fresh[0] = false;
+        assertFalse("stale service evidence blocks file guards",
+                gated.directFileBridgeAlive(clock.now));
+        assertFalse(gated.handleRequestJson(
+                request(SESSION_A, "B1-A", 4, "renew", 8000, "", clock.now)));
+        // Existing session stays scoped and cancellation still works when stale.
+        assertTrue(gated.handleRequestJson(
+                request(SESSION_A, "B1-A", 4, "stop", 8000, "", clock.now)));
+        assertEquals("stopping", gated.state());
+    }
+
+    @Test
+    public void serviceInactiveAbortsConnectedSessionAndBlocksDirectFileAlive() throws Exception {
+        Harness h = new Harness();
+        h.startConnected(SESSION_A, "B1-A", "", 8000);
+        assertTrue(h.core.directFileBridgeAlive(h.clock.now));
+        h.core.onServiceInactive();
+        assertFalse(h.core.isActive());
+        assertFalse(h.core.directFileBridgeAlive(h.clock.now));
+        assertEquals("stopping", h.core.state());
+        assertEquals("paused", h.core.reason());
+        assertEquals("paused", h.radio.lastCancelReason);
+        h.radio.finishWithCallback(verifiedOutcome(Role.B1_CREATE_TEMPORARY_GO_5GHZ,
+                "cancelled", "paused"));
+        assertEquals("stopped", h.core.state());
+        assertTrue(h.core.cleanupVerified());
+        assertFalse(h.core.directFileBridgeAlive(h.clock.now));
+    }
 
     @Test
     public void pauseAbortsStagedAndActiveSessionsAndNeverReactivates() throws Exception {

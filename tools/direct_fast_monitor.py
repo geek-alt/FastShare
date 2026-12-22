@@ -21,10 +21,12 @@ Native sample schema (exact keys, JSON object per sample line):
       # "tcp": bool|null                               # Windows only
     }
   }
-Android checks keys are exactly wifi, vpn, routes, foreground, association,
-thermal, mobile; Windows checks keys are exactly wifi, vpn, routes,
-foreground, association, tcp.  Any false or null check, healthy=false, or
-inconsistent reason fails the fast guard closed.  Android reasons are the 23
+Legacy non-lab checks keys are wifi, vpn, routes, foreground, association,
+thermal, mobile on Android and wifi, vpn, routes, foreground, association,
+tcp on Windows.  Active lab mode (active_mode=True) replaces "foreground"
+with "active" in both schemas; no fallback between schemas is accepted.
+Any false or null check, healthy=false, or inconsistent reason fails the fast
+guard closed.  Active false/null maps to worker_inactive/worker_unknown.  Android reasons are the 23
 fixed codes from WifiDirectMonitorEngine.java / WIFI-DIRECT.md
 (ANDROID_SAMPLE_REASON_CODES); Windows reasons are the 29 fixed codes from
 PassiveModels.cs PassiveReasonCodes (WINDOWS_SAMPLE_REASON_CODES, also
@@ -141,6 +143,10 @@ from direct_android_transport import validate_usb_serial as _validate_android_us
 
 __all__ = [
     "ALL_SAMPLE_REASON_CODES",
+    "ACTIVE_ANDROID_CHECK_KEYS",
+    "ACTIVE_CHECK_KEYS_BY_ENDPOINT",
+    "ACTIVE_COMMON_CHECK_KEYS",
+    "ACTIVE_WINDOWS_CHECK_KEYS",
     "ANDROID_CHECK_KEYS",
     "ANDROID_MONITOR_REL",
     "ANDROID_PACKAGE",
@@ -205,6 +211,17 @@ ANDROID_CHECK_KEYS = COMMON_CHECK_KEYS + ("thermal", "mobile")
 WINDOWS_CHECK_KEYS = COMMON_CHECK_KEYS + ("tcp",)
 CHECK_KEYS_BY_ENDPOINT = {"android": ANDROID_CHECK_KEYS, "windows": WINDOWS_CHECK_KEYS}
 
+# Supervised lab active mode: both real native monitors publish "active"
+# instead of the old UI-visibility "foreground" check. Legacy non-lab
+# diagnostics keep the existing foreground shape above.
+ACTIVE_COMMON_CHECK_KEYS = ("wifi", "vpn", "routes", "active", "association")
+ACTIVE_ANDROID_CHECK_KEYS = ACTIVE_COMMON_CHECK_KEYS + ("thermal", "mobile")
+ACTIVE_WINDOWS_CHECK_KEYS = ACTIVE_COMMON_CHECK_KEYS + ("tcp",)
+ACTIVE_CHECK_KEYS_BY_ENDPOINT = {
+    "android": ACTIVE_ANDROID_CHECK_KEYS,
+    "windows": ACTIVE_WINDOWS_CHECK_KEYS,
+}
+
 # Fixed sample reason vocabularies, one per native producer.  The two
 # platforms use different fixed code sets and the host validates the exact
 # endpoint vocabulary (not a loose union):
@@ -229,8 +246,8 @@ ANDROID_SAMPLE_REASON_CODES = (
     "vpn_failed",
     "routes_unknown",
     "routes_failed",
-    "foreground_unknown",
-    "foreground_lost",
+    "active_unknown",
+    "active_lost",
     "thermal_unknown",
     "thermal_exceeded",
     "mobile_unknown",
@@ -253,6 +270,8 @@ WINDOWS_SAMPLE_REASON_CODES = (
     "routes_error",
     "foreground_lost",
     "foreground_unknown",
+    "worker_inactive",
+    "worker_unknown",
     "association_lost",
     "association_unknown",
     "association_changed",
@@ -312,8 +331,16 @@ def validate_usb_serial(serial: Any) -> str:
         raise FastMonitorError("android_usb_serial_invalid") from None
 
 
-def validate_sample(sample: Any, *, endpoint: str | None = None) -> dict:
-    """Strictly validate one fast sample; raises FastSampleError(code)."""
+def validate_sample(
+    sample: Any, *, endpoint: str | None = None, active_mode: bool = False
+) -> dict:
+    """Strictly validate one fast sample; raises FastSampleError(code).
+
+    active_mode is the explicit lab schema: checks carry "active" instead of
+    "foreground". There is no fallback between the two schemas.
+    """
+    if type(active_mode) is not bool:
+        raise FastSampleError("active_mode_invalid")
     if endpoint not in (None, "android", "windows"):
         raise FastSampleError("endpoint_invalid")
     if not isinstance(sample, Mapping):
@@ -346,7 +373,9 @@ def validate_sample(sample: Any, *, endpoint: str | None = None) -> dict:
     checks = sample.get("checks")
     if not isinstance(checks, Mapping):
         raise FastSampleError("checks_invalid")
-    expected_keys = CHECK_KEYS_BY_ENDPOINT[sample_endpoint]
+    expected_keys = (
+        ACTIVE_CHECK_KEYS_BY_ENDPOINT if active_mode else CHECK_KEYS_BY_ENDPOINT
+    )[sample_endpoint]
     if set(checks.keys()) != set(expected_keys):
         raise FastSampleError("checks_keys_invalid")
     normalized_checks = {}
@@ -418,9 +447,12 @@ class FastMonitorGuard:
         policy: FastMonitorPolicy | None = None,
         host_clock_ms: Callable[[], int] | None = None,
         on_fault: Callable[[str], None] | None = None,
+        active_mode: bool = False,
     ) -> None:
         if endpoint not in ("android", "windows"):
             raise FastMonitorError("endpoint_invalid")
+        if type(active_mode) is not bool:
+            raise FastMonitorError("active_mode_invalid")
         if not all(callable(getattr(consumer, attr, None)) for attr in ("start", "close")):
             raise FastMonitorError("consumer_invalid")
         if policy is None:
@@ -433,6 +465,7 @@ class FastMonitorGuard:
             raise FastMonitorError("fault_handler_invalid")
         self.endpoint = endpoint
         self.consumer = consumer
+        self._active_mode = active_mode
         self.policy = policy
         self._host_clock = host_clock_ms or _default_host_clock_ms
         self._cond = threading.Condition(threading.RLock())
@@ -596,7 +629,9 @@ class FastMonitorGuard:
 
     def _process_sample_locked(self, raw: Any, received_ms: int) -> tuple[str, str | None]:
         try:
-            sample = validate_sample(raw, endpoint=self.endpoint)
+            sample = validate_sample(
+                raw, endpoint=self.endpoint, active_mode=self._active_mode
+            )
         except FastSampleError as exc:
             return "fault", "schema_invalid:" + exc.code
         seq = sample["seq"]
@@ -644,8 +679,17 @@ class FastMonitorGuard:
             return "fault", "sample_stale"
         if reason != "ok":
             return "fault", "healthy_reason_invalid:" + reason
-        for name in CHECK_KEYS_BY_ENDPOINT[self.endpoint]:
+        check_keys = (
+            ACTIVE_CHECK_KEYS_BY_ENDPOINT if self._active_mode else CHECK_KEYS_BY_ENDPOINT
+        )[self.endpoint]
+        for name in check_keys:
             value = sample["checks"][name]
+            if self._active_mode and name == "active":
+                if value is False:
+                    return "fault", "worker_inactive"
+                if value is None:
+                    return "fault", "worker_unknown"
+                continue
             if value is False:
                 return "fault", "check_failed:" + name
             if value is None:
@@ -691,6 +735,10 @@ class FastMonitorGuard:
             self._invoke_fault(callback, reason)
 
     # -- reporting ----------------------------------------------------------
+
+    @property
+    def active_mode(self) -> bool:
+        return self._active_mode
 
     @property
     def ready(self) -> bool:
@@ -799,6 +847,7 @@ class FastMonitorGuard:
                 ),
                 "faulted": self._fault_reason is not None,
                 "failure_reason": self._fault_reason,
+                "active_mode": self._active_mode,
                 "samples_accepted": self._samples_accepted,
                 "duplicates_ignored": self._duplicates_ignored,
                 "last_seq": self._last_seq,
@@ -1252,6 +1301,10 @@ class FastMonitorManager:
                 self._on_guard_fault(name, "start_failed:" + type(exc).__name__)
 
     @property
+    def active_mode(self) -> bool:
+        return all(guard.active_mode for guard in self.guards.values())
+
+    @property
     def started(self) -> bool:
         with self._cond:
             return self._started
@@ -1321,6 +1374,7 @@ class FastMonitorManager:
             failure = self._failure_reason
         return {
             "configured": True,
+            "active_mode": all(guard.active_mode for guard in self.guards.values()),
             "started": started,
             "closed": closed,
             "ready": all(item["ready"] for item in endpoints.values()) and failure is None,
@@ -1347,12 +1401,15 @@ def build_fast_monitor(
     windows_foreground_pid: int | None = None,
     windows_foreground_app_path: str | Path | None = None,
     windows_verify_association: bool = False,
+    active_mode: bool = False,
     android_builtin_read: bool = False,
     android_popen_factory: Callable[..., Any] | None = None,
     windows_popen_factory: Callable[..., Any] | None = None,
     host_clock_ms: Callable[[], int] | None = None,
 ) -> FastMonitorManager:
     """Build the real two-endpoint fast monitor (passive consumers only)."""
+    if type(active_mode) is not bool:
+        raise FastMonitorError("active_mode_invalid")
     if policy is None:
         policy = FastMonitorPolicy()
     android_guard = FastMonitorGuard(
@@ -1367,6 +1424,7 @@ def build_fast_monitor(
         ),
         policy=policy,
         host_clock_ms=host_clock_ms,
+        active_mode=active_mode,
     )
     windows_guard = FastMonitorGuard(
         "windows",
@@ -1382,5 +1440,6 @@ def build_fast_monitor(
         ),
         policy=windows_policy or policy,
         host_clock_ms=host_clock_ms,
+        active_mode=active_mode,
     )
     return FastMonitorManager({"android": android_guard, "windows": windows_guard})

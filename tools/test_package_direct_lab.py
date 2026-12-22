@@ -53,7 +53,13 @@ class Fixture:
             "import direct_lab_trial\n"
             "import direct_lab_focus\n"
             "import direct_ledger\n"
+            "from direct_activity_log import ActivityLog\n"
             "from direct_selected import parse_selection\n"
+        ),
+        "tools/direct_activity_log.py": (
+            '"""Dummy bounded activity diagnostics."""\n'
+            "class ActivityLog:\n"
+            "    pass\n"
         ),
         "tools/direct_lab_trial.py": (
             "import direct_bridge\n"
@@ -245,6 +251,7 @@ class PackageDirectLabTests(unittest.TestCase):
                 "tools/direct_lab_trial.py",
                 "tools/direct_lab_focus.py",
                 "tools/direct_fast_monitor.py",
+                "tools/direct_activity_log.py",
                 "tools/direct_bridge.py",
                 "tools/direct_ledger.py",
                 "tools/direct_selected.py",
@@ -366,6 +373,7 @@ class PackageDirectLabTests(unittest.TestCase):
             "tools/direct_lab_run.py",
             "tools/direct_selected.py",
             "tools/verify_receipt.py",
+            "tools/direct_activity_log.py",
             "tools/direct-selection-aeps.ps1",
             "tools/direct_restoration_probe.ps1",
             "tools/start-direct-lab.ps1",

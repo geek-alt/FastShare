@@ -1,242 +1,240 @@
+"""Offline tests for direct_lab_focus worker.json liveness. No devices or UI."""
+import json
 import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest import mock
 
 import direct_lab_focus as focus
 
-
-class ForegroundHandoff(unittest.TestCase):
-    @patch.object(focus, "WindowsNativeReader")
-    def test_return_from_console(self, factory):
-        reader = factory.return_value
-        reader._read_foreground.side_effect = [
-            {"status": "ok", "state": state} for state in ("background", "foreground")]
-        self.assertTrue(focus.wait_for_foreground(42))
-        factory.assert_called_once_with(windows_foreground_pid=42,
-                                         windows_foreground_app_path=focus.DIRECT_LAB_FOREGROUND_APP)
-        reader.close.assert_called_once()
-
-    @patch.object(focus, "WindowsNativeReader")
-    def test_unknown_and_late_results_block_start(self, factory):
-        reader = factory.return_value
-        reader._read_foreground.return_value = {"status": "unknown", "state": "foreground"}
-        self.assertFalse(focus.wait_for_foreground(42))
-        reader._read_foreground.return_value = {"status": "ok", "state": "foreground"}
-        with patch.object(focus.time, "perf_counter", side_effect=[0, 1, 21]):
-            self.assertFalse(focus.wait_for_foreground(42))
-        self.assertFalse(focus.wait_for_foreground(True))
-        self.assertFalse(focus.wait_for_foreground(42, float("nan")))
+PID = 42
+NOW = 100000
 
 
-class WindowsLabArmedTests(unittest.TestCase):
+def worker_record(**overrides):
+    data = {
+        "version": 1,
+        "pid": PID,
+        "seq": 7,
+        "tick_ms": NOW - 100,
+        "armed": True,
+    }
+    data.update(overrides)
+    return data
+
+
+class WorkerActiveTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.bridge = self.root / "FastShare" / "direct-bridge"
         self.bridge.mkdir(parents=True)
+        self.path = self.bridge / "worker.json"
         self.env = {"LOCALAPPDATA": str(self.root)}
+        self.now = NOW
 
-    def _call(self, *, returncode=0, which="powershell.exe", run_side_effect=None,
-              pid=42, timeout_s=focus.WINDOWS_LAB_ARMED_TIMEOUT_S, env=None):
-        completed = SimpleNamespace(returncode=returncode)
-        run_kwargs = {"return_value": completed}
-        if run_side_effect is not None:
-            run_kwargs = {"side_effect": run_side_effect}
-        with patch.object(focus, "_is_windows", return_value=True), \
-                patch.object(focus.shutil, "which", return_value=which) as which_mock, \
-                patch.object(focus.subprocess, "run", **run_kwargs) as run_mock:
-            result = focus.windows_lab_armed(
-                pid, timeout_s=timeout_s, env=self.env if env is None else env
+    def write_raw(self, raw):
+        if isinstance(raw, str):
+            raw = raw.encode("utf-8")
+        self.path.write_bytes(raw)
+
+    def write_json(self, **overrides):
+        self.write_raw(json.dumps(worker_record(**overrides)))
+
+    def active(self, pid=PID, *, env=None):
+        with mock.patch.object(focus, "_is_windows", return_value=True), \
+                mock.patch.object(
+                    focus, "_windows_process_image_matches", return_value=True
+                ) as image, \
+                mock.patch.object(
+                    focus, "_get_tick_count64", side_effect=lambda: self.now
+                ):
+            result = focus.windows_worker_active(
+                pid, env=self.env if env is None else env
             )
-        return result, which_mock, run_mock
+        return result, image
 
-    def test_armed_check_is_read_only_bounded_uia_and_exact_state(self):
-        self.assertEqual(
-            focus.DIRECT_LAB_ARMED_STATE_TEXT,
-            "Armed. Waiting for a supervisor open request in "
-            "LocalAppData\\FastShare\\direct-bridge.",
-        )
-        result, which_mock, run_mock = self._call(timeout_s=3.5)
+    def test_exact_live_worker_and_fresh_heartbeat_return_true(self):
+        self.assertEqual(focus.windows_worker_path(self.env), self.path)
+        self.assertTrue(focus.windows_bridge_directory_ready(env=self.env))
+        self.write_json()
+        before = self.path.stat()
+        result, image = self.active()
         self.assertTrue(result)
-        which_mock.assert_called_once_with("powershell.exe")
-        args, kwargs = run_mock.call_args
-        argv = args[0]
-        self.assertEqual(argv[0], "powershell.exe")
-        self.assertIn("-NoProfile", argv)
-        self.assertIn("-NonInteractive", argv)
-        self.assertEqual(argv[-2], "-Command")
-        script = argv[-1]
-        for expected in (
-            "UIAutomationClient",
-            "UIAutomationTypes",
-            "AutomationElement",
-            "ProcessIdProperty",
-            "ControlTypeProperty",
-            "AutomationIdProperty",
-            "DirectLabArmButton",
-            "DirectLabStateText",
-            "IsEnabled",
-            "Responding",
-            "GetFullPath",
-            "Ordinal",
-            "FASTSHARE_ARM_PID",
-            "FASTSHARE_ARM_PATH",
-            "FASTSHARE_ARM_STATE",
-            "stateCurrent.Name",
-        ):
-            self.assertIn(expected, script)
-        for forbidden in (
-            "InvokePattern",
-            "WindowPattern",
-            "SetFocus",
-            "SetWindowVisualState",
-            "SendInput",
-            "mouse_event",
-            "keybd_event",
-            "PostMessage",
-            "SendKeys",
-            "SetCursorPos",
-            "SetValue",
-            "ValuePattern",
-            "ShowWindow",
-            "click",
-            "Disarm Direct lab",
-            "Arm Direct lab",
-            "buttonCurrent.Name",
-        ):
-            self.assertNotIn(forbidden, script)
-        self.assertFalse(kwargs["shell"])
-        self.assertEqual(kwargs["timeout"], 3.5)
-        self.assertEqual(kwargs["env"]["FASTSHARE_ARM_PID"], "42")
-        self.assertEqual(
-            kwargs["env"]["FASTSHARE_ARM_PATH"], str(focus.DIRECT_LAB_FOREGROUND_APP)
-        )
-        self.assertEqual(
-            kwargs["env"]["FASTSHARE_ARM_STATE"], focus.DIRECT_LAB_ARMED_STATE_TEXT
-        )
-        self.assertEqual(kwargs["stdout"], focus.subprocess.DEVNULL)
-        self.assertEqual(kwargs["stderr"], focus.subprocess.DEVNULL)
-        self.assertIs(kwargs["stdin"], focus.subprocess.DEVNULL)
-        self.assertIs(kwargs["check"], False)
+        image.assert_called_once_with(PID)
+        # Read-only: no writes or mtime change.
+        after = self.path.stat()
+        self.assertEqual(after.st_size, before.st_size)
+        self.assertEqual(after.st_mtime_ns, before.st_mtime_ns)
 
-    def test_disarmed_or_wrong_build_fails_even_with_stale_directory(self):
-        # The directory persists after Disarm. It alone must never satisfy arming.
-        for returncode in (1, 2, 3, 4, 5, 6, None):
-            with self.subTest(returncode=returncode):
-                result, _which, run_mock = self._call(returncode=returncode)
+    def test_benign_atomic_replace_race_is_retried_without_stale_proof(self):
+        raw = json.dumps(worker_record(), separators=(",", ":")).encode("utf-8")
+        with mock.patch.object(
+            focus, "_read_worker_file_once", side_effect=[None, raw]
+        ) as reader:
+            result, _image = self.active()
+        self.assertTrue(result)
+        self.assertEqual(reader.call_count, 2)
+
+    def test_age_boundary_and_future_tick(self):
+        self.write_json(tick_ms=NOW - 499)
+        self.assertTrue(self.active()[0])
+        self.now = NOW + 1  # age becomes 500 ms
+        self.assertFalse(self.active()[0])
+        self.now = NOW - 499 - 1  # tick is one ms in the future
+        self.assertFalse(self.active()[0])
+        self.now = NOW - 499  # age 0
+        self.assertTrue(self.active()[0])
+
+    def test_exact_pid_must_match_worker_and_argument(self):
+        self.write_json(pid=PID + 1)
+        self.assertFalse(self.active()[0])
+        self.write_json(pid=PID)
+        self.assertTrue(self.active()[0])
+        self.assertFalse(self.active(PID + 1)[0])
+
+    def test_invalid_pid_or_non_windows_or_process_mismatch_fails_closed(self):
+        self.write_json()
+        for pid in (0, -1, True, None, "42", 0x100000000, 42.0):
+            with self.subTest(pid=pid):
+                result, image = self.active(pid=pid)
                 self.assertFalse(result)
-                run_mock.assert_called_once()
+                image.assert_not_called()
+        with mock.patch.object(focus, "_is_windows", return_value=False), \
+                mock.patch.object(focus, "_windows_process_image_matches") as image:
+            self.assertFalse(focus.windows_worker_active(PID, env=self.env))
+            image.assert_not_called()
+        with mock.patch.object(focus, "_is_windows", return_value=True), \
+                mock.patch.object(
+                    focus, "_windows_process_image_matches", return_value=False
+                ), \
+                mock.patch.object(focus, "_get_tick_count64") as tick:
+            self.assertFalse(focus.windows_worker_active(PID, env=self.env))
+            tick.assert_not_called()
 
-    def test_missing_or_unsafe_bridge_directory_fails_without_subprocess(self):
-        cases = (
-            "missing",
-            "missing_fastshare",
-            "file",
-            "reparse_bridge",
-            "reparse_fastshare",
-        )
-        for case in cases:
-            with self.subTest(case=case):
-                with tempfile.TemporaryDirectory() as tmp:
-                    root = Path(tmp)
-                    bridge = root / "FastShare" / "direct-bridge"
-                    if case == "missing_fastshare":
-                        pass
-                    elif case == "missing":
-                        (root / "FastShare").mkdir()
-                    elif case == "file":
-                        (root / "FastShare").mkdir()
-                        bridge.write_text("not a directory", encoding="utf-8")
-                    else:
-                        bridge.mkdir(parents=True)
-                    real_lstat = os.lstat
-                    target = (
-                        root / "FastShare"
-                        if case == "reparse_fastshare"
-                        else bridge
-                    )
+    def test_tick_clock_failure_returns_false(self):
+        self.write_json()
+        with mock.patch.object(focus, "_is_windows", return_value=True), \
+                mock.patch.object(
+                    focus, "_windows_process_image_matches", return_value=True
+                ), \
+                mock.patch.object(
+                    focus, "_get_tick_count64", side_effect=OSError("clock")
+                ):
+            self.assertFalse(focus.windows_worker_active(PID, env=self.env))
 
-                    def reparse_lstat(path, *args, **kwargs):
-                        info = real_lstat(path, *args, **kwargs)
-                        if Path(path) == target:
-                            return SimpleNamespace(
-                                st_mode=info.st_mode,
-                                st_size=info.st_size,
-                                st_file_attributes=0x0400,
-                            )
-                        return info
+    def test_strict_utf8_json_object_and_exact_schema(self):
+        cases = [
+            ("empty", b""),
+            ("whitespace", b"  \n"),
+            ("invalid_utf8", b"\xff\xfe"),
+            ("utf8_bom", b"\xef\xbb\xbf" + json.dumps(worker_record()).encode()),
+            ("not_object", json.dumps([worker_record()]).encode()),
+            ("malformed", b"{"),
+            ("duplicate_key", (
+                '{"version":1,"pid":42,"seq":7,"tick_ms":99900,"armed":true,"seq":8}'
+            ).encode()),
+            ("nan", (
+                '{"version":1,"pid":42,"seq":7,"tick_ms":NaN,"armed":true}'
+            ).encode()),
+            ("extra_key", json.dumps(dict(worker_record(), extra=1)).encode()),
+            ("missing_key", json.dumps({"version": 1, "pid": PID, "seq": 7, "armed": True}).encode()),
+        ]
+        for label, raw in cases:
+            with self.subTest(label=label):
+                self.write_raw(raw)
+                self.assertFalse(self.active()[0])
+        # Oversized valid-looking object is rejected before parsing.
+        self.write_raw(" " * (focus.MAX_WORKER_BYTES + 1))
+        self.assertFalse(self.active()[0])
 
-                    lstat_patch = (
-                        patch.object(focus.os, "lstat", side_effect=reparse_lstat)
-                        if case.startswith("reparse")
-                        else patch.object(focus.os, "lstat", wraps=real_lstat)
-                    )
-                    with lstat_patch, \
-                            patch.object(focus, "_is_windows", return_value=True), \
-                            patch.object(focus.shutil, "which", return_value="powershell.exe"), \
-                            patch.object(focus.subprocess, "run") as run_mock:
-                        self.assertFalse(
-                            focus.windows_lab_armed(
-                                42, env={"LOCALAPPDATA": str(root)}
-                            )
+    def test_field_types_and_constraints_are_strict(self):
+        invalid = [
+            {"version": 2}, {"version": "1"}, {"version": True},
+            {"pid": "42"}, {"pid": True}, {"pid": 0}, {"pid": 0x100000000},
+            {"seq": 0}, {"seq": -1}, {"seq": True}, {"seq": 1.0}, {"seq": "7"},
+            {"tick_ms": -1}, {"tick_ms": True}, {"tick_ms": 99900.0}, {"tick_ms": "99900"},
+            {"armed": False}, {"armed": 1}, {"armed": "true"}, {"armed": None},
+        ]
+        for override in invalid:
+            with self.subTest(override=override):
+                self.write_json(**override)
+                self.assertFalse(self.active()[0])
+        self.write_json()
+        self.assertTrue(self.active()[0])
+
+    def test_missing_or_wrong_types_or_links_fail_closed(self):
+        # Missing file, directory instead of file, and bridge path as a file.
+        self.assertFalse(self.active()[0])
+        self.path.mkdir()
+        self.assertFalse(self.active()[0])
+        self.path.rmdir()
+        self.bridge.rmdir()
+        self.bridge.write_text("not a directory", encoding="utf-8")
+        self.assertFalse(self.active()[0])
+        self.assertFalse(focus.windows_bridge_directory_ready(env=self.env))
+
+    def test_reparse_point_or_symlink_on_any_component_fails_closed(self):
+        self.write_json()
+        real_lstat = os.lstat
+        for target in (self.root / "FastShare", self.bridge, self.path):
+            with self.subTest(target=target.name):
+                def reparse_lstat(path, *args, _target=target, **kwargs):
+                    info = real_lstat(path, *args, **kwargs)
+                    if Path(path) == _target:
+                        return SimpleNamespace(
+                            st_mode=info.st_mode,
+                            st_size=info.st_size,
+                            st_file_attributes=0x0400,
                         )
-                        run_mock.assert_not_called()
+                    return info
 
-    def test_invalid_localappdata_and_relative_app_path_fail_without_subprocess(self):
+                with mock.patch.object(focus.os, "lstat", side_effect=reparse_lstat):
+                    self.assertFalse(self.active()[0])
+
+    def test_invalid_localappdata_fails_without_reading_process(self):
         for env in (
             {},
             {"LOCALAPPDATA": ""},
             {"LOCALAPPDATA": "   "},
-            {"LOCALAPPDATA": "relative\\FastShare"},
+            {"LOCALAPPDATA": r"relative\FastShare"},
             {"LOCALAPPDATA": "bad\x00root"},
         ):
             with self.subTest(env=env):
-                with patch.object(focus, "_is_windows", return_value=True), \
-                        patch.object(focus.shutil, "which", return_value="powershell.exe"), \
-                        patch.object(focus.subprocess, "run") as run_mock:
-                    self.assertFalse(focus.windows_lab_armed(42, env=env))
-                    run_mock.assert_not_called()
-        with patch.object(focus, "_is_windows", return_value=True), \
-                patch.object(focus, "DIRECT_LAB_FOREGROUND_APP", Path("relative.exe")), \
-                patch.object(focus.shutil, "which", return_value="powershell.exe"), \
-                patch.object(focus.subprocess, "run") as run_mock:
-            self.assertFalse(focus.windows_lab_armed(42, env=self.env))
-            run_mock.assert_not_called()
+                self.assertIsNone(focus.windows_worker_path(env))
+                self.assertFalse(focus.windows_bridge_directory_ready(env=env))
+                result, image = self.active(env=env)
+                self.assertFalse(result)
+                image.assert_called_once()
 
-    def test_uia_availability_and_errors_fail_closed(self):
-        for pid, timeout_s in (
-            (0, 5.0),
-            (-1, 5.0),
-            (True, 5.0),
-            (0x100000000, 5.0),
-            (42, 0),
-            (42, 21),
-            (42, float("nan")),
-            (42, True),
+    def test_module_contains_no_powershell_uia_or_focus_operations(self):
+        source = Path(focus.__file__).read_text(encoding="utf-8").lower()
+        for forbidden in (
+            "subprocess", "powershell", "uiautomation", "setforegroundwindow",
+            "setfocus", "showwindow", "sendinput", "mouse_event", "keybd_event",
+            "focus_fastshare", "wait_for_foreground",
         ):
-            with self.subTest(pid=pid, timeout_s=timeout_s):
-                result, _which, run_mock = self._call(pid=pid, timeout_s=timeout_s)
-                self.assertFalse(result)
-                run_mock.assert_not_called()
-        result, which_mock, run_mock = self._call(which=None)
-        self.assertFalse(result)
-        self.assertFalse(run_mock.called)
-        with patch.object(focus, "_is_windows", return_value=False), \
-                patch.object(focus.subprocess, "run") as run_mock:
-            self.assertFalse(focus.windows_lab_armed(42, env=self.env))
-            run_mock.assert_not_called()
-        for exc in (
-            focus.subprocess.TimeoutExpired("powershell.exe", 5.0),
-            OSError("unavailable"),
+            self.assertNotIn(forbidden, source)
+
+    def test_parse_worker_record_accepts_exact_object_only(self):
+        good = focus.parse_worker_record(json.dumps(worker_record()).encode("utf-8"))
+        self.assertEqual(good, {
+            "version": 1, "pid": PID, "seq": 7,
+            "tick_ms": NOW - 100, "armed": True,
+        })
+        for raw in (
+            b"\x00",
+            b"null",
+            b"true",
+            json.dumps(worker_record(seq=True)).encode(),
+            json.dumps(worker_record(pid=0x100000000)).encode(),
         ):
-            with self.subTest(exc=type(exc).__name__):
-                result, _which, run_mock = self._call(run_side_effect=exc)
-                self.assertFalse(result)
-                run_mock.assert_called_once()
+            with self.subTest(raw=raw):
+                self.assertIsNone(focus.parse_worker_record(raw))
 
 
 if __name__ == "__main__":

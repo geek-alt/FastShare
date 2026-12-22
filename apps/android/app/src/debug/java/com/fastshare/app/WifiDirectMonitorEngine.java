@@ -37,8 +37,8 @@ final class WifiDirectMonitorEngine {
     static final String REASON_VPN_FAILED = "vpn_failed";
     static final String REASON_ROUTES_UNKNOWN = "routes_unknown";
     static final String REASON_ROUTES_FAILED = "routes_failed";
-    static final String REASON_FOREGROUND_UNKNOWN = "foreground_unknown";
-    static final String REASON_FOREGROUND_LOST = "foreground_lost";
+    static final String REASON_ACTIVE_UNKNOWN = "active_unknown";
+    static final String REASON_ACTIVE_LOST = "active_lost";
     static final String REASON_THERMAL_UNKNOWN = "thermal_unknown";
     static final String REASON_THERMAL_EXCEEDED = "thermal_exceeded";
     static final String REASON_MOBILE_UNKNOWN = "mobile_unknown";
@@ -55,17 +55,17 @@ final class WifiDirectMonitorEngine {
         final Boolean wifi;
         final Boolean vpn;
         final Boolean routes;
-        final Boolean foreground;
+        final Boolean active;
         final Boolean thermal;
         final Boolean mobile;
         final Boolean association;
 
-        Checks(Boolean wifi, Boolean vpn, Boolean routes, Boolean foreground, Boolean thermal,
+        Checks(Boolean wifi, Boolean vpn, Boolean routes, Boolean active, Boolean thermal,
                 Boolean mobile, Boolean association) {
             this.wifi = wifi;
             this.vpn = vpn;
             this.routes = routes;
-            this.foreground = foreground;
+            this.active = active;
             this.thermal = thermal;
             this.mobile = mobile;
             this.association = association;
@@ -81,7 +81,7 @@ final class WifiDirectMonitorEngine {
 
         boolean allExplicitlyTrue() {
             return Boolean.TRUE.equals(wifi) && Boolean.TRUE.equals(vpn)
-                    && Boolean.TRUE.equals(routes) && Boolean.TRUE.equals(foreground)
+                    && Boolean.TRUE.equals(routes) && Boolean.TRUE.equals(active)
                     && Boolean.TRUE.equals(thermal) && Boolean.TRUE.equals(mobile)
                     && Boolean.TRUE.equals(association);
         }
@@ -99,7 +99,7 @@ final class WifiDirectMonitorEngine {
             if (reason != null) {
                 return reason;
             }
-            reason = oneCheck(foreground, REASON_FOREGROUND_UNKNOWN, REASON_FOREGROUND_LOST);
+            reason = oneCheck(active, REASON_ACTIVE_UNKNOWN, REASON_ACTIVE_LOST);
             if (reason != null) {
                 return reason;
             }
@@ -127,7 +127,7 @@ final class WifiDirectMonitorEngine {
                 return false;
             }
             return equal(wifi, other.wifi) && equal(vpn, other.vpn) && equal(routes, other.routes)
-                    && equal(foreground, other.foreground) && equal(thermal, other.thermal)
+                    && equal(active, other.active) && equal(thermal, other.thermal)
                     && equal(mobile, other.mobile) && equal(association, other.association);
         }
 
@@ -230,7 +230,7 @@ final class WifiDirectMonitorEngine {
 
     /**
      * Clears per-run samples/latches but keeps seq and the publish rate-limit
-     * anchor monotonic across foreground baseline runs.
+     * anchor monotonic across service baseline runs.
      */
     synchronized void resetForNewMonitoring() {
         armed = false;
@@ -515,7 +515,7 @@ final class WifiDirectMonitorEngine {
     }
 
     /**
-     * Read-only baseline gate (foreground before prepare): all mandatory
+     * Read-only baseline gate (active service before prepare): all mandatory
      * checks explicitly true from fresh, non-stalled sampling and guard
      * heartbeats, with no armed latch active.
      */
@@ -565,7 +565,7 @@ final class WifiDirectMonitorEngine {
         putNullableBool(checksJson, "wifi", c.wifi);
         putNullableBool(checksJson, "vpn", c.vpn);
         putNullableBool(checksJson, "routes", c.routes);
-        putNullableBool(checksJson, "foreground", c.foreground);
+        putNullableBool(checksJson, "active", c.active);
         putNullableBool(checksJson, "thermal", c.thermal);
         putNullableBool(checksJson, "mobile", c.mobile);
         putNullableBool(checksJson, "association", c.association);

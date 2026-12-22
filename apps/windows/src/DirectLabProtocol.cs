@@ -5,6 +5,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 
 namespace FastShare.Windows
 {
@@ -911,6 +912,7 @@ namespace FastShare.Windows
         internal const string RequestFileName = "file-request.json";
         internal const string ClaimedFileName = "file-request.claimed";
         internal const string StatusFileName = "file-status.json";
+        internal const string WorkerFileName = "worker.json";
 
         internal static string BridgeDirectory(string appDataRoot)
         {
@@ -930,6 +932,12 @@ namespace FastShare.Windows
         internal static string StatusPath(string appDataRoot)
         {
             return Path.Combine(BridgeDirectory(appDataRoot), StatusFileName);
+        }
+
+        // Fixed app-private heartbeat location. No IPC or user input selects this path.
+        internal static string WorkerPath(string appDataRoot)
+        {
+            return Path.Combine(BridgeDirectory(appDataRoot), WorkerFileName);
         }
 
         internal static bool TrySessionDirectory(string appDataRoot, string session, out string directory, out string error)
@@ -994,6 +1002,153 @@ namespace FastShare.Windows
             {
                 try { if (File.Exists(temp)) File.Delete(temp); } catch (Exception) { }
             }
+        }
+
+        // Same temp-file + atomic replace protocol without a durable flush. Used only for
+        // the high-frequency worker heartbeat, where freshness matters and partial reads
+        // are prevented by the atomic rename.
+        internal static void WriteAllBytesAtomicFast(string path, byte[] bytes)
+        {
+            string directory = Path.GetDirectoryName(path);
+            if (string.IsNullOrEmpty(directory)) throw new InvalidOperationException("Target folder is missing.");
+            Directory.CreateDirectory(directory);
+            string temp = Path.Combine(directory, Path.GetFileName(path) + ".tmp-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                using (FileStream stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.None))
+                {
+                    stream.Write(bytes, 0, bytes.Length);
+                }
+                bool moved = false;
+                for (int attempt = 0; attempt < 4 && !moved; attempt++)
+                {
+                    if (MoveFileExW(temp, path, MOVEFILE_REPLACE_EXISTING)) { moved = true; break; }
+                    int code = Marshal.GetLastWin32Error();
+                    // ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION / ERROR_ACCESS_DENIED:
+                    // a concurrent reader may hold the previous file briefly.
+                    if (code != 32 && code != 33 && code != 5) break;
+                    Thread.Sleep(1);
+                }
+                if (!moved)
+                {
+                    if (File.Exists(path))
+                    {
+                        File.Replace(temp, path, null, false);
+                    }
+                    else
+                    {
+                        File.Move(temp, path);
+                    }
+                }
+            }
+            finally
+            {
+                try { if (File.Exists(temp)) File.Delete(temp); } catch (Exception) { }
+            }
+        }
+    }
+
+    internal sealed class DirectLabWorkerHeartbeatRecord
+    {
+        internal int Version;
+        internal int Pid;
+        internal long Seq;
+        internal long TickMs;
+        internal bool Armed;
+    }
+
+    /// <summary>
+    /// Fixed-schema background worker heartbeat published atomically as
+    /// direct-bridge/worker.json while the Direct lab is armed. The compact
+    /// UTF-8 (no BOM) object has exactly version, pid, seq, tick_ms and armed;
+    /// tick_ms is a GetTickCount64 tick and readers require age &lt; 500 ms.
+    /// </summary>
+    internal static class DirectLabWorkerHeartbeat
+    {
+        internal const int Version = 1;
+        internal const int MaxAgeMs = 500;
+        internal const int WriteIntervalMs = 25;
+        internal const int MaxLoopSleepMs = 50;
+        internal const int MaxBytes = 4096;
+        internal const string Prefix = "{\"version\":1,\"pid\":";
+        internal const string SeqMarker = ",\"seq\":";
+        internal const string TickMarker = ",\"tick_ms\":";
+        internal const string Suffix = ",\"armed\":true}";
+
+        internal static byte[] BuildPayload(int pid, long seq, long tickMs)
+        {
+            if (pid <= 0) throw new ArgumentOutOfRangeException("pid");
+            if (seq <= 0) throw new ArgumentOutOfRangeException("seq");
+            if (tickMs < 0) throw new ArgumentOutOfRangeException("tickMs");
+            string json = Prefix + pid.ToString(CultureInfo.InvariantCulture)
+                + SeqMarker + seq.ToString(CultureInfo.InvariantCulture)
+                + TickMarker + tickMs.ToString(CultureInfo.InvariantCulture)
+                + Suffix;
+            return new UTF8Encoding(false).GetBytes(json);
+        }
+
+        internal static bool IsFresh(long tickMs, long nowTickMs)
+        {
+            return tickMs >= 0 && nowTickMs >= tickMs && nowTickMs - tickMs < MaxAgeMs;
+        }
+
+        internal static bool TryValidate(byte[] bytes, long nowTickMs, out DirectLabWorkerHeartbeatRecord record, out string error)
+        {
+            record = null;
+            error = null;
+            if (bytes == null || bytes.Length == 0) { error = "empty_heartbeat"; return false; }
+            if (bytes.Length > MaxBytes) { error = "heartbeat_too_large"; return false; }
+            if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) { error = "bom_not_allowed"; return false; }
+            string text;
+            try { text = new UTF8Encoding(false, true).GetString(bytes); }
+            catch (DecoderFallbackException) { error = "invalid_utf8"; return false; }
+            if (!text.StartsWith(Prefix, StringComparison.Ordinal)) { error = "invalid_heartbeat"; return false; }
+            int pos = Prefix.Length;
+            long pid;
+            if (!TryReadDecimal(text, ref pos, 1, int.MaxValue, out pid)) { error = "invalid_pid"; return false; }
+            if (pos + SeqMarker.Length > text.Length || string.CompareOrdinal(text, pos, SeqMarker, 0, SeqMarker.Length) != 0) { error = "invalid_heartbeat"; return false; }
+            pos += SeqMarker.Length;
+            long seq;
+            if (!TryReadDecimal(text, ref pos, 1, long.MaxValue, out seq)) { error = "invalid_seq"; return false; }
+            if (pos + TickMarker.Length > text.Length || string.CompareOrdinal(text, pos, TickMarker, 0, TickMarker.Length) != 0) { error = "invalid_heartbeat"; return false; }
+            pos += TickMarker.Length;
+            long tickMs;
+            if (!TryReadDecimal(text, ref pos, 0, long.MaxValue, out tickMs)) { error = "invalid_tick"; return false; }
+            string tail = text.Substring(pos);
+            if (tail == ",\"armed\":false}") { error = "not_armed"; return false; }
+            if (!string.Equals(tail, Suffix, StringComparison.Ordinal)) { error = "invalid_heartbeat"; return false; }
+            if (nowTickMs < tickMs) { error = "future_tick"; return false; }
+            if (nowTickMs - tickMs >= MaxAgeMs) { error = "stale_heartbeat"; return false; }
+            record = new DirectLabWorkerHeartbeatRecord
+            {
+                Version = Version,
+                Pid = (int)pid,
+                Seq = seq,
+                TickMs = tickMs,
+                Armed = true
+            };
+            return true;
+        }
+
+        private static bool TryReadDecimal(string text, ref int pos, long min, long max, out long value)
+        {
+            value = 0;
+            int start = pos;
+            if (pos >= text.Length || text[pos] < '0' || text[pos] > '9') return false;
+            if (text[pos] == '0' && pos + 1 < text.Length && text[pos + 1] >= '0' && text[pos + 1] <= '9') return false;
+            while (pos < text.Length && text[pos] >= '0' && text[pos] <= '9')
+            {
+                int digit = text[pos] - '0';
+                if (value > (max - digit) / 10) return false;
+                value = value * 10 + digit;
+                pos++;
+            }
+            if (pos == start || value < min || value > max)
+            {
+                value = 0;
+                return false;
+            }
+            return true;
         }
     }
 

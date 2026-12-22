@@ -1502,6 +1502,54 @@ class CallbackAndInjectionTests(unittest.TestCase):
         self.assertEqual(obs3["foreground"]["windows"], "unknown")
         self.assertNotIn(SECRET_SSID, json.dumps(obs3))
 
+    def test_activity_override_is_explicit_and_keeps_visibility_diagnostic(self) -> None:
+        win = copy.deepcopy(WINDOWS)
+        win["foreground"] = {"status": "ok", "state": "background"}
+
+        def active(context: dict[str, Any]) -> dict[str, Any]:
+            return {"status": "observed", "state": "active"}
+
+        def background(context: dict[str, Any]) -> dict[str, Any]:
+            return {"status": "observed", "state": "background"}
+
+        collector, _, _ = make_collector(
+            windows=win,
+            foreground_observers={"android": background, "windows": background},
+            activity_observers={"android": active, "windows": active},
+            authorization_id="lease-act",
+        )
+        obs = collector.collect("preflight")
+        self.assertEqual(obs["activity"], {
+            "status": "observed", "android": "active", "windows": "active",
+            "evidence": "explicit",
+        })
+        self.assertEqual(obs["foreground"], {
+            "status": "observed", "android": "background", "windows": "background",
+        })
+        checks = checks_by_name(dw._evaluate_preflight(obs, "lease-act", 0))
+        self.assertEqual(checks["activity"]["status"], "pass")
+        self.assertNotIn("foreground", checks)
+        self.assertTrue(obs["app_eligibility"]["eligible"])
+
+        inactive = lambda ctx: {"status": "observed", "state": "inactive"}
+        collector2, _, _ = make_collector(
+            windows=win,
+            activity_observers={"android": active, "windows": inactive},
+            authorization_id="lease-act",
+        )
+        obs2 = collector2.collect("preflight")
+        checks2 = checks_by_name(dw._evaluate_preflight(obs2, "lease-act", 0))
+        self.assertEqual(checks2["activity"]["reason"], "worker_inactive:windows")
+        self.assertFalse(obs2["app_eligibility"]["eligible"])
+
+        # Legacy non-lab diagnostics without activity observers are unchanged.
+        collector3, _, _ = make_collector(authorization_id="lease-legacy")
+        obs3 = collector3.collect("preflight")
+        self.assertNotIn("activity", obs3)
+        checks3 = checks_by_name(dw._evaluate_preflight(obs3, "lease-legacy", 0))
+        self.assertEqual(checks3["foreground"]["status"], "pass")
+        self.assertNotIn("activity", checks3)
+
     def test_vpn_policy_evidence_is_strict(self) -> None:
         cases = [
             (True, "unknown"),
