@@ -15,7 +15,7 @@ def measure(serial, pid):
     previous = (0, 0)
     try:
         manager.start()
-        if not manager.wait_ready(7):
+        if not manager.wait_ready(39):
             raise RuntimeError(manager.failure_reason or "monitor_not_ready")
         deadline = time.monotonic() + 20
         while len(paired) < 100:

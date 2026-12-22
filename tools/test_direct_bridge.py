@@ -3252,6 +3252,32 @@ class TestRealTransportsOffline(BridgeTestBase):
             db.AndroidRunAsBridgeTransport(clock=None)
         self.assertEqual(caught.exception.code, "android_clock_invalid")
 
+    def test_warm_host_requires_exact_ready_marker_before_any_request(self):
+        from direct_fast_monitor import DIRECT_LAB_FOREGROUND_APP
+        for line in ("tcp-ready\n", "tcp-ready-extra\n", None):
+            with self.subTest(line=line):
+                proc = FakeProcess([], {}, lambda req: make_reply(req, "ready", "ok"))
+                transport = db.WindowsDirectBridgeTransport(
+                    popen_factory=lambda *a, **k: proc, foreground_pid=1234,
+                    foreground_app_path=DIRECT_LAB_FOREGROUND_APP, verify_association=True)
+                self.addCleanup(transport.close)
+                transport.begin_tcp_baseline()
+                with self.assertRaises(db.BridgeTransportError):
+                    transport.transact(self.windows_request(issued_ms=4242), timeout_s=.2)
+                self.assertEqual(proc.requests, [])
+                if line is not None:
+                    proc.stdout.push(line)
+                if line == "tcp-ready\n":
+                    transport.finish_tcp_baseline(.2)
+                    self.assertTrue(transport._baseline_ready)
+                    with self.assertRaises(db.BridgeTransportError):
+                        transport.finish_tcp_baseline(.2)
+                else:
+                    with self.assertRaises(db.BridgeTransportError):
+                        transport.finish_tcp_baseline(.05)
+                    self.assertFalse(transport._baseline_ready)
+                transport.close()
+
     def test_windows_transport_args_stdin_stdout_lines_and_wire_validation(self):
         created = []
         requests_seen = []

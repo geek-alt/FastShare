@@ -340,12 +340,14 @@ class DirectLabTrial:
         windows_peer_id: str,
         windows_foreground_pid: int,
         windows_foreground_app_path: str | Path,
+        warm_windows: WindowsDirectBridgeTransport | None = None,
         bridge_policy: BridgePolicy | None = None,
         watchdog_policy: WatchdogPolicy | None = None,
         cancel_event: Any = None,
     ) -> None:
         self.manager = manager
         self.provider = provider
+        self._warm_windows = warm_windows
         self.liveness_observer = liveness_observer
         self.restoration_observer = restoration_observer
         self.lease = lease
@@ -641,7 +643,10 @@ class DirectLabTrial:
             adb_path=self.adb_path, serial=self.serial, lab_apk_path=self.lab_apk_path,
         )
         self._transports["android"] = android
-        windows = WindowsDirectBridgeTransport(
+        if self._warm_windows is not None:
+            _require(getattr(self._warm_windows, "_baseline_ready", False) is True,
+                     "windows_baseline_pending")
+        windows = self._warm_windows or WindowsDirectBridgeTransport(
             foreground_pid=self.windows_foreground_pid,
             foreground_app_path=DIRECT_LAB_FOREGROUND_APP,
             verify_association=True,
@@ -896,6 +901,7 @@ def run_direct_lab_trial(
     windows_peer_id: str,
     windows_foreground_pid: int,
     windows_foreground_app_path: str | Path,
+    warm_windows: WindowsDirectBridgeTransport | None = None,
     bridge_policy: BridgePolicy | None = None,
     watchdog_policy: WatchdogPolicy | None = None,
     cancel_event: Any = None,
@@ -917,6 +923,7 @@ def run_direct_lab_trial(
         windows_peer_id=windows_peer_id,
         windows_foreground_pid=windows_foreground_pid,
         windows_foreground_app_path=windows_foreground_app_path,
+        warm_windows=warm_windows,
         bridge_policy=bridge_policy,
         watchdog_policy=watchdog_policy,
         cancel_event=cancel_event,

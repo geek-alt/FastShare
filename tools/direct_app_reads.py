@@ -337,6 +337,25 @@ class AppStreams(PreservationStreams):
             result["start_host"] = start_host
             return result, raw
 
+    def read_idle_tcp(self):
+        """Use only the existing TCP stream during pre-qualification warm-up."""
+        with self.lock:
+            if self.closed:
+                raise RuntimeError("android_reader_closed")
+            try:
+                begin = time.perf_counter()
+                stream = self.streams["tcp_ss"]
+                stream.stdin.write("\n")
+                stream.stdin.flush()
+                start, end, text = self.pool.submit(self._read, stream).result(timeout=.1)
+                if start <= self.last or end-start > .100001 or time.perf_counter()-begin > .1:
+                    raise RuntimeError("android_collection_too_slow")
+                self.last = start
+                return text
+            except BaseException:
+                self.close()
+                raise
+
     def __call__(self):
         with self.lock:
             if self.closed:

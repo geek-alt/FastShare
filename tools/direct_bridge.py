@@ -1137,6 +1137,29 @@ class WindowsDirectBridgeTransport:
         finally:
             sink.put(("eof", None))
 
+    def begin_tcp_baseline(self):
+        """Start the one-shot lab host before radio preparation."""
+        with self._lock:
+            if (self._process is not None or "--verify-association" not in self._host_args
+                    or "--foreground-pid" not in self._host_args):
+                raise BridgeTransportError("windows_baseline_invalid")
+            self._host_args.append("--warm-tcp-30")
+            self._ensure_started_locked()
+            self._baseline_ready = False
+
+    def finish_tcp_baseline(self, timeout_s=6.0):
+        with self._lock:
+            if getattr(self, "_baseline_ready", None) is not False:
+                raise BridgeTransportError("windows_baseline_invalid")
+            try:
+                reply = self._lines.get(timeout=timeout_s)
+            except queue.Empty:
+                reply = None
+            if reply != ("line", "tcp-ready\n") or self._process.poll() is not None:
+                self._broken = True
+                raise BridgeTransportError("windows_baseline_failed")
+            self._baseline_ready = True
+
     def _ensure_started_locked(self) -> None:
         if self._closed:
             raise BridgeTransportError("windows_transport_closed")
@@ -1190,6 +1213,8 @@ class WindowsDirectBridgeTransport:
         except (TypeError, ValueError):
             raise BridgeTransportError("windows_request_not_serializable") from None
         with self._lock:
+            if "--warm-tcp-30" in self._host_args and not getattr(self, "_baseline_ready", False):
+                raise BridgeTransportError("windows_baseline_pending")
             self._ensure_started_locked()
             try:
                 self._process.stdin.write(line)

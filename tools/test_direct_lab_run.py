@@ -443,6 +443,7 @@ class OperatorConsoleTests(unittest.TestCase):
 
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
+        self.host = self.stack.enter_context(mock.patch.object(direct_lab_run, "WindowsDirectBridgeTransport")).return_value
         self.stack.enter_context(
             mock.patch.object(
                 direct_lab_run, "calibrated_monitor", side_effect=self._calibrated
@@ -637,6 +638,10 @@ class OperatorConsoleTests(unittest.TestCase):
         self.assertEqual(len(self.trial_calls), 1)
         trial_kwargs = self.trial_calls[0]
         self.assertIs(trial_kwargs["manager"], manager)
+        self.assertIs(trial_kwargs["warm_windows"], self.host)
+        self.host.begin_tcp_baseline.assert_called_once()
+        self.host.finish_tcp_baseline.assert_called_once()
+        self.assertEqual(provider.kwargs["tcp_warmup_s"], 30.0)
         self.assertIs(trial_kwargs["provider"], provider)
         self.assertIs(trial_kwargs["liveness_observer"], gate)
         self.assertIs(trial_kwargs["restoration_observer"], observer)

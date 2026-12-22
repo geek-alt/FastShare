@@ -107,6 +107,12 @@ The verified receiver can query `timing SESSION` before closing. Both durations 
 
 For each interval, decimal MB/s = `bytes × 1000 / nanoseconds`. The original `done` duration also includes setup and the wait for approval. A missing timing result leaves the verified receipt intact. At the 80 MB/s target, the entire 10,000,000-byte configuration allowance lasts 125 ms. A short test cannot establish sustained speed.
 
+### Running one generated-file trial
+
+Run `python tools/direct_lab_run.py` from the repository with both lab apps open. Select the saved OS pairing and review the connection, generated file and internet-check permissions separately. Arm the lab in Windows FastShare and return to it after the prompts. Leave both apps in front. The console cannot approve the apps’ local prompts.
+
+The launcher observes existing TCP sessions for 30 seconds before allowing the internet probe. Each device must have at least one connection present throughout. It freezes every surviving connection and requires them all through cleanup. The Windows passive monitor and connection host warm up alongside the paired collector. Rebuild both Windows helpers together when updating the launcher. A missing readiness signal stops the trial before a radio command.
+
 ### What the supervisor checks
 
 | Stage | Evidence | Failure behavior |
@@ -114,7 +120,7 @@ For each interval, decimal MB/s = `bytes × 1000 / nanoseconds`. The original `d
 | [Peer selection](../tools/direct_selection.py) | The operator confirms the OS pairing and chooses a one-time label. The supervisor checks the USB serial and exact paired Windows association endpoint again before use. | A missing, changed, expired or reused selection stops setup. |
 | [Preservation](../tools/direct_preservation_live.py) | Both station associations, Windows per-interface connectivity, validated Wi-Fi, default routes, VPN, existing TCP connections, cellular counters, foreground ownership, thermal state, Location and grants. | An unknown value blocks the trial. A cached observation keeps its original age. |
 | [Internet check](../tools/direct_bounded_probe.py) | Separate operator approval allows DNS and one TCP connection to `www.microsoft.com:443` per check through the normal Windows route. No application data is sent. | The callback requires both devices’ Wi-Fi and VPN evidence. Its private record limits the approval to 60 seconds and four checks per second across retries. |
-| [Qualification](../tools/direct_qualification.py) | 100 consecutive native sample pairs and 100 distinct platform observations, after at least two seconds of TCP warm-up. | Each native sample must be collected within 100 ms. The older member of each pair must be younger than 500 ms, with p99 at most 250 ms. |
+| [Qualification](../tools/direct_qualification.py) | 100 consecutive native sample pairs and 100 distinct platform observations, after the 30-second supervised lab TCP baseline. | Each native sample must be collected within 100 ms. The older member of each pair must be younger than 500 ms, with p99 at most 250 ms. |
 | [Association and file](../tools/direct_file_live.py) | A radio lease, separate file consent, foreground approvals, fresh group membership, correct peer routes and matching temporary pins. | A failed observation or lost approval stops the attempt. No retries over LAN. |
 
 On Android the system-wide default may be Wi-Fi while a VPN serves the lab app. For this case the supervisor checks two routing-table lookups for the app UID, matches the chosen tunnel against a single validated VPN, and requires that VPN to declare the validated Wi-Fi network as its only underlying network. The route lookups send no packets. A separate fresh sample from the foreground app must confirm its default VPN and route set.

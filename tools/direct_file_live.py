@@ -30,6 +30,7 @@ def calibrated_monitor(*, adb_path, serial, windows_pid):
         adb_path=adb_path, android_serial=serial, interval_ms=25, windows_interval_ms=75,
         # Six minutes of samples at 75 ms covers warm-up and a 180 s lease.
         windows_samples=4800,
+        windows_policy=FastMonitorPolicy(startup_timeout_ms=38000, clock_uncertainty_ms=20),
         policy=FastMonitorPolicy(startup_timeout_ms=6000, clock_uncertainty_ms=20),
         windows_foreground_pid=windows_pid, windows_foreground_app_path=DIRECT_LAB_FOREGROUND_APP,
         windows_verify_association=True, android_builtin_read=True)
@@ -79,11 +80,17 @@ class LabVpnPolicy:
         if context.get("platform") != "android":
             return {"status": "unknown"}
         sample = self.guard.current_sample()
-        if (sample and sample[0] == self.last and self.guard.healthy
-                and 0 <= time.monotonic()-sample[1] < .25):
+        # Leave time for the provider to validate the original timestamp.
+        # Only a newly published proof can replace a near-expiry frame.
+        age = time.monotonic() - sample[1] if sample else None
+        if (sample and sample[0] >= self.last and self.guard.healthy
+                and 0 <= age < .25 and (sample[0] == self.last or age >= .190)):
             # The Android collector ticks every 100 ms. Allow one full tick
             # plus the 50 ms publisher interval within the 200 ms callback.
-            sample = self.guard.wait_for_next_sample(self.last, .150)
+            previous = sample[0]
+            sample = self.guard.wait_for_next_sample(previous, .150)
+            if sample and sample[0] <= previous:
+                return {"status": "unknown"}
         if (not sample or not self.guard.healthy
                 or sample[0] <= self.last or not 0 <= time.monotonic()-sample[1] < .25):
             return {"status": "unknown"}

@@ -33,10 +33,13 @@ namespace FastShare.WiFiDirect.Windows.Passive
                 using (NativeWindowsAssociationProvider associationProvider = verifyAssociation ? new NativeWindowsAssociationProvider() : null)
                 {
                     // Match the connection guardian: freeze only TCP controls
-                    // that survive the full two-second idle observation.
+                    // that survive the full idle observation.
                     if (verifyAssociation)
                     {
-                        if (!source.WarmupPersistentControls(8, null)) return 1;
+                        bool lab = foregroundSelection != null && string.Equals(
+                            Path.GetFileName(Path.GetDirectoryName(foregroundSelection.ImagePath)),
+                            "bin-direct-file", StringComparison.OrdinalIgnoreCase);
+                        if (!source.WarmupPersistentControls(lab ? 120 : 8, null)) return 1;
                         // Initial WLAN/COM setup takes place before timed sampling.
                         // Validate all baseline values; a failed check is terminal.
                         PassiveRawObservation baseline = source.Capture();

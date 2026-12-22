@@ -447,6 +447,15 @@ class ConfigAndParseTests(unittest.TestCase):
 
 
 class AppStreamsIntegrationTests(AppStreamsFixture):
+    def test_idle_tcp_only_reads_the_existing_tcp_pipe(self):
+        controller = FakeAdb()
+        with patch.object(subprocess, "check_output", side_effect=controller.check_output), \
+                patch.object(subprocess, "Popen", side_effect=controller.popen):
+            with reads.AppStreams(ADB, SERIAL, make_policy()) as streams:
+                self.assertEqual(streams.read_idle_tcp().strip(), "tcp-text")
+                self.assertEqual(controller.platform_process.triggers, 0)
+                self.assertGreater(streams.last, 0)
+
     def test_enter_verifies_serial_package_uid_and_spawns_one_persistent_platform(self):
         controller = FakeAdb()
         with patch.object(subprocess, "check_output", side_effect=controller.check_output), \

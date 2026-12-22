@@ -24,7 +24,7 @@ import direct_lab_trial
 from direct_lab_trial import run_direct_lab_trial
 from direct_app_reads import AppStreams
 from direct_bounded_probe import ProbeAuthorization, authorized_bounded_probe
-from direct_bridge import BridgeAuthorization, validate_usb_serial
+from direct_bridge import BridgeAuthorization, WindowsDirectBridgeTransport, validate_usb_serial
 from direct_fast_monitor import DIRECT_LAB_FOREGROUND_APP
 from direct_file_live import LabVpnPolicy, calibrated_monitor
 from direct_file_session import FileConsent
@@ -56,7 +56,7 @@ FILE_SIZE = 65536
 FOREGROUND_PROMPT = "Switch to the Windows FastShare lab and keep both apps in front now"
 FOREGROUND_TIMEOUT_S = 20.0
 CONSENT_WINDOW_S = 180.0
-MONITOR_READY_TIMEOUT_S = 10.0
+MONITOR_READY_TIMEOUT_S = 39.0
 PROVIDER_READY_TIMEOUT_S = 15.0
 ISSUER = "direct-lab-run"
 
@@ -370,6 +370,7 @@ def run(input_fn=None, output_fn=None):
     provider = None
     observer = None
     streams = None
+    windows = None
     try:
         manager = calibrated_monitor(adb_path=adb_path, serial=serial, windows_pid=pid)
         policy = LabVpnPolicy(manager, serial=serial, adb_path=adb_path)
@@ -396,6 +397,7 @@ def run(input_fn=None, output_fn=None):
             adb_path=adb_path,
             android_serial=serial,
             android_reader=streams,
+            tcp_warmup_s=30.0,
             windows_foreground_pid=pid,
             windows_foreground_app_path=DIRECT_LAB_FOREGROUND_APP,
             android_vpn_policy_observer=policy,
@@ -406,16 +408,23 @@ def run(input_fn=None, output_fn=None):
         )
         holder["provider"] = provider
 
+        windows = WindowsDirectBridgeTransport(foreground_pid=pid,
+            foreground_app_path=DIRECT_LAB_FOREGROUND_APP, verify_association=True)
+        windows.begin_tcp_baseline()
         manager.start()
-        _require(manager.wait_ready(MONITOR_READY_TIMEOUT_S) is True, "monitor_not_ready")
         streams.__enter__()
         provider.start()
+        if not manager.wait_ready(MONITOR_READY_TIMEOUT_S):
+            raise LabRunError("monitor_not_ready:" + _safe_error_code(
+                RuntimeError(manager.failure_reason), "startup_failed"))
+        windows.finish_tcp_baseline()
         _require(provider.wait_ready(PROVIDER_READY_TIMEOUT_S) is True, "provider_not_ready")
         _require(passive_readiness_ok(manager, provider) is True, "passive_readiness_unverified")
         gated.arm(authorized_bounded_probe(probe_authorization))
 
         return run_direct_lab_trial(
             manager=manager,
+            warm_windows=windows,
             provider=provider,
             liveness_observer=gated,
             restoration_observer=observer,
@@ -432,6 +441,7 @@ def run(input_fn=None, output_fn=None):
             windows_foreground_app_path=DIRECT_LAB_FOREGROUND_APP,
         )
     finally:
+        _close_best_effort(windows)
         _close_best_effort(provider)
         _close_best_effort(manager)
         _close_best_effort(observer)

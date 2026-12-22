@@ -2114,6 +2114,7 @@ class PreservationLiveProvider:
         callback_timeout_s: float = DEFAULT_CALLBACK_TIMEOUT_S,
         android_read_timeout_s: float = DEFAULT_ANDROID_READ_TIMEOUT_S,
         tcp_warmup_samples: int = DEFAULT_TCP_WARMUP_SAMPLES,
+        tcp_warmup_s: float = MIN_WARMUP_S,
         expected_windows_location: str = "on",
         expected_android_location: str = "on",
         windows_foreground_pid: int | None = None,
@@ -2210,6 +2211,9 @@ class PreservationLiveProvider:
         self._max_wait_s = float(max_wait_s)
         self._callback_timeout_s = float(callback_timeout_s)
         self._android_read_timeout_s = float(android_read_timeout_s)
+        if type(tcp_warmup_s) not in (int, float) or not MIN_WARMUP_S <= tcp_warmup_s <= 30:
+            raise PreservationConfigError("tcp_warmup_duration_invalid")
+        self._tcp_warmup_s = float(tcp_warmup_s)
         self._tcp_warmup_samples = int(tcp_warmup_samples)
         self._expected_windows_location = expected_windows_location
         self._expected_android_location = expected_android_location
@@ -2374,6 +2378,8 @@ class PreservationLiveProvider:
             while True:
                 if self._closed:
                     return False
+                if self._last_cycle_error == "tcp_warmup_failed":
+                    return False
                 snap = self._snapshot
                 if snap is not None and self._snapshot_fresh(snap):
                     if snap.get("tcp_frozen"):
@@ -2391,7 +2397,34 @@ class PreservationLiveProvider:
 
     # -- sampler -----------------------------------------------------------
 
+    def _warm_idle_tcp(self) -> None:
+        # No snapshots, approval, probes or radio activity during selection.
+        # The first full collection must still verify the frozen sets.
+        read = getattr(self._android_reader, "read_idle_tcp", None)
+        if self._tcp_warmup_s <= MIN_WARMUP_S or not callable(read) or self._windows_native is None:
+            return
+        while not self._stop_event.is_set():
+            started = time.perf_counter()
+            android = lc.parse_android_tcp_ss(read(), self._refs)
+            windows = lc._normalize_windows_tcp({"tcp": self._windows_native._read_tcp()}, self._refs)
+            if (time.perf_counter() - started > .100 or android.get("status") != "ok"
+                    or windows.get("status") != "ok"):
+                raise RuntimeError("tcp_warmup_read_failed")
+            result = self._update_tcp_controls({"tcp": android}, {"tcp": windows})
+            if result.get("persistent") is True:
+                return
+            if result.get("reason") != "tcp_controls_warming":
+                raise RuntimeError("tcp_warmup_failed")
+            self._stop_event.wait(max(0, .250 - (time.perf_counter() - started)))
+
     def _sampler_main(self) -> None:
+        try:
+            self._warm_idle_tcp()
+        except Exception:
+            with self._cond:
+                self._last_cycle_error = "tcp_warmup_failed"
+                self._cond.notify_all()
+            return
         while not self._stop_event.is_set():
             try:
                 self._run_cycle()
@@ -2843,7 +2876,7 @@ class PreservationLiveProvider:
                     self._tcp_failed = "tcp_controls_unstable"
                     self._tcp_candidates = None
                 elif (self._tcp_warmup_count >= self._tcp_warmup_samples
-                      and warmup_elapsed + 1e-9 >= MIN_WARMUP_S):
+                      and warmup_elapsed + 1e-9 >= self._tcp_warmup_s):
                     self._tcp_frozen = {p: set(self._tcp_candidates[p]) for p in PLATFORMS}
                     self._tcp_candidates = None
             if self._tcp_failed is not None:
@@ -3196,7 +3229,7 @@ class PreservationLiveProvider:
                 "max_collection_ms": MAX_COLLECTION_MS,
             },
             "warmup": {
-                "required_s": MIN_WARMUP_S,
+                "required_s": self._tcp_warmup_s,
                 "elapsed_s": round(self._warmup_elapsed_s(), 3),
             },
             "run_id": self._run_id,
@@ -3450,7 +3483,7 @@ class PreservationLiveProvider:
                 tcp_status = {"status": "frozen", "counts": {p: len(self._tcp_frozen[p]) for p in PLATFORMS}}
             else:
                 tcp_status = {"status": "warming", "samples": self._tcp_warmup_count,
-                              "elapsed_s": round(warmup_elapsed, 3), "required_s": MIN_WARMUP_S}
+                              "elapsed_s": round(warmup_elapsed, 3), "required_s": self._tcp_warmup_s}
         with self._ap_lock:
             ap_status = {
                 p: {
@@ -3478,7 +3511,7 @@ class PreservationLiveProvider:
             "last_android_frame": last_frame,
             "last_unavailable_reason": last_unavailable,
             "collection_bound_ms": MAX_COLLECTION_MS,
-            "min_warmup_s": MIN_WARMUP_S,
+            "min_warmup_s": self._tcp_warmup_s,
             "warmup_elapsed_ms": int(round(warmup_elapsed * 1000.0)),
             "timing_policy": "distinct_frames_start_of_collection_only",
             "last_cycle_error": self._last_cycle_error,

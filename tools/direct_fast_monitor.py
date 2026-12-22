@@ -1338,6 +1338,7 @@ def build_fast_monitor(
     adb_path: str = "adb",
     interval_ms: int = DEFAULT_INTERVAL_MS,
     windows_samples: int = 2000,
+    windows_policy: FastMonitorPolicy | None = None,
     windows_interval_ms: int = DEFAULT_INTERVAL_MS,
     windows_monitor_path: str | Path | None = None,
     windows_foreground_pid: int | None = None,
@@ -1376,7 +1377,7 @@ def build_fast_monitor(
             popen_factory=windows_popen_factory,
             host_clock_ms=host_clock_ms,
         ),
-        policy=policy,
+        policy=windows_policy or policy,
         host_clock_ms=host_clock_ms,
     )
     return FastMonitorManager({"android": android_guard, "windows": windows_guard})

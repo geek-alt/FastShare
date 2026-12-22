@@ -754,6 +754,21 @@ class PreservationProviderTests(ProviderFixtureBase):
 
 
 class PhysicalRunRegressionTests(ProviderFixtureBase):
+    def test_lab_intersects_controls_for_thirty_seconds_and_never_replaces(self):
+        provider = self.make(tcp_warmup_s=30.0)
+        self.provider = provider
+        def read(*names):
+            return {"tcp": {"status": "ok", "sessions": list(names)}}
+        for moment in (0, 2, 27):
+            self.clock.advance(moment)
+            result = provider._update_tcp_controls(read("a", "short"), read("w"))
+            self.assertEqual(result["status"], "unknown")
+        self.clock.advance(1)
+        result = provider._update_tcp_controls(read("a"), read("w", "new"))
+        self.assertEqual(result["by_platform"], {"android": ["a"], "windows": ["w"]})
+        result = provider._update_tcp_controls(read("a"), read("new"))
+        self.assertEqual(result["reason"], "tcp_control_lost")
+
     def test_two_second_warmup_enforced_before_tcp_freeze(self):
         provider = self.make()
         self.provider = provider
