@@ -1,6 +1,7 @@
 """Strict passive lab-UID app VPN route reconciliation tests (offline only)."""
 import copy
 import json
+import re
 import subprocess
 import sys
 import time
@@ -19,6 +20,16 @@ import test_direct_preservation_live as fixture
 
 UID = "10708"
 OTHER_UID = "10799"
+# Test-only deterministic salts injected through the existing OpaqueRefs
+# dependency so opaque references cannot randomly contain a secret substring.
+TEST_ONLY_OPAQUE_REF_KEY = bytes.fromhex("11" * 32)
+TEST_ONLY_WIFI_KEY = bytes.fromhex("22" * 32)
+OPAQUE_REF_PREFIXES = ("if", "gw", "gws", "tcp", "rt", "ap", "res", "pair", "vrt")
+OPAQUE_REF_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:" + "|".join(OPAQUE_REF_PREFIXES)
+    + r")_[0-9a-f]{24}(?![0-9a-f])"
+)
+
 VALID_ROUTES = (
     "1.1.1.1 dev tun0 table 1051 src 10.2.0.2 uid 10708 \n"
     "    cache\n"
@@ -108,7 +119,10 @@ class UidProviderFixture(unittest.TestCase):
         overrides.setdefault("clock", self.clock.monotonic)
         if "android_vpn_policy_observer" not in overrides:
             overrides["android_vpn_policy_observer"] = FreshProof(self.clock)
-        return fixture.make_provider(self.android, self.windows, **overrides)
+        provider = fixture.make_provider(self.android, self.windows, **overrides)
+        provider._refs = dpl.OpaqueRefs(key=TEST_ONLY_OPAQUE_REF_KEY)
+        provider._wifi_key = TEST_ONLY_WIFI_KEY
+        return provider
 
     def start(self, **overrides):
         provider = self.make(**overrides)
@@ -462,6 +476,32 @@ class LabVpnPolicyTests(unittest.TestCase):
 
 
 class UidReconciliationTests(UidProviderFixture):
+    def assert_no_secret_disclosure(self, blob, secrets):
+        # Only fully validated salted opaque-reference tokens may be excluded.
+        # Malformed tokens, raw fields and embedded log text remain checked.
+        tokens = OPAQUE_REF_RE.findall(blob)
+        for token in tokens:
+            self.assertIsNotNone(OPAQUE_REF_RE.fullmatch(token), token)
+        scrubbed = OPAQUE_REF_RE.sub("<opaque-ref>", blob)
+        for secret in secrets:
+            self.assertNotIn(secret, scrubbed)
+        return tokens
+
+    def test_redaction_assertion_rejects_raw_uid_field_and_embedded_log_text(self):
+        valid_token = "tcp_ab10708a0123456789abcdef"
+        self.assertIn(UID, valid_token)
+        self.assertIn(valid_token, json.dumps({"opaque": valid_token}))
+        self.assert_no_secret_disclosure(json.dumps({"opaque": valid_token}), (UID,))
+        for leaked in (
+            json.dumps({"uid": UID}),
+            json.dumps({"android_reason": "log uid=" + UID}),
+            json.dumps({"note": "tcp_" + UID}),
+            json.dumps({"note": valid_token + UID}),
+        ):
+            with self.subTest(leaked=leaked):
+                with self.assertRaises(AssertionError):
+                    self.assert_no_secret_disclosure(leaked, (UID,))
+
     def test_system_wifi_default_with_valid_app_vpn_reconciles(self):
         provider = self.start()
         obs = provider("preflight")
@@ -481,10 +521,13 @@ class UidReconciliationTests(UidProviderFixture):
         self.assertNotEqual(android_routes["vpn_route_id"], android_routes["default_route_id"])
         self.assertEqual(obs["vpn"]["android_vpn_route_id"], android_routes["vpn_route_id"])
         blob = json.dumps(obs) + json.dumps(provider.report())
-        for secret in (UID, "tun0", "10.2.0.2", "1051", "1.1.1.1", "208.67.222.222",
-                       fixture.SECRET_SSID, fixture.SECRET_BSSID, fixture.SECRET_IP,
-                       fixture.SECRET_VPN_GATEWAY, fixture.SECRET_GATEWAY):
-            self.assertNotIn(secret, blob)
+        tokens = self.assert_no_secret_disclosure(
+            blob,
+            (UID, "tun0", "10.2.0.2", "1051", "1.1.1.1", "208.67.222.222",
+             fixture.SECRET_SSID, fixture.SECRET_BSSID, fixture.SECRET_IP,
+             fixture.SECRET_VPN_GATEWAY, fixture.SECRET_GATEWAY),
+        )
+        self.assertTrue(tokens)
         # Same route/system identity stays stable on a later fresh observation.
         second = provider("during")
         self.assertTrue(second["fresh"])
