@@ -88,6 +88,14 @@ const CONNECT_TIMEOUT: Duration = Duration::from_millis(400);
 const HANDSHAKE_IO_TIMEOUT: Duration = Duration::from_millis(300);
 const TRANSFER_READ_POLL: Duration = Duration::from_millis(100);
 
+/// Optional selected single-file binding: the exact portable original
+/// basename and the exact expected 32-byte SHA-256 of the file content.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectedFile {
+    pub name: String,
+    pub sha256: [u8; 32],
+}
+
 /// One real file attempt over a direct route. `path` is the source regular
 /// file when `send`, or the destination directory when receiving.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,7 +173,29 @@ impl FileTrial {
         hooks: Arc<dyn FileHooks + Send + Sync>,
     ) -> Result<FileReport> {
         let probe = |route: &Route| probe_os_selected_source(route);
-        self.run_inner(identity, lease, hooks, cfg!(test), &probe)
+        self.run_inner(identity, lease, hooks, cfg!(test), &probe, None)
+    }
+
+    /// Run an optional selected single-file attempt. The sender binds the
+    /// exact portable source basename and content SHA-256 before any socket
+    /// I/O; the receiver requires the exact same offer name and size, explicit
+    /// local approval, and the expected digest before success or receipt.
+    pub fn run_selected<F: FnOnce([u8; 16], usize) -> bool + Send>(
+        self,
+        identity: Identity,
+        lease: &Lease<F>,
+        hooks: Arc<dyn FileHooks + Send + Sync>,
+        selected: SelectedFile,
+    ) -> Result<FileReport> {
+        let probe = |route: &Route| probe_os_selected_source(route);
+        self.run_inner(
+            identity,
+            lease,
+            hooks,
+            cfg!(test),
+            &probe,
+            Some(selected),
+        )
     }
 
     #[cfg(test)]
@@ -176,7 +206,7 @@ impl FileTrial {
         hooks: Arc<dyn FileHooks + Send + Sync>,
         probe: &(dyn Fn(&Route) -> Result<Ipv4Addr> + Sync),
     ) -> Result<FileReport> {
-        self.run_inner(identity, lease, hooks, true, probe)
+        self.run_inner(identity, lease, hooks, true, probe, None)
     }
 
     fn run_inner<F: FnOnce([u8; 16], usize) -> bool + Send>(
@@ -186,6 +216,7 @@ impl FileTrial {
         hooks: Arc<dyn FileHooks + Send + Sync>,
         allow_loopback: bool,
         probe: &(dyn Fn(&Route) -> Result<Ipv4Addr> + Sync),
+        selected: Option<SelectedFile>,
     ) -> Result<FileReport> {
         let started = Instant::now();
         let r = self.route;
@@ -218,6 +249,9 @@ impl FileTrial {
         let active = || ok();
         ensure!(active(), "trial revoked before file validation");
         validate_path(&self)?;
+        if let Some(selected) = selected.as_ref() {
+            validate_selected(&self, selected)?;
+        }
 
         // Same-process OS-selected source must match before any TCP bind/connect.
         ensure!(active(), "trial revoked before bind/connect");
@@ -284,7 +318,13 @@ impl FileTrial {
                     }
                 }
             });
-            let inner = self.exchange(identity, stream, exchange_active_ref, Arc::clone(&hooks));
+            let inner = self.exchange(
+                identity,
+                stream,
+                exchange_active_ref,
+                Arc::clone(&hooks),
+                selected.as_ref(),
+            );
             let _ = tx.send(());
             let watchdog_result = watchdog
                 .join()
@@ -325,6 +365,7 @@ impl FileTrial {
         stream: TcpStream,
         exchange_active: &(dyn Fn() -> bool + Sync),
         hooks: Arc<dyn FileHooks + Send + Sync>,
+        selected: Option<&SelectedFile>,
     ) -> Result<([u8; 32], String, Option<ReceiverPhaseState>)> {
         stream.set_read_timeout(Some(HANDSHAKE_IO_TIMEOUT))?;
         stream.set_write_timeout(Some(HANDSHAKE_IO_TIMEOUT))?;
@@ -358,7 +399,12 @@ impl FileTrial {
                 active: exchange_active,
             };
             if self.send {
-                let config = SendConfig::default();
+                let mut config = SendConfig::default();
+                if let Some(selected) = selected {
+                    // The manifest and signed receipt keep the exact original
+                    // selected basename.
+                    config.relative_names = Some(vec![selected.name.clone()]);
+                }
                 let progress_hooks = Arc::clone(&hooks);
                 ftx_core::with_progress(
                     move |done, total| progress_hooks.progress(done, total),
@@ -369,14 +415,20 @@ impl FileTrial {
             } else {
                 let config = ReceiveConfig::default();
                 let expected = self.bytes;
+                let selected_name: Option<String> =
+                    selected.map(|selected| selected.name.clone());
                 let approve_hooks = Arc::clone(&hooks);
                 let progress_hooks = Arc::clone(&hooks);
                 let approve_phase = Rc::clone(&receiver_phase);
                 let payload_phase = Rc::clone(&receiver_phase);
                 ftx_core::with_offer_consent(
                     move |name, count, total| {
-                        let approved =
-                            count == 1 && total == expected && approve_hooks.approve(name, total);
+                        let offered = count == 1
+                            && total == expected
+                            && selected_name
+                                .as_deref()
+                                .map_or(true, |selected| name == selected);
+                        let approved = offered && approve_hooks.approve(name, total);
                         if approved {
                             approve_phase.borrow_mut().approval_returned = Some(Instant::now());
                         }
@@ -410,7 +462,7 @@ impl FileTrial {
         };
 
         ensure!(exchange_active(), "lease revoked after file transfer");
-        let sha256 = verify_outcome(self, &outcome)?;
+        let sha256 = verify_outcome(self, &outcome, selected)?;
         ensure!(exchange_active(), "lease revoked before signed receipt");
 
         let receipt_dir = if self.send {
@@ -558,6 +610,69 @@ fn receipt_dir_for_source(source: &Path) -> PathBuf {
         .to_path_buf()
 }
 
+/// Portable selected basename: ASCII `[A-Za-z0-9][A-Za-z0-9._ -]{0,119}`,
+/// no trailing space or dot, no Windows reserved device stem and never the
+/// generated-protocol name `direct-test.bin` (case-insensitive).
+pub(crate) fn is_portable_selected_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > 120 || !bytes[0].is_ascii_alphanumeric() {
+        return false;
+    }
+    if !bytes[1..].iter().all(|byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b' ' | b'-')
+    }) {
+        return false;
+    }
+    if matches!(bytes[bytes.len() - 1], b' ' | b'.') {
+        return false;
+    }
+    if name.eq_ignore_ascii_case("direct-test.bin") {
+        return false;
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end_matches(|c: char| c == ' ' || c == '.')
+        .to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return false;
+    }
+    if stem.len() == 4
+        && (stem.starts_with("COM") || stem.starts_with("LPT"))
+        && matches!(stem.as_bytes()[3], b'1'..=b'9')
+    {
+        return false;
+    }
+    true
+}
+
+fn validate_selected(trial: &FileTrial, selected: &SelectedFile) -> Result<()> {
+    ensure!(
+        is_portable_selected_name(&selected.name),
+        "selected file name is not portable"
+    );
+    if trial.send {
+        let source_name = trial
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| anyhow!("selected source has no UTF-8 basename"))?;
+        ensure!(
+            source_name == selected.name,
+            "selected source basename {} does not match {}",
+            source_name,
+            selected.name
+        );
+        let digest = sha256_regular(&trial.path, trial.bytes)?;
+        ensure!(
+            digest == selected.sha256,
+            "selected source SHA-256 does not match expected digest"
+        );
+    }
+    Ok(())
+}
+
 fn validate_path(trial: &FileTrial) -> Result<()> {
     if trial.send {
         let metadata = fs::symlink_metadata(&trial.path)
@@ -587,7 +702,11 @@ fn validate_path(trial: &FileTrial) -> Result<()> {
     Ok(())
 }
 
-fn verify_outcome(trial: &FileTrial, outcome: &TransferOutcome) -> Result<[u8; 32]> {
+fn verify_outcome(
+    trial: &FileTrial,
+    outcome: &TransferOutcome,
+    selected: Option<&SelectedFile>,
+) -> Result<[u8; 32]> {
     ensure!(
         outcome.files.len() == 1,
         "expected exactly one file outcome, got {}",
@@ -601,6 +720,12 @@ fn verify_outcome(trial: &FileTrial, outcome: &TransferOutcome) -> Result<[u8; 3
         file.size,
         trial.bytes
     );
+    if let Some(selected) = selected {
+        ensure!(
+            file.path == selected.name,
+            "outcome name does not match selected file"
+        );
+    }
     let actual_path = if trial.send {
         trial.path.clone()
     } else {
@@ -612,6 +737,12 @@ fn verify_outcome(trial: &FileTrial, outcome: &TransferOutcome) -> Result<[u8; 3
     };
     let digest = sha256_regular(&actual_path, trial.bytes)?;
     ensure!(digest == file.sha256, "SHA-256 verification failed");
+    if let Some(selected) = selected {
+        ensure!(
+            digest == selected.sha256,
+            "selected SHA-256 does not match expected digest"
+        );
+    }
     Ok(digest)
 }
 
@@ -1973,5 +2104,333 @@ mod tests {
         );
         assert!(!dst_dir.path().join("receipts").exists());
         assert!(!src_dir.path().join("receipts").exists());
+    }
+
+    #[test]
+    fn selected_sender_rejects_name_and_digest_mismatch_before_network() {
+        let _serial = serial();
+        let route = loopback_route(free_port());
+        let session = [0x4Du8; 16];
+        let bytes = 1024u64;
+        let payload = generated(bytes as usize);
+        let digest: [u8; 32] = Sha256::digest(&payload).into();
+        let src_dir = TempDir::new("selected-src");
+        let dst_dir = TempDir::new("selected-dst");
+        let src = src_dir.path().join("actual.bin");
+        fs::write(&src, &payload).unwrap();
+
+        let charges = Arc::new(Mutex::new(Vec::new()));
+        let (lease, _) = make_lease(
+            route,
+            session,
+            bytes as usize,
+            Arc::clone(&charges),
+            Duration::ZERO,
+        );
+        let hooks = Arc::new(TestHooks::new(true, Some("expected.bin")));
+        let error = FileTrial {
+            route,
+            session,
+            peer_pin: Identity::generate().unwrap().fingerprint(),
+            send: true,
+            path: src.clone(),
+            bytes,
+        }
+        .run_selected(
+            Identity::generate().unwrap(),
+            lease.as_ref(),
+            as_hooks(&hooks),
+            SelectedFile {
+                name: "expected.bin".to_owned(),
+                sha256: digest,
+            },
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("basename"), "{error:#}");
+        assert_eq!(*charges.lock().unwrap(), vec![(session, bytes as usize)]);
+        assert!(!src_dir.path().join("receipts").exists());
+
+        let charges = Arc::new(Mutex::new(Vec::new()));
+        let (lease, _) = make_lease(
+            route,
+            session,
+            bytes as usize,
+            Arc::clone(&charges),
+            Duration::ZERO,
+        );
+        let hooks = Arc::new(TestHooks::new(true, Some("actual.bin")));
+        let error = FileTrial {
+            route,
+            session,
+            peer_pin: Identity::generate().unwrap().fingerprint(),
+            send: true,
+            path: src.clone(),
+            bytes,
+        }
+        .run_selected(
+            Identity::generate().unwrap(),
+            lease.as_ref(),
+            as_hooks(&hooks),
+            SelectedFile {
+                name: "actual.bin".to_owned(),
+                sha256: [0x5A; 32],
+            },
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("SHA-256"), "{error:#}");
+        assert_eq!(*charges.lock().unwrap(), vec![(session, bytes as usize)]);
+        assert!(!src_dir.path().join("receipts").exists());
+
+        // Direct callers cannot bypass selected-name portability either.
+        let charges = Arc::new(Mutex::new(Vec::new()));
+        let (lease, _) = make_lease(
+            route,
+            session,
+            bytes as usize,
+            Arc::clone(&charges),
+            Duration::ZERO,
+        );
+        let hooks = Arc::new(TestHooks::new(true, Some("direct-test.bin")));
+        let error = FileTrial {
+            route,
+            session,
+            peer_pin: Identity::generate().unwrap().fingerprint(),
+            send: false,
+            path: dst_dir.path().to_path_buf(),
+            bytes,
+        }
+        .run_selected(
+            Identity::generate().unwrap(),
+            lease.as_ref(),
+            as_hooks(&hooks),
+            SelectedFile {
+                name: "direct-test.bin".to_owned(),
+                sha256: digest,
+            },
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("not portable"), "{error:#}");
+        assert_eq!(*charges.lock().unwrap(), vec![(session, bytes as usize)]);
+        assert!(!dst_dir.path().join("receipts").exists());
+    }
+
+    #[test]
+    fn selected_receiver_rejects_offer_name_mismatch_without_approval() {
+        let _serial = serial();
+        let port = free_port();
+        let route = loopback_route(port);
+        let session = [0x4Eu8; 16];
+        let bytes = 16 * 1024u64;
+        let payload = generated(bytes as usize);
+        let digest: [u8; 32] = Sha256::digest(&payload).into();
+        let src_dir = TempDir::new("selected-name-src");
+        let dst_dir = TempDir::new("selected-name-dst");
+        let src = src_dir.path().join("other.txt");
+        fs::write(&src, &payload).unwrap();
+
+        let sender_id = Identity::generate().unwrap();
+        let receiver_id = Identity::generate().unwrap();
+        let sender_pin = sender_id.fingerprint();
+        let receiver_pin = receiver_id.fingerprint();
+        let send_charges = Arc::new(Mutex::new(Vec::new()));
+        let recv_charges = Arc::new(Mutex::new(Vec::new()));
+        let (send_lease, _) = make_lease(
+            route,
+            session,
+            bytes as usize,
+            Arc::clone(&send_charges),
+            Duration::ZERO,
+        );
+        let (recv_lease, _) = make_lease(
+            route,
+            session,
+            bytes as usize,
+            Arc::clone(&recv_charges),
+            Duration::ZERO,
+        );
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let recv_hooks =
+            Arc::new(TestHooks::new(true, Some("wanted.txt")).with_ready(ready_tx));
+        let send_hooks = Arc::new(TestHooks::new(true, Some("other.txt")));
+
+        let (send_result, recv_result) = std::thread::scope(|scope| {
+            let recv_lease_thread = Arc::clone(&recv_lease);
+            let recv_hooks_thread = Arc::clone(&recv_hooks);
+            let recv_path = dst_dir.path().to_path_buf();
+            let receiver = scope.spawn(move || {
+                FileTrial {
+                    route,
+                    session,
+                    peer_pin: sender_pin,
+                    send: false,
+                    path: recv_path,
+                    bytes,
+                }
+                .run_selected(
+                    receiver_id,
+                    recv_lease_thread.as_ref(),
+                    as_hooks(&recv_hooks_thread),
+                    SelectedFile {
+                        name: "wanted.txt".to_owned(),
+                        sha256: digest,
+                    },
+                )
+            });
+            ready_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("receiver did not report listening");
+            let send_result = FileTrial {
+                route,
+                session,
+                peer_pin: receiver_pin,
+                send: true,
+                path: src.clone(),
+                bytes,
+            }
+            .run_selected(
+                sender_id,
+                send_lease.as_ref(),
+                as_hooks(&send_hooks),
+                SelectedFile {
+                    name: "other.txt".to_owned(),
+                    sha256: digest,
+                },
+            );
+            let recv_result = receiver.join().expect("receiver thread panicked");
+            (send_result, recv_result)
+        });
+
+        let send_error = send_result.unwrap_err();
+        let recv_error = recv_result.unwrap_err();
+        assert!(!format!("{send_error:#}").is_empty());
+        assert!(
+            format!("{recv_error:#}").contains("offer declined")
+                || format!("{recv_error:#}").contains("receiving file"),
+            "{recv_error:#}"
+        );
+        assert!(recv_hooks.approvals().is_empty());
+        assert!(send_hooks.approvals().is_empty());
+        assert!(!dst_dir.path().join("wanted.txt").exists());
+        assert!(!dst_dir.path().join("other.txt").exists());
+        assert!(!dst_dir.path().join("receipts").exists());
+        assert!(!src_dir.path().join("receipts").exists());
+        assert_eq!(
+            *send_charges.lock().unwrap(),
+            vec![(session, bytes as usize)]
+        );
+        assert_eq!(
+            *recv_charges.lock().unwrap(),
+            vec![(session, bytes as usize)]
+        );
+    }
+
+    #[test]
+    fn selected_receiver_rejects_offer_size_mismatch_without_approval() {
+        let _serial = serial();
+        let port = free_port();
+        let route = loopback_route(port);
+        let session = [0x4Fu8; 16];
+        let sender_bytes = 16 * 1024u64;
+        let receiver_bytes = sender_bytes - 1;
+        let payload = generated(sender_bytes as usize);
+        let digest: [u8; 32] = Sha256::digest(&payload).into();
+        let src_dir = TempDir::new("selected-size-src");
+        let dst_dir = TempDir::new("selected-size-dst");
+        let src = src_dir.path().join("wanted.txt");
+        fs::write(&src, &payload).unwrap();
+
+        let sender_id = Identity::generate().unwrap();
+        let receiver_id = Identity::generate().unwrap();
+        let sender_pin = sender_id.fingerprint();
+        let receiver_pin = receiver_id.fingerprint();
+        let send_charges = Arc::new(Mutex::new(Vec::new()));
+        let recv_charges = Arc::new(Mutex::new(Vec::new()));
+        let (send_lease, _) = make_lease(
+            route,
+            session,
+            sender_bytes as usize,
+            Arc::clone(&send_charges),
+            Duration::ZERO,
+        );
+        let (recv_lease, _) = make_lease(
+            route,
+            session,
+            receiver_bytes as usize,
+            Arc::clone(&recv_charges),
+            Duration::ZERO,
+        );
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let recv_hooks =
+            Arc::new(TestHooks::new(true, Some("wanted.txt")).with_ready(ready_tx));
+        let send_hooks = Arc::new(TestHooks::new(true, Some("wanted.txt")));
+
+        let (send_result, recv_result) = std::thread::scope(|scope| {
+            let recv_lease_thread = Arc::clone(&recv_lease);
+            let recv_hooks_thread = Arc::clone(&recv_hooks);
+            let recv_path = dst_dir.path().to_path_buf();
+            let receiver = scope.spawn(move || {
+                FileTrial {
+                    route,
+                    session,
+                    peer_pin: sender_pin,
+                    send: false,
+                    path: recv_path,
+                    bytes: receiver_bytes,
+                }
+                .run_selected(
+                    receiver_id,
+                    recv_lease_thread.as_ref(),
+                    as_hooks(&recv_hooks_thread),
+                    SelectedFile {
+                        name: "wanted.txt".to_owned(),
+                        sha256: digest,
+                    },
+                )
+            });
+            ready_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("receiver did not report listening");
+            let send_result = FileTrial {
+                route,
+                session,
+                peer_pin: receiver_pin,
+                send: true,
+                path: src.clone(),
+                bytes: sender_bytes,
+            }
+            .run_selected(
+                sender_id,
+                send_lease.as_ref(),
+                as_hooks(&send_hooks),
+                SelectedFile {
+                    name: "wanted.txt".to_owned(),
+                    sha256: digest,
+                },
+            );
+            let recv_result = receiver.join().expect("receiver thread panicked");
+            (send_result, recv_result)
+        });
+
+        let send_error = send_result.unwrap_err();
+        let recv_error = recv_result.unwrap_err();
+        assert!(!format!("{send_error:#}").is_empty());
+        assert!(
+            format!("{recv_error:#}").contains("offer declined")
+                || format!("{recv_error:#}").contains("receiving file"),
+            "{recv_error:#}"
+        );
+        assert!(recv_hooks.approvals().is_empty());
+        assert!(send_hooks.approvals().is_empty());
+        assert!(!dst_dir.path().join("wanted.txt").exists());
+        assert!(!dst_dir.path().join("receipts").exists());
+        assert!(!src_dir.path().join("receipts").exists());
+        assert_eq!(
+            *send_charges.lock().unwrap(),
+            vec![(session, sender_bytes as usize)]
+        );
+        assert_eq!(
+            *recv_charges.lock().unwrap(),
+            vec![(session, receiver_bytes as usize)]
+        );
     }
 }

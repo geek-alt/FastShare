@@ -14,13 +14,20 @@
 //! are one-shot and cannot be reused. Only one session is live in this
 //! process at a time.
 //!
+//! Optional selected single-file mode appends exactly two FINAL tokens to
+//! `start`: `NAME_HEX SHA256` (lower-case hex UTF-8 portable original
+//! basename and the exact expected 32-byte digest). The 13-token generated
+//! form is unchanged.
+//!
 //! The shared process ledger pre-debits the exact requested payload size
 //! before the worker exists. The `Lease` debit closure accepts only that
 //! exact session and reserved size, exactly once. Failed attempts are never
 //! refunded; the aggregate ledger cap is 10,000,000 bytes.
 
 use crate::direct::{Lease, Observation, Route, Supervisor, EACH, OBSERVATION_MAX_AGE};
-use crate::direct_file::{FileHooks, FileReport, FileTrial};
+use crate::direct_file::{
+    is_portable_selected_name, FileHooks, FileReport, FileTrial, SelectedFile,
+};
 use ftx_transport::Identity;
 use std::collections::{HashMap, HashSet};
 use std::net::Ipv4Addr;
@@ -426,10 +433,21 @@ struct StartRequest {
     windows_sequence: u64,
     age_ms: AgeMs,
     flags: [bool; 5],
+    selected: Option<SelectedFile>,
+}
+
+fn parse_selected_name(token: &str) -> Option<String> {
+    let bytes = decode_lower_hex(token)?;
+    let name = String::from_utf8(bytes).ok()?;
+    if is_portable_selected_name(&name) {
+        Some(name)
+    } else {
+        None
+    }
 }
 
 fn parse_start(parts: &[&str]) -> Option<StartRequest> {
-    if parts.len() != 13 {
+    if parts.len() != 13 && parts.len() != 15 {
         return None;
     }
     let session = parse_session(parts[1])?;
@@ -454,6 +472,17 @@ fn parse_start(parts: &[&str]) -> Option<StartRequest> {
     let windows_sequence = parse_u64_decimal(parts[10])?;
     let age_ms = parse_age_ms(parts[11])?;
     let flags = parse_flags(parts[12])?;
+    // Optional selected single-file mode appends exactly two FINAL tokens:
+    // portable original basename (lower-case hex of UTF-8) and expected
+    // lower-case hex SHA-256. The base 13-token form stays unchanged.
+    let selected = if parts.len() == 15 {
+        Some(SelectedFile {
+            name: parse_selected_name(parts[13])?,
+            sha256: parse_fixed_hex::<32>(parts[14])?,
+        })
+    } else {
+        None
+    };
     let route = Route { local, peer, port };
     Some(StartRequest {
         session,
@@ -466,6 +495,7 @@ fn parse_start(parts: &[&str]) -> Option<StartRequest> {
         windows_sequence,
         age_ms,
         flags,
+        selected,
     })
 }
 
@@ -533,6 +563,7 @@ fn start_command(parts: &[&str]) -> String {
         path: request.path,
         bytes: request.bytes,
     };
+    let selected = request.selected;
     state.phase = Phase::Starting;
     state.route = Some(request.route);
     state.lease = Some(lease.clone());
@@ -543,7 +574,7 @@ fn start_command(parts: &[&str]) -> String {
     let worker_lease = lease.clone();
     let spawned = thread::Builder::new()
         .name("fastshare-direct-file".to_owned())
-        .spawn(move || worker_main(worker_session, identity, trial, worker_lease));
+        .spawn(move || worker_main(worker_session, identity, trial, worker_lease, selected));
     match spawned {
         Ok(handle) => {
             state.worker = Some(handle);
@@ -858,12 +889,15 @@ pub fn command(line: &str) -> String {
 
 struct WorkerHooks {
     session: Arc<Session>,
+    /// Selected receiver basename; `None` keeps the generated-protocol name.
+    selected_name: Option<String>,
 }
 
 impl WorkerHooks {
     fn approve_wait(&self, name: &str, bytes: u64) -> bool {
         let mut state = lock(&self.session.state);
-        if name != "direct-test.bin" || bytes == 0 || bytes > MAX_FILE_BYTES {
+        let expected_name = self.selected_name.as_deref().unwrap_or("direct-test.bin");
+        if name != expected_name || bytes == 0 || bytes > MAX_FILE_BYTES {
             fail_locked(&mut state, "invalid");
             self.session.wake.notify_all();
             return false;
@@ -967,12 +1001,23 @@ impl FileHooks for WorkerHooks {
     }
 }
 
-fn worker_main(session: Arc<Session>, identity: Identity, trial: FileTrial, lease: SharedLease) {
+fn worker_main(
+    session: Arc<Session>,
+    identity: Identity,
+    trial: FileTrial,
+    lease: SharedLease,
+    selected: Option<SelectedFile>,
+) {
+    let selected_name = selected.as_ref().map(|selected| selected.name.clone());
     let hooks: Arc<dyn FileHooks + Send + Sync> = Arc::new(WorkerHooks {
         session: session.clone(),
+        selected_name,
     });
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        trial.run(identity, lease.as_ref(), hooks)
+        match selected {
+            Some(selected) => trial.run_selected(identity, lease.as_ref(), hooks, selected),
+            None => trial.run(identity, lease.as_ref(), hooks),
+        }
     }));
     let mut state = lock(&session.state);
     match outcome {
@@ -1097,6 +1142,155 @@ mod tests {
             "100",
             "11111",
         ])
+    }
+
+    fn test_payload(len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|index| ((index * 37 + 11) % 251) as u8)
+            .collect()
+    }
+
+    fn digest_of(bytes: &[u8]) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(bytes).into()
+    }
+
+    fn free_loopback_port() -> u16 {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    fn single_receipt_in(dir: &std::path::Path) -> PathBuf {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        assert_eq!(entries.len(), 1, "expected one saved receipt in {dir:?}");
+        entries.remove(0)
+    }
+
+    fn make_test_lease(
+        route: crate::direct::Route,
+        session: [u8; 16],
+        bytes: usize,
+        charges: Arc<Mutex<Vec<([u8; 16], usize)>>>,
+    ) -> (Arc<crate::direct::Lease<Debit>>, crate::direct::Observation) {
+        let initial = crate::direct::Observation {
+            route,
+            session,
+            oldest: Instant::now() - Duration::from_millis(10),
+            android_sequence: 1,
+            windows_sequence: 1,
+            station_and_internet_preserved: true,
+            vpn_and_default_routes_unchanged: true,
+            both_foreground_and_approved: true,
+            both_members_and_on_link: true,
+            thermal_and_cellular_ok: true,
+        };
+        let expected_session = session;
+        let lease = crate::direct::Lease::new(
+            initial,
+            Box::new(move |actual_session, amount| {
+                charges.lock().unwrap().push((actual_session, amount));
+                actual_session == expected_session && amount == bytes
+            }) as Debit,
+        )
+        .unwrap();
+        (Arc::new(lease), initial)
+    }
+
+    struct LeaseRenewer {
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl LeaseRenewer {
+        fn spawn(
+            lease: Arc<crate::direct::Lease<Debit>>,
+            initial: crate::direct::Observation,
+        ) -> Self {
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stop_thread = Arc::clone(&stop);
+            let handle = std::thread::spawn(move || {
+                let mut sequence = 1u64;
+                let mut last = initial.oldest;
+                while !stop_thread.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(40));
+                    if stop_thread.load(std::sync::atomic::Ordering::SeqCst) {
+                        break;
+                    }
+                    let now = Instant::now();
+                    if now <= last {
+                        continue;
+                    }
+                    sequence += 1;
+                    last = now;
+                    let next = crate::direct::Observation {
+                        oldest: now,
+                        android_sequence: sequence,
+                        windows_sequence: sequence,
+                        ..initial
+                    };
+                    if !lease.renew(next) {
+                        break;
+                    }
+                }
+            });
+            Self {
+                stop,
+                handle: Some(handle),
+            }
+        }
+    }
+
+    impl Drop for LeaseRenewer {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    struct ReceiverHooks {
+        ready: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        approvals: Mutex<Vec<(String, u64)>>,
+        progress: Mutex<Vec<(u64, u64)>>,
+    }
+
+    impl ReceiverHooks {
+        fn new(ready: std::sync::mpsc::Sender<()>) -> Self {
+            Self {
+                ready: Mutex::new(Some(ready)),
+                approvals: Mutex::new(Vec::new()),
+                progress: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn approvals(&self) -> Vec<(String, u64)> {
+            self.approvals.lock().unwrap().clone()
+        }
+    }
+
+    impl FileHooks for ReceiverHooks {
+        fn listening(&self) {
+            if let Some(ready) = self.ready.lock().unwrap().take() {
+                let _ = ready.send(());
+            }
+        }
+
+        fn approve(&self, name: &str, bytes: u64) -> bool {
+            self.approvals
+                .lock()
+                .unwrap()
+                .push((name.to_owned(), bytes));
+            true
+        }
+
+        fn progress(&self, done: u64, total: u64) {
+            self.progress.lock().unwrap().push((done, total));
+        }
     }
 
     #[test]
@@ -1765,6 +1959,742 @@ mod tests {
         );
         assert!(sender_thread.join().unwrap().is_err());
         assert!(!out_dir.join("direct-test.bin").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn selected_mode_name_rules_and_start_grammar_are_strict() {
+        for valid in [
+            "a",
+            "Z9",
+            "my file.txt",
+            "Trip Photo-1.final.txt",
+            "A_b-c.d 2",
+            "COM0",
+            "LPT0",
+            "console.txt",
+        ] {
+            assert!(is_portable_selected_name(valid), "valid {valid:?}");
+        }
+        let max = format!("a{}", "b".repeat(119));
+        assert_eq!(max.len(), 120);
+        assert!(is_portable_selected_name(&max));
+        let too_long = format!("a{}", "b".repeat(120));
+        assert!(!is_portable_selected_name(&too_long));
+        for bad in [
+            "",
+            " ",
+            ".",
+            "..",
+            ".hidden",
+            "-dash",
+            "_under",
+            " leading",
+            "trailing ",
+            "trailing.",
+            "a/b",
+            "a\\b",
+            "a:b",
+            "a*b",
+            "a?b",
+            "a\"b",
+            "a<b",
+            "a>b",
+            "a|b",
+            "a\tb",
+            "a\nb",
+            "a\0b",
+            "\u{00e9}",
+            "\u{6587}\u{4ef6}",
+            "CON",
+            "con",
+            "Con.txt",
+            "CON .txt",
+            "PRN",
+            "prn.log",
+            "AUX",
+            "AUX.txt",
+            "NUL",
+            "nul.bin",
+            "COM1",
+            "com9.txt",
+            "COM1 .txt",
+            "LPT1",
+            "lpt9.log",
+            "direct-test.bin",
+            "DIRECT-TEST.BIN",
+            "Direct-Test.Bin",
+        ] {
+            assert!(
+                !is_portable_selected_name(bad),
+                "invalid selected name {bad:?}"
+            );
+        }
+
+        let _serial = Serial::new();
+        let session = unique_session(0x95);
+        assert!(command(&format!("open {session}")).starts_with("pin "));
+        let base = valid_start(&session);
+        let name = "Trip Photo-1.final.txt";
+        let digest = digest_of(b"selected grammar");
+        let name_hex = hex::encode(name);
+        let digest_hex = hex::encode(digest);
+        let selected = format!("{base} {name_hex} {digest_hex}");
+        let parts: Vec<&str> = selected.split(' ').collect();
+        let parsed = parse_start(&parts).expect("selected start parses");
+        assert_eq!(
+            parsed.selected,
+            Some(SelectedFile {
+                name: name.to_owned(),
+                sha256: digest,
+            })
+        );
+        let base_parts: Vec<&str> = base.split(' ').collect();
+        assert_eq!(parse_start(&base_parts).unwrap().selected, None);
+        let partial_line = format!("{base} {name_hex}");
+        let partial: Vec<&str> = partial_line.split(' ').collect();
+        assert!(parse_start(&partial).is_none());
+        let extra_line = format!("{selected} extra");
+        let extra: Vec<&str> = extra_line.split(' ').collect();
+        assert!(parse_start(&extra).is_none());
+
+        let upper_digest = "AB".repeat(32);
+        let invalid_selected = [
+            (hex::encode("direct-test.bin"), digest_hex.clone()),
+            (hex::encode("CON.txt"), digest_hex.clone()),
+            (hex::encode("bad/name.txt"), digest_hex.clone()),
+            (hex::encode("trailing."), digest_hex.clone()),
+            ("5A".to_owned(), digest_hex.clone()),
+            (name_hex.clone(), upper_digest),
+            (name_hex.clone(), "ab".to_owned()),
+            (name_hex.clone(), "0".to_owned()),
+        ];
+        for (name_token, digest_token) in &invalid_selected {
+            let line = format!("{base} {name_token} {digest_token}");
+            assert_eq!(command(&line), "error invalid", "{line}");
+        }
+        assert_eq!(command(&format!("status {session}")), "idle");
+
+        let with_index = |index: usize, value: &str| -> String {
+            let mut copy = parts.clone();
+            copy[index] = value;
+            copy.join(" ")
+        };
+        // Size range and guard/cap semantics are unchanged in selected mode.
+        assert_eq!(command(&with_index(7, "0")), "error invalid");
+        assert_eq!(command(&with_index(7, "10000001")), "error invalid");
+        assert_eq!(command(&with_index(9, "0")), "error guard");
+        assert_eq!(command(&with_index(10, "0")), "error guard");
+        assert_eq!(command(&with_index(11, "500")), "error guard");
+        assert_eq!(command(&with_index(12, "11110")), "error guard");
+        assert_eq!(command(&format!("status {session}")), "idle");
+        assert_eq!(command(&format!("close {session}")), "ok");
+    }
+
+    #[test]
+    fn command_runs_selected_loopback_transfer_with_original_name_and_receipt() {
+        use crate::direct::Route;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::mpsc;
+
+        static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
+        let _serial = Serial::new();
+        let _loopback = crate::direct::LOOPBACK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let root = std::env::temp_dir().join(format!(
+            "ftx-bench-direct-native-selected-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let src_dir = root.join("source");
+        let out_dir = root.join("received");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let selected_name = "Trip Photo-1.final.txt";
+        let payload = test_payload(8192);
+        let digest = digest_of(&payload);
+        let bytes = payload.len() as u64;
+        let source = src_dir.join(selected_name);
+        std::fs::write(&source, &payload).unwrap();
+        let port = free_loopback_port();
+
+        let receiver_session = unique_session(0x96);
+        let pin_line = command(&format!("open {receiver_session}"));
+        let receiver_pin: [u8; 32] =
+            parse_fixed_hex(&pin_line[4..]).expect("open returned pin hex64");
+        let sender_identity = Identity::generate().unwrap();
+        let sender_pin = sender_identity.fingerprint();
+        let sender_session = [0x97u8; 16];
+        let route = Route {
+            local: Ipv4Addr::LOCALHOST,
+            peer: Ipv4Addr::LOCALHOST,
+            port,
+        };
+        let out_hex = hex::encode(out_dir.to_string_lossy().as_bytes());
+        let name_hex = hex::encode(selected_name);
+        let digest_hex = hex::encode(digest);
+        let start = format!(
+            "start {receiver_session} receive 127.0.0.1 127.0.0.1 {port} {} {bytes} {out_hex} 1 1 20 11111 {name_hex} {digest_hex}",
+            hex::encode(sender_pin)
+        );
+        assert_eq!(command(&start), "ok");
+        assert_eq!(
+            command(&format!("timing {receiver_session}")),
+            "error state"
+        );
+
+        let mut sequence = 1u64;
+        let listen_deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let status = command(&format!("status {receiver_session}"));
+            if status == "listening" {
+                break;
+            }
+            assert!(
+                Instant::now() < listen_deadline,
+                "receiver did not reach listening: {status}"
+            );
+            sequence += 1;
+            let renew = command(&format!(
+                "renew {receiver_session} {sequence} {sequence} 20 11111"
+            ));
+            assert!(renew == "ok" || renew == "error state", "renew {renew}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let sender_thread = std::thread::spawn(move || {
+            let charges = Arc::new(Mutex::new(Vec::new()));
+            let (lease, initial) =
+                make_test_lease(route, sender_session, bytes as usize, charges);
+            let _renewer = LeaseRenewer::spawn(Arc::clone(&lease), initial);
+            let trial = FileTrial {
+                route,
+                session: sender_session,
+                peer_pin: receiver_pin,
+                send: true,
+                path: source,
+                bytes,
+            };
+            let hooks: Arc<dyn FileHooks + Send + Sync> = Arc::new(SilentHooks);
+            let result = trial.run_selected(
+                sender_identity,
+                lease.as_ref(),
+                hooks,
+                SelectedFile {
+                    name: selected_name.to_owned(),
+                    sha256: digest,
+                },
+            );
+            let _ = tx.send(result);
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let mut accepted = false;
+        let mut last_status = String::new();
+        let done = loop {
+            if Instant::now() >= deadline {
+                panic!(
+                    "receiver did not finish: last status={last_status:?} accepted={accepted} sender={:?}",
+                    rx.try_recv()
+                );
+            }
+            let status = command(&format!("status {receiver_session}"));
+            if status.starts_with("done ") {
+                break status;
+            }
+            if status.starts_with("error ") {
+                panic!("receiver error {status} (last status {last_status:?})");
+            }
+            if status.starts_with("offer ") {
+                assert!(!accepted, "duplicate offer {status}");
+                assert_eq!(status, format!("offer {name_hex} {bytes}"));
+                assert_eq!(
+                    command(&format!("timing {receiver_session}")),
+                    "error state"
+                );
+                assert!(
+                    !out_dir.join(selected_name).exists(),
+                    "destination must not exist before explicit local approval"
+                );
+                assert!(
+                    !out_dir.join("receipts").exists(),
+                    "receipt must not exist before explicit local approval"
+                );
+                assert_eq!(command(&format!("accept {receiver_session}")), "ok");
+                accepted = true;
+            }
+            last_status = status;
+            sequence += 1;
+            let renew = command(&format!(
+                "renew {receiver_session} {sequence} {sequence} 20 11111"
+            ));
+            assert!(renew == "ok" || renew == "error state", "renew {renew}");
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        assert!(accepted, "receiver never offered the selected file");
+        let report = rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("sender did not report within timeout")
+            .expect("sender selected FileTrial failed");
+        sender_thread.join().unwrap();
+        assert_eq!(report.bytes, bytes);
+        assert_eq!(report.sha256, digest);
+        assert_eq!(report.payload_ns, None);
+        assert_eq!(report.verified_ns, None);
+        let fields: Vec<&str> = done.split(' ').collect();
+        assert_eq!(fields.len(), 5);
+        assert_eq!(fields[0], "done");
+        assert_eq!(fields[1], bytes.to_string());
+        assert!(fields[2].parse::<u128>().unwrap() > 0);
+        assert_eq!(fields[3], digest_hex);
+        assert_eq!(
+            hex::decode(fields[4]).unwrap(),
+            report.receipt.as_bytes()
+        );
+        assert!(report.receipt.starts_with("FastShare signed manifest v1\n"));
+        assert!(report.receipt.contains(&name_hex));
+        assert!(!report.receipt.contains(&hex::encode("direct-test.bin")));
+        assert!(report.receipt.ends_with('\n'));
+        assert_eq!(std::fs::read(out_dir.join(selected_name)).unwrap(), payload);
+        let sender_receipt_file = single_receipt_in(&src_dir.join("receipts"));
+        let receiver_receipt_file = single_receipt_in(&out_dir.join("receipts"));
+        assert_eq!(
+            std::fs::read_to_string(&sender_receipt_file).unwrap(),
+            report.receipt
+        );
+        assert_eq!(
+            std::fs::read_to_string(&receiver_receipt_file).unwrap(),
+            report.receipt
+        );
+        ftx_transport::receipt::verify(&receiver_receipt_file, sender_pin, receiver_pin).unwrap();
+
+        let timing = command(&format!("timing {receiver_session}"));
+        let timing_fields: Vec<&str> = timing.split(' ').collect();
+        assert_eq!(timing_fields.len(), 3, "timing reply: {timing:?}");
+        assert_eq!(timing_fields[0], "timing");
+        let payload_ns: u64 = timing_fields[1].parse().expect("payload ns");
+        let verified_ns: u64 = timing_fields[2].parse().expect("verified ns");
+        let overall_ns: u64 = fields[2].parse().expect("overall elapsed ns");
+        assert!(payload_ns > 0 && verified_ns > 0);
+        assert!(payload_ns <= verified_ns && verified_ns <= overall_ns);
+        assert_eq!(command(&format!("close {receiver_session}")), "ok");
+        assert_eq!(
+            command(&format!("timing {receiver_session}")),
+            "error session"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn command_runs_selected_sender_with_direct_receiver() {
+        use crate::direct::Route;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::mpsc;
+
+        static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
+        let _serial = Serial::new();
+        let _loopback = crate::direct::LOOPBACK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let root = std::env::temp_dir().join(format!(
+            "ftx-bench-direct-native-selected-send-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let src_dir = root.join("source");
+        let out_dir = root.join("received");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let selected_name = "Scan 2026-01.pdf";
+        let payload = test_payload(6144);
+        let digest = digest_of(&payload);
+        let bytes = payload.len() as u64;
+        let source = src_dir.join(selected_name);
+        std::fs::write(&source, &payload).unwrap();
+        let port = free_loopback_port();
+        let route = Route {
+            local: Ipv4Addr::LOCALHOST,
+            peer: Ipv4Addr::LOCALHOST,
+            port,
+        };
+
+        let sender_session = unique_session(0x98);
+        let pin_line = command(&format!("open {sender_session}"));
+        let sender_pin: [u8; 32] =
+            parse_fixed_hex(&pin_line[4..]).expect("open returned pin hex64");
+        let receiver_identity = Identity::generate().unwrap();
+        let receiver_pin = receiver_identity.fingerprint();
+        let receiver_session = [0x99u8; 16];
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let recv_hooks = Arc::new(ReceiverHooks::new(ready_tx));
+        let recv_hooks_thread = Arc::clone(&recv_hooks);
+        let out_dir_thread = out_dir.clone();
+        let receiver_thread = std::thread::spawn(move || {
+            let charges = Arc::new(Mutex::new(Vec::new()));
+            let (lease, initial) =
+                make_test_lease(route, receiver_session, bytes as usize, charges);
+            let _renewer = LeaseRenewer::spawn(Arc::clone(&lease), initial);
+            let trial = FileTrial {
+                route,
+                session: receiver_session,
+                peer_pin: sender_pin,
+                send: false,
+                path: out_dir_thread,
+                bytes,
+            };
+            let hooks: Arc<dyn FileHooks + Send + Sync> = recv_hooks_thread;
+            trial.run_selected(
+                receiver_identity,
+                lease.as_ref(),
+                hooks,
+                SelectedFile {
+                    name: selected_name.to_owned(),
+                    sha256: digest,
+                },
+            )
+        });
+        ready_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("receiver did not report listening");
+
+        let src_hex = hex::encode(source.to_string_lossy().as_bytes());
+        let name_hex = hex::encode(selected_name);
+        let digest_hex = hex::encode(digest);
+        let start = format!(
+            "start {sender_session} send 127.0.0.1 127.0.0.1 {port} {} {bytes} {src_hex} 1 1 20 11111 {name_hex} {digest_hex}",
+            hex::encode(receiver_pin)
+        );
+        assert_eq!(command(&start), "ok");
+        let mut sequence = 1u64;
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let mut last_status = String::new();
+        let done = loop {
+            assert!(
+                Instant::now() < deadline,
+                "native selected sender did not finish: {last_status:?}"
+            );
+            let status = command(&format!("status {sender_session}"));
+            if status.starts_with("done ") {
+                break status;
+            }
+            if status.starts_with("error ") {
+                panic!("sender error {status} after {last_status:?}");
+            }
+            last_status = status;
+            sequence += 1;
+            let renew = command(&format!(
+                "renew {sender_session} {sequence} {sequence} 20 11111"
+            ));
+            assert!(renew == "ok" || renew == "error state", "renew {renew}");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let report = receiver_thread
+            .join()
+            .expect("receiver thread panicked")
+            .expect("direct selected receiver failed");
+        assert_eq!(report.bytes, bytes);
+        assert_eq!(report.sha256, digest);
+        assert_eq!(
+            recv_hooks.approvals(),
+            vec![(selected_name.to_owned(), bytes)]
+        );
+        let fields: Vec<&str> = done.split(' ').collect();
+        assert_eq!(fields.len(), 5);
+        assert_eq!(fields[1], bytes.to_string());
+        assert_eq!(fields[3], digest_hex);
+        assert_eq!(
+            hex::decode(fields[4]).unwrap(),
+            report.receipt.as_bytes()
+        );
+        assert!(report.receipt.starts_with("FastShare signed manifest v1\n"));
+        assert!(report.receipt.contains(&name_hex));
+        assert!(report.receipt.ends_with('\n'));
+        assert_eq!(std::fs::read(out_dir.join(selected_name)).unwrap(), payload);
+        let sender_receipt_file = single_receipt_in(&src_dir.join("receipts"));
+        let receiver_receipt_file = single_receipt_in(&out_dir.join("receipts"));
+        assert_eq!(
+            std::fs::read_to_string(&receiver_receipt_file).unwrap(),
+            report.receipt
+        );
+        ftx_transport::receipt::verify(&sender_receipt_file, sender_pin, receiver_pin).unwrap();
+        // A sender report still has no receiver-only timing.
+        assert_eq!(
+            command(&format!("timing {sender_session}")),
+            "error state"
+        );
+        assert_eq!(command(&format!("close {sender_session}")), "ok");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn selected_receiver_rejects_offer_name_mismatch_without_offer_or_writes() {
+        use crate::direct::Route;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
+        let _serial = Serial::new();
+        let _loopback = crate::direct::LOOPBACK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let root = std::env::temp_dir().join(format!(
+            "ftx-bench-direct-native-selected-name-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let src_dir = root.join("source");
+        let out_dir = root.join("received");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let payload = test_payload(4096);
+        let digest = digest_of(&payload);
+        let bytes = payload.len() as u64;
+        let source = src_dir.join("other.txt");
+        std::fs::write(&source, &payload).unwrap();
+        let port = free_loopback_port();
+        let route = Route {
+            local: Ipv4Addr::LOCALHOST,
+            peer: Ipv4Addr::LOCALHOST,
+            port,
+        };
+
+        let receiver_session = unique_session(0x9A);
+        let pin_line = command(&format!("open {receiver_session}"));
+        let receiver_pin: [u8; 32] =
+            parse_fixed_hex(&pin_line[4..]).expect("open returned pin hex64");
+        let sender_identity = Identity::generate().unwrap();
+        let sender_pin = sender_identity.fingerprint();
+        let sender_session = [0x9Bu8; 16];
+        let out_hex = hex::encode(out_dir.to_string_lossy().as_bytes());
+        let wanted_hex = hex::encode("wanted.txt");
+        let digest_hex = hex::encode(digest);
+        let start = format!(
+            "start {receiver_session} receive 127.0.0.1 127.0.0.1 {port} {} {bytes} {out_hex} 1 1 20 11111 {wanted_hex} {digest_hex}",
+            hex::encode(sender_pin)
+        );
+        assert_eq!(command(&start), "ok");
+        let mut sequence = 1u64;
+        let listen_deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let status = command(&format!("status {receiver_session}"));
+            if status == "listening" {
+                break;
+            }
+            assert!(
+                Instant::now() < listen_deadline,
+                "receiver did not reach listening: {status}"
+            );
+            sequence += 1;
+            let renew = command(&format!(
+                "renew {receiver_session} {sequence} {sequence} 20 11111"
+            ));
+            assert!(renew == "ok" || renew == "error state", "renew {renew}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let sender_thread = std::thread::spawn(move || {
+            let charges = Arc::new(Mutex::new(Vec::new()));
+            let (lease, initial) =
+                make_test_lease(route, sender_session, bytes as usize, charges);
+            let _renewer = LeaseRenewer::spawn(Arc::clone(&lease), initial);
+            let trial = FileTrial {
+                route,
+                session: sender_session,
+                peer_pin: receiver_pin,
+                send: true,
+                path: source,
+                bytes,
+            };
+            let hooks: Arc<dyn FileHooks + Send + Sync> = Arc::new(SilentHooks);
+            trial.run_selected(
+                sender_identity,
+                lease.as_ref(),
+                hooks,
+                SelectedFile {
+                    name: "other.txt".to_owned(),
+                    sha256: digest,
+                },
+            )
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let mut offered = false;
+        let terminal = loop {
+            assert!(
+                Instant::now() < deadline,
+                "receiver did not fail on name mismatch"
+            );
+            let status = command(&format!("status {receiver_session}"));
+            if status.starts_with("offer ") {
+                offered = true;
+            }
+            if status.starts_with("done ") {
+                panic!("receiver accepted mismatched name: {status}");
+            }
+            if status.starts_with("error ") {
+                break status;
+            }
+            sequence += 1;
+            let renew = command(&format!(
+                "renew {receiver_session} {sequence} {sequence} 20 11111"
+            ));
+            assert!(renew == "ok" || renew == "error state", "renew {renew}");
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        assert!(!offered, "mismatched offer must not reach local approval");
+        assert_eq!(terminal, "error failed");
+        assert_eq!(
+            command(&format!("timing {receiver_session}")),
+            "error state"
+        );
+        assert!(sender_thread.join().unwrap().is_err());
+        assert!(!out_dir.join("wanted.txt").exists());
+        assert!(!out_dir.join("other.txt").exists());
+        assert!(!out_dir.join("receipts").exists());
+        assert!(!src_dir.join("receipts").exists());
+        assert_eq!(command(&format!("close {receiver_session}")), "ok");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn selected_receiver_rejects_content_digest_mismatch_before_done_and_receipt() {
+        use crate::direct::Route;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
+        let _serial = Serial::new();
+        let _loopback = crate::direct::LOOPBACK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let root = std::env::temp_dir().join(format!(
+            "ftx-bench-direct-native-selected-digest-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let src_dir = root.join("source");
+        let out_dir = root.join("received");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let selected_name = "same file.txt";
+        let payload = test_payload(6144);
+        let digest = digest_of(&payload);
+        let other_payload = test_payload(6144)
+            .into_iter()
+            .map(|byte| byte ^ 0x5a)
+            .collect::<Vec<u8>>();
+        let wrong_digest = digest_of(&other_payload);
+        assert_ne!(digest, wrong_digest);
+        let bytes = payload.len() as u64;
+        let source = src_dir.join(selected_name);
+        std::fs::write(&source, &payload).unwrap();
+        let port = free_loopback_port();
+        let route = Route {
+            local: Ipv4Addr::LOCALHOST,
+            peer: Ipv4Addr::LOCALHOST,
+            port,
+        };
+
+        let receiver_session = unique_session(0x9C);
+        let pin_line = command(&format!("open {receiver_session}"));
+        let receiver_pin: [u8; 32] =
+            parse_fixed_hex(&pin_line[4..]).expect("open returned pin hex64");
+        let sender_identity = Identity::generate().unwrap();
+        let sender_pin = sender_identity.fingerprint();
+        let sender_session = [0x9Du8; 16];
+        let out_hex = hex::encode(out_dir.to_string_lossy().as_bytes());
+        let name_hex = hex::encode(selected_name);
+        let start = format!(
+            "start {receiver_session} receive 127.0.0.1 127.0.0.1 {port} {} {bytes} {out_hex} 1 1 20 11111 {name_hex} {}",
+            hex::encode(sender_pin),
+            hex::encode(wrong_digest)
+        );
+        assert_eq!(command(&start), "ok");
+        let mut sequence = 1u64;
+        let listen_deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let status = command(&format!("status {receiver_session}"));
+            if status == "listening" {
+                break;
+            }
+            assert!(
+                Instant::now() < listen_deadline,
+                "receiver did not reach listening: {status}"
+            );
+            sequence += 1;
+            let renew = command(&format!(
+                "renew {receiver_session} {sequence} {sequence} 20 11111"
+            ));
+            assert!(renew == "ok" || renew == "error state", "renew {renew}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let sender_thread = std::thread::spawn(move || {
+            let charges = Arc::new(Mutex::new(Vec::new()));
+            let (lease, initial) =
+                make_test_lease(route, sender_session, bytes as usize, charges);
+            let _renewer = LeaseRenewer::spawn(Arc::clone(&lease), initial);
+            let trial = FileTrial {
+                route,
+                session: sender_session,
+                peer_pin: receiver_pin,
+                send: true,
+                path: source,
+                bytes,
+            };
+            let hooks: Arc<dyn FileHooks + Send + Sync> = Arc::new(SilentHooks);
+            trial.run_selected(
+                sender_identity,
+                lease.as_ref(),
+                hooks,
+                SelectedFile {
+                    name: selected_name.to_owned(),
+                    sha256: digest,
+                },
+            )
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let mut accepted = false;
+        let terminal = loop {
+            assert!(
+                Instant::now() < deadline,
+                "receiver did not fail on digest mismatch"
+            );
+            let status = command(&format!("status {receiver_session}"));
+            if status.starts_with("done ") {
+                panic!("receiver reported success for wrong digest: {status}");
+            }
+            if status.starts_with("error ") {
+                break status;
+            }
+            if status.starts_with("offer ") {
+                assert!(!accepted, "duplicate offer {status}");
+                assert_eq!(status, format!("offer {name_hex} {bytes}"));
+                assert_eq!(command(&format!("accept {receiver_session}")), "ok");
+                accepted = true;
+            }
+            sequence += 1;
+            let renew = command(&format!(
+                "renew {receiver_session} {sequence} {sequence} 20 11111"
+            ));
+            assert!(renew == "ok" || renew == "error state", "renew {renew}");
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        assert!(accepted, "matching name/size must still ask for approval");
+        assert_eq!(terminal, "error failed");
+        assert_eq!(
+            command(&format!("timing {receiver_session}")),
+            "error state"
+        );
+        assert!(sender_thread.join().unwrap().is_err());
+        assert!(!out_dir.join("receipts").exists());
+        assert!(!src_dir.join("receipts").exists());
+        assert_eq!(command(&format!("close {receiver_session}")), "ok");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
