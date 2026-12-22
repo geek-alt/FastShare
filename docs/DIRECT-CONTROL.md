@@ -66,3 +66,13 @@ The standalone Android 12+ fixture in `tools/station-check` is separate from the
 A successful report requires two matching receipts, independent signature verification against those pins, a single expected name, size and SHA-256 for the deterministic byte pattern, and enough Direct TX/RX bytes on the corresponding interfaces. The caller must still check teardown and restoration before reporting completion. Local endpoint elapsed times include setup and consent waits. They do not measure payload throughput.
 
 The offline tests use isolated SQLite databases, simulated app mailboxes and real P-256 signatures. Run `python -B -m unittest discover -s tools -p "test_direct_*.py"`. Hardware qualification and normal file-picker integration remain pending. The 10,000,000-byte aggregate limit per configuration includes both directions and retries.
+
+### Physical lab observations, 22 December 2026
+
+The OnePlus 12 reported that a new Direct interface could be created without destroying another interface (`cmd wifi query-interface` with the lab UID and `DIRECT -new`). That is a capability query. No association was requested.
+
+The installed side-by-side APK loaded the ARM64 JNI engine, created two distinct temporary identities, rejected an invalid operation and closed each session. The Windows DLL passed the same checks. Both smoke tests avoid network operations. Use `python tools/direct_jni_smoke.py SERIAL` for the installed ARM64 lab APK or `python tools/direct_dll_smoke.py PATH_TO_DLL` for a trusted local build.
+
+One paired idle run exceeded the Windows 100 ms collection bound and was stopped. After overlapping independent checks, two new 100-pair idle runs reached 194 ms and 167 ms at the 99th percentile for the age of the older native sample. In the latter run, maximum collection times were 28 ms on Android and 43 ms on Windows. The app-private Android monitor verified a validated active VPN with the same network handle and route set, no process network binding, and the foreground lab UID. These observations cover idle native monitoring. They exclude the full platform collector, file command processing and radio setup.
+
+The lab still requires independently authenticated OS peer selection, continuous full preservation checks, independent internet liveness and restoration evidence. Direct payload in these runs: **0 bytes**. There is no Direct throughput result.

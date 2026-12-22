@@ -1173,4 +1173,24 @@ public class WifiDirectBridgeCoreTest {
         assertEquals(2, renewBoundary.status().get("seq").getAsInt());
         assertEquals(0, renewBoundary.radio.refreshCalls);
     }
+
+    @Test
+    public void directFileBridgeAliveRequiresApprovedConnectedFreshLeaseAndHeartbeat()
+            throws Exception {
+        Harness h = new Harness();
+        h.startConnected(SESSION_A, "B1-A", "", 8000);
+        assertTrue(h.core.directFileBridgeAlive(h.clock.now));
+        assertTrue(h.send(request(SESSION_A, "B1-A", 3, "renew", 8000, "", h.clock.now)));
+        assertTrue(h.core.directFileBridgeAlive(h.clock.now + 499L));
+        assertFalse(h.core.directFileBridgeAlive(h.clock.now + 500L));
+        h.core.onPause();
+        assertFalse(h.core.directFileBridgeAlive(h.clock.now));
+        assertFalse(h.core.directFileBridgeAlive(h.clock.now + 100L));
+
+        Harness unapproved = new Harness();
+        assertFalse(unapproved.core.directFileBridgeAlive(unapproved.clock.now));
+        unapproved.prepareApprove(SESSION_A, "B1-A", "");
+        assertFalse("approved but not connected", unapproved.core.directFileBridgeAlive(
+                unapproved.clock.now));
+    }
 }

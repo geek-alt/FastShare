@@ -267,6 +267,10 @@ final class WifiDirectMonitorCollector {
         if (cm == null) {
             return new Boolean[]{null, null};
         }
+        if (cm.getBoundNetworkForProcess() != null
+                || appContext.getApplicationInfo().uid != android.os.Process.myUid()) {
+            return new Boolean[]{Boolean.FALSE, Boolean.FALSE};
+        }
         Network defaultNetwork = cm.getActiveNetwork();
         if (defaultNetwork == null) {
             return new Boolean[]{null, null};

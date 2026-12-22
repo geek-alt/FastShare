@@ -265,6 +265,14 @@ public final class NativeBridge {
     /** Cancel the active offline send/receive socket and receive loop only. */
     public static native void stopOffline();
 
+    /**
+     * Execute one bounded diagnostic direct-file command in the shared Rust
+     * engine. Commands and replies are space-separated ASCII with lowercase
+     * hex for binary fields. This call is blocking and must run off the UI
+     * thread; the Java side owns approval, guards, paths and verification.
+     */
+    public static native String directCommand(String command);
+
     /** Run one Experiment A/B/C receiver (raw, tls, journal, or full). */
     public static native String bench(
             String mode,

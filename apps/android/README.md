@@ -15,6 +15,43 @@ Android front end for FastShare 0.6.0-dev (versionCode 11, minSdk 26, targetSdk 
 
 Not included: a concurrent Wi-Fi Direct transport alongside an existing Wi-Fi connection. The ordinary flow uses your existing local Wi-Fi network.
 
+## Debug direct-file test (debug builds only)
+
+`WifiDirectBridgeActivity` also integrates a debug-only direct-file protocol on
+the dedicated `WifiDirectFileBridge` worker. It uses app-private
+`files/direct-bridge/file-request.json` (atomically claimed once) and
+`files/direct-bridge/file-status.json` (fsynced temp file + atomic rename);
+nothing runs on the UI thread. A request has exactly the keys `session, seq,
+op, send, local_ip, peer_ip, port, peer_pin, bytes, android_seq, windows_seq,
+issued_ms, age_ms, flags`; a reply has exactly `session, seq, result`.
+
+Only the current locally approved connected `WifiDirectBridgeCore` session is
+eligible, with exact local/peer IPs, `group_member=true`, a fresh preservation
+monitor sample younger than 500 ms, an alive bridge heartbeat and advancing
+request/android/windows sequences. `start`/`renew` pass
+`age_ms + (elapsedRealtime - issued_ms)` to `NativeBridge.directCommand`.
+Terminal, cancelled, paused or guard-lost sessions are retired and cannot be
+revived.
+
+The only payload is a generated fixture of `byte[i] = i % 251` at
+`files/direct-files/<session>/direct-test.bin` (send) or one offered file in
+the private empty folder `files/direct-files/<session>/received` (receive).
+A send start waits for a separate on-screen confirmation (reply `pending`)
+before the fixture is generated or native start runs. A receive start listens
+only after all file guards pass and accepts nothing until an actual native
+`offer` appears; accepting or declining it requires the separate local
+on-screen receive buttons. Remote requests can never accept an offer.
+The screen shows progress, cancellation, the verified SHA-256 and the decoded
+receipt. Completion is reported only after re-reading the fixture and matching
+its size and SHA-256 to the native `done` status. Pausing, ownership loss,
+heartbeat loss or monitor-guard loss cancels the native session off UI.
+
+Limitations: the JNI implementation lives in Rust and is supplied separately;
+this integration was tested only with JVM mocks and Gradle (no device, radio,
+JNI or physical direct transfer was exercised). It is debug-only, accepts no
+normal paired data and does not promote Wi-Fi Direct to the product transfer
+path.
+
 ## Permissions
 
 Declared runtime permissions are requested only when the user takes the relevant action: camera for scanning a pairing QR; nearby Wi-Fi/devices and local network access for LAN discovery/listening/pairing; change Wi-Fi state for the optional local-only hotspot. For the optional **Advanced → Wi-Fi Direct check → Verify connection** diagnostic, Android requires Precise location to observe the connected access point. Choose **Only this time**. Normal sharing does not request location. The diagnostic does not request GPS fixes, record access-point identifiers or connect to a peer. The app does not grant permissions via ADB. For a personal build use the OS prompts.

@@ -223,6 +223,21 @@ final class WifiDirectBridgeCore {
         return evidence;
     }
 
+    /**
+     * Guard input for the debug direct-file diagnostic. True only for the
+     * current locally approved, connected session whose adapter is still
+     * active, whose monitoring lease is fresh and whose start/renew heartbeat
+     * deadline has not elapsed. The file bridge additionally requires exact
+     * local/peer evidence and group_member=true.
+     */
+    synchronized boolean directFileBridgeAlive(long nowElapsedMs) {
+        return foreground && sessionId != null && STATE_CONNECTED.equals(state) && approved
+                && adapterStarted && !adapterOutcomeApplied
+                && lease != null && lease.isFresh(nowElapsedMs)
+                && evidenceValidUntilMs > nowElapsedMs
+                && heartbeatDeadlineMs > nowElapsedMs;
+    }
+
     synchronized boolean isDirty() {
         return dirty;
     }
@@ -245,7 +260,14 @@ final class WifiDirectBridgeCore {
         j.put("state", state);
         j.put("reason", reason);
         j.put("cleanup_verified", cleanupVerified);
-        j.put("evidence", evidence.toDiagJson());
+        DiagJson snapshot = evidence.toDiagJson();
+        if (STATE_CONNECTED.equals(state) && evidenceValidUntilMs > 0L) {
+            // A new command sequence may still cover the same asynchronous
+            // group query. Expose its actual generation and original deadline.
+            snapshot.put("group_seq", lastEvidenceGenerationProcessed);
+            snapshot.put("group_sampled_ms", evidenceValidUntilMs - MAX_EVIDENCE_AGE_MS);
+        }
+        j.put("evidence", snapshot);
         return j.done();
     }
 
