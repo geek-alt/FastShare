@@ -83,6 +83,28 @@ public final class WifiDirectBridgeActivity extends Activity {
                 && s.healthy && age >= 0 && age < 500;
     }
     private boolean ticking;
+    private android.os.FileObserver requestObserver;
+
+    // DirectUsbMailbox publishes by atomic rename. Wake the existing UI-thread
+    // path without waiting for the next tick; polling still handles missed events.
+    private void watchRadioRequests() {
+        if (android.os.Build.VERSION.SDK_INT < 29 || requestObserver != null) return;
+        requestObserver = new android.os.FileObserver(
+                WifiDirectBridgeFiles.dir(getFilesDir()), android.os.FileObserver.MOVED_TO) {
+            @Override
+            public void onEvent(int event, String path) {
+                if (!WifiDirectBridgeFiles.REQUEST.equals(path)) return;
+                main.post(() -> {
+                    if (requestObserver != this || !resumed || destroyed || visibility != null) return;
+                    core.onTick();
+                    consumePendingRequest();
+                    publishIfDirty();
+                    updateUi();
+                });
+            }
+        };
+        requestObserver.startWatching();
+    }
 
     private final Runnable tickRunnable = new Runnable() {
         @Override
@@ -301,6 +323,7 @@ public final class WifiDirectBridgeActivity extends Activity {
         monitor.onForeground(true);
         core.onResume();
         ticking = true;
+        watchRadioRequests();
         main.removeCallbacks(tickRunnable);
         main.post(tickRunnable);
         updateUi();
@@ -317,6 +340,10 @@ public final class WifiDirectBridgeActivity extends Activity {
     @Override
     protected void onPause() {
         resumed = false;
+        if (requestObserver != null) {
+            requestObserver.stopWatching();
+            requestObserver = null;
+        }
         if (visibility != null) visibility.stop();
         core.onPause();
         monitor.onForeground(false);

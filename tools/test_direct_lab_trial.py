@@ -645,6 +645,7 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(live.channels["android"].pipe._lab_apk_path, APK)
         self.assertEqual(live.channels["android"].pipe._mode, "file")
         self.assertEqual(RecordingAndroidTransport.instances[0]._session._mode, "radio")
+        self.assertEqual(RecordingAndroidTransport.instances[0]._poll_interval_s, 0.015)
 
         # Explicit selection, qualification order, observer lifecycle.
         self.assertEqual(self.env.selection_calls, [(SESSION, SERIAL, WINRT)])

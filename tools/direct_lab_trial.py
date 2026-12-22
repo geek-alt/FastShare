@@ -637,6 +637,7 @@ class DirectLabTrial:
 
     def _build_bridge(self) -> None:
         android = AndroidRunAsBridgeTransport(
+            poll_interval_s=0.015,
             adb_path=self.adb_path, serial=self.serial, lab_apk_path=self.lab_apk_path,
         )
         self._transports["android"] = android
