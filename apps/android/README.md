@@ -13,7 +13,7 @@ Android front end for FastShare 0.6.0-dev (versionCode 11, minSdk 26, targetSdk 
 - Offers persistent Default, Red–green, Blue–yellow and High contrast color modes from the contrast icon beside **My key**.
 - Optional **No router?** local-only hotspot mode for Android 13+; 5 GHz hosting is requested on Android 16.1+ when supported and when no other network is active.
 
-Not included: a concurrent Wi-Fi Direct transport alongside an existing Wi-Fi connection. The ordinary flow uses your existing local Wi-Fi network.
+Normal sharing uses the existing local Wi-Fi network. The separate debug lab can test a generated file over a supervised Wi-Fi Direct connection.
 
 ## Debug direct-file test (debug builds only)
 

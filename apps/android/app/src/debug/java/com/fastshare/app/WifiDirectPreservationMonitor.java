@@ -61,6 +61,7 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
 
     private volatile boolean running;
     private volatile boolean foreground;
+    private volatile boolean windowFocused;
     private volatile Handler collectorHandler;
     private HandlerThread collectorThread;
     private ScheduledExecutorService guardExecutor;
@@ -68,7 +69,9 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
     private boolean wifiCallbackRegistered;
     private ThermalRegistrar thermalRegistrar;
     private long sampleGeneration;
+    private int platformSeq;
     private volatile String lastPublishedJson;
+    private volatile String lastPublishedPlatformJson;
 
     // Bridge safety state read by the guard thread.
     private volatile boolean armedForBridge;
@@ -167,6 +170,9 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
      */
     void onForeground(boolean active) {
         foreground = active;
+        if (!active) {
+            windowFocused = false;
+        }
         Handler handler;
         synchronized (lifecycleLock) {
             if (active) {
@@ -186,6 +192,26 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
             final boolean activeValue = active;
             handler.post(() -> {
                 collector.setActivityForeground(activeValue);
+                collector.setWindowFocus(activeValue && windowFocused);
+                requestImmediateSampleLocally();
+            });
+        }
+    }
+
+    /**
+     * Real window-focus callback from the foreground Activity. Platform
+     * foreground requires resumed AND focused AND exact foreground importance.
+     */
+    void onWindowFocus(boolean focused) {
+        boolean value = focused && foreground;
+        if (windowFocused == value) {
+            return;
+        }
+        windowFocused = value;
+        Handler handler = collectorHandler;
+        if (handler != null) {
+            handler.post(() -> {
+                collector.setWindowFocus(windowFocused);
                 requestImmediateSampleLocally();
             });
         }
@@ -214,6 +240,10 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
     /** Read-only latest JSON snapshot (also atomically written to monitor.json). */
     String latestPublishedJson() {
         return lastPublishedJson;
+    }
+
+    String latestPublishedPlatformJson() {
+        return lastPublishedPlatformJson;
     }
 
     WifiDirectMonitorEngine.Status latestStatus() {
@@ -318,6 +348,8 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
         engine.resetForNewMonitoring();
         collector.resetBaseline();
         sampleGeneration = 0L;
+        lastPublishedPlatformJson = null;
+        WifiDirectBridgeFiles.invalidatePlatform(filesDir);
         HandlerThread thread = new HandlerThread(COLLECTOR_THREAD_NAME);
         thread.start();
         collectorThread = thread;
@@ -338,12 +370,15 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
         guard.scheduleWithFixedDelay(guardRunnable, 0L, GUARD_INTERVAL_MS, TimeUnit.MILLISECONDS);
         handler.post(() -> {
             collector.setActivityForeground(foreground);
+            collector.setWindowFocus(foreground && windowFocused);
             requestImmediateSampleLocally();
         });
     }
 
     private void stopThreadsLocked() {
         running = false;
+        lastPublishedPlatformJson = null;
+        WifiDirectBridgeFiles.invalidatePlatform(filesDir);
         unregisterCallbacks();
         Handler handler = collectorHandler;
         HandlerThread thread = collectorThread;
@@ -458,6 +493,8 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
             return;
         }
         long start = clock.elapsedRealtimeMs();
+        int seq = platformSeq == Integer.MAX_VALUE ? 1 : platformSeq + 1;
+        platformSeq = seq;
         engine.onCollectorHeartbeat(start);
         WifiDirectMonitorEngine.Checks checks;
         try {
@@ -465,7 +502,14 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
         } catch (RuntimeException error) {
             checks = WifiDirectMonitorEngine.Checks.unknown();
         }
+        DirectPlatformStatus platform = null;
+        try {
+            platform = collector.samplePlatform(seq, start, clock);
+        } catch (RuntimeException error) {
+            platform = null;
+        }
         long end = clock.elapsedRealtimeMs();
+        publishPlatform(platform);
         long generation = ++sampleGeneration;
         engine.onSample(end, generation, start, Math.max(0L, end - start), checks,
                 currentBridgeState());
@@ -474,6 +518,26 @@ final class WifiDirectPreservationMonitor implements WifiDirectBridgeCore.Preser
             long elapsed = Math.max(0L, clock.elapsedRealtimeMs() - start);
             long delay = Math.max(0L, SAMPLE_INTERVAL_MS - elapsed);
             handler.postDelayed(sampleRunnable, delay);
+        }
+    }
+
+    /**
+     * Publishes platform.json on every sample. A failed collection or write
+     * removes the file so readers cannot consume a stale snapshot.
+     */
+    private void publishPlatform(DirectPlatformStatus status) {
+        if (status == null) {
+            lastPublishedPlatformJson = null;
+            WifiDirectBridgeFiles.invalidatePlatform(filesDir);
+            return;
+        }
+        try {
+            String json = status.toJson();
+            WifiDirectBridgeFiles.writePlatform(filesDir, json);
+            lastPublishedPlatformJson = json;
+        } catch (IOException | RuntimeException error) {
+            lastPublishedPlatformJson = null;
+            WifiDirectBridgeFiles.invalidatePlatform(filesDir);
         }
     }
 

@@ -91,6 +91,12 @@ public final class WifiDirectBridgeActivity extends Activity {
                 return;
             }
             core.onTick();
+            if (resumed && !destroyed && monitor != null) {
+                // Query the real window-focus state on the UI thread every
+                // tick in addition to the focus callback; the monitor dedupes
+                // unchanged values. This covers ordering/callback gaps.
+                monitor.onWindowFocus(hasWindowFocus() && resumed && !destroyed);
+            }
             if (resumed && visibility == null) {
                 consumePendingRequest();
             }
@@ -298,6 +304,14 @@ public final class WifiDirectBridgeActivity extends Activity {
         main.removeCallbacks(tickRunnable);
         main.post(tickRunnable);
         updateUi();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (monitor != null) {
+            monitor.onWindowFocus(hasFocus && resumed && !destroyed);
+        }
     }
 
     @Override

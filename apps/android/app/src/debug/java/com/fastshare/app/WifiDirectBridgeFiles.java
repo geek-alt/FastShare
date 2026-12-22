@@ -28,6 +28,9 @@ final class WifiDirectBridgeFiles {
     static final String STATUS_TMP = "status.tmp";
     static final String MONITOR = "monitor.json";
     static final String MONITOR_TMP = "monitor.tmp";
+    /** Separate low-cost platform snapshot; monitor.json schema is unchanged. */
+    static final String PLATFORM = "platform.json";
+    static final String PLATFORM_TMP = "platform.tmp";
     /** Direct-file diagnostic inbox/reply, separate from the connection bridge. */
     static final String FILE_REQUEST = "file-request.json";
     static final String FILE_CLAIMED = "file-request.claimed";
@@ -79,6 +82,23 @@ final class WifiDirectBridgeFiles {
 
     static void writeMonitor(File filesDir, String json) throws IOException {
         writeAtomic(filesDir, MONITOR, MONITOR_TMP, json);
+    }
+
+    /** Atomically replaces platform.json via its sibling temporary file. */
+    static void writePlatform(File filesDir, String json) throws IOException {
+        writeAtomic(filesDir, PLATFORM, PLATFORM_TMP, json);
+    }
+
+    /** Removes platform.json and any temporary sibling on collection failure. */
+    static void invalidatePlatform(File filesDir) {
+        Path directory = dir(filesDir).toPath();
+        for (String name : new String[] {PLATFORM, PLATFORM_TMP}) {
+            try {
+                Files.deleteIfExists(directory.resolve(name));
+            } catch (IOException ignored) {
+                // Fail closed: no new snapshot was published; retry next sample.
+            }
+        }
     }
 
     /**

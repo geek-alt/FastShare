@@ -2,6 +2,8 @@ package com.fastshare.app;
 
 import android.app.ActivityManager;
 import android.content.Context;
+import android.content.pm.PackageManager;
+import android.location.LocationManager;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
@@ -13,6 +15,8 @@ import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.PowerManager;
+import android.os.Process;
+import android.provider.Settings;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -44,8 +48,8 @@ import java.util.regex.Pattern;
  *   <li>Thermal status (API 29+) must not exceed baseline; API 26-28 returns
  *       null (unknown, fail-closed). Mobile counters (TrafficStats) must stay
  *       exactly at baseline; unsupported (-1) returns null.</li>
- *   <li>Foreground requires the resumed activity callback plus a positive
- *       process importance no lower than IMPORTANCE_FOREGROUND_SERVICE.</li>
+ *   <li>Foreground requires resumed AND window focus AND exact process
+ *       importance IMPORTANCE_FOREGROUND.</li>
  * </ul>
  */
 final class WifiDirectMonitorCollector {
@@ -53,8 +57,9 @@ final class WifiDirectMonitorCollector {
     private final Context appContext;
     private final byte[] salt = new byte[16];
     private boolean frozen;
-    /** Set only on the collector HandlerThread from the foreground callback. */
+    /** Set only on the collector HandlerThread from the resume/focus callbacks. */
     private boolean activityForeground;
+    private boolean windowFocused;
 
     private String baselineWifiIdentityHash;
     private Network callbackStation;
@@ -117,6 +122,10 @@ final class WifiDirectMonitorCollector {
         activityForeground = foreground;
     }
 
+    void setWindowFocus(boolean focused) {
+        windowFocused = focused;
+    }
+
     synchronized WifiDirectMonitorEngine.Checks sample() {
         Boolean wifi = null;
         Boolean association = null;
@@ -142,21 +151,7 @@ final class WifiDirectMonitorCollector {
             routes = null;
         }
         try {
-            if (!activityForeground) {
-                foreground = Boolean.FALSE;
-            } else {
-                ActivityManager am = (ActivityManager) appContext
-                        .getSystemService(Context.ACTIVITY_SERVICE);
-                if (am != null) {
-                    ActivityManager.RunningAppProcessInfo info =
-                            new ActivityManager.RunningAppProcessInfo();
-                    ActivityManager.getMyMemoryState(info);
-                    if (info.importance > 0) {
-                        foreground = info.importance
-                                <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE;
-                    }
-                }
-            }
+            foreground = sampleForeground();
         } catch (RuntimeException ignored) {
             foreground = null;
         }
@@ -194,6 +189,87 @@ final class WifiDirectMonitorCollector {
         }
         return new WifiDirectMonitorEngine.Checks(wifi, vpn, routes, foreground, thermal, mobile,
                 association);
+    }
+
+    /**
+     * Resumed AND window-focused AND exact foreground process importance.
+     * Returns null only when ActivityManager itself cannot be read.
+     */
+    private int currentImportance() {
+        ActivityManager am = (ActivityManager) appContext
+                .getSystemService(Context.ACTIVITY_SERVICE);
+        if (am == null) {
+            return -1;
+        }
+        ActivityManager.RunningAppProcessInfo info =
+                new ActivityManager.RunningAppProcessInfo();
+        ActivityManager.getMyMemoryState(info);
+        return info.importance;
+    }
+
+    private Boolean sampleForeground() {
+        if (!activityForeground || !windowFocused) {
+            return Boolean.FALSE;
+        }
+        int importance = currentImportance();
+        if (importance < 0) {
+            return null;
+        }
+        return importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
+    }
+
+    /**
+     * Cheap real-current platform sample for files/direct-bridge/platform.json.
+     * Permission grants, LocationManager mode, Location Settings mode, exact
+     * foreground importance and thermal status are read on every call. Any
+     * unsupported API or failed reading returns null so the caller invalidates
+     * the stale file instead of inventing a value.
+     */
+    DirectPlatformStatus samplePlatform(int seq, long startMs,
+            WifiDirectBridgeCore.Clock clock) {
+        if (Build.VERSION.SDK_INT < 29 || clock == null) {
+            // getCurrentThermalStatus is API 29+; older devices fail closed.
+            return null;
+        }
+        try {
+            int uid = Process.myUid();
+            boolean nearby = appContext.checkSelfPermission(
+                    "android.permission.NEARBY_WIFI_DEVICES")
+                    == PackageManager.PERMISSION_GRANTED;
+            boolean localNetwork = appContext.checkSelfPermission(
+                    "android.permission.ACCESS_LOCAL_NETWORK")
+                    == PackageManager.PERMISSION_GRANTED;
+            boolean precise = appContext.checkSelfPermission(
+                    "android.permission.ACCESS_FINE_LOCATION")
+                    == PackageManager.PERMISSION_GRANTED;
+            LocationManager locationManager =
+                    appContext.getSystemService(LocationManager.class);
+            if (locationManager == null) {
+                return null;
+            }
+            boolean location = locationManager.isLocationEnabled();
+            int locationMode = Settings.Secure.getInt(appContext.getContentResolver(),
+                    Settings.Secure.LOCATION_MODE, -1);
+            Boolean foreground = sampleForeground();
+            if (foreground == null) {
+                return null;
+            }
+            PowerManager powerManager =
+                    appContext.getSystemService(PowerManager.class);
+            if (powerManager == null) {
+                return null;
+            }
+            int thermal = powerManager.getCurrentThermalStatus();
+            if (thermal < 0) {
+                return null;
+            }
+            long endMs = Math.max(startMs, clock.elapsedRealtimeMs());
+            return new DirectPlatformStatus(uid, seq, startMs, endMs, nearby,
+                    localNetwork, precise, location, locationMode,
+                    foreground.booleanValue(), thermal);
+        } catch (RuntimeException error) {
+            return null;
+        }
     }
 
     private Boolean[] sampleWifiAndAssociation() {
