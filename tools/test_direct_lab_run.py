@@ -1,0 +1,891 @@
+"""Focused offline tests for direct_lab_run. No device, network or subprocess."""
+import contextlib
+import json
+import re
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import direct_ledger
+import direct_lab_run
+import direct_lab_trial
+from direct_bounded_probe import ProbeAuthorization
+from direct_fast_monitor import DIRECT_LAB_FOREGROUND_APP
+from direct_file_live import peer_reference
+from direct_file_session import FileConsent
+from direct_ledger import Ledger
+from direct_watchdog import ROLE_ANDROID_GO
+
+ADB = r"C:\private-tools\adb.exe"
+SERIAL = "USB-LAB-1"
+APK = "/data/app/~~abc/com.fastshare.app.directlab-def/base.apk"
+PID = 4321
+PORT = 45000
+LABEL = "0123456789abcdef"
+AEP = "WiFiDirect#AA:BB:CC:DD:EE:FF"
+RADIO_REF = "RADIO-APPROVAL-SECRET-001"
+LIVENESS_REF = "LIVENESS-APPROVAL-SECRET-002"
+SESSION = "b" * 32
+
+
+def good_report():
+    return {
+        "schema": direct_lab_trial.SCHEMA,
+        "ok": True,
+        "config": "B1-C",
+        "role": ROLE_ANDROID_GO,
+        "session": SESSION,
+        "transfer": {
+            "bytes": 65536,
+            "sender": "android",
+            "sha256": "0" * 64,
+            "signatures_verified": True,
+            "direct_counters_verified": True,
+            "endpoint_elapsed_ns": {"android": 1, "windows": 1},
+            "sustained_benchmark": False,
+        },
+        "bridge": {"ok": True, "cleanup": {"cleanup_verified": True}},
+        "qualification": {
+            "schema": "direct-qualification/1",
+            "ok": True,
+            "qualified": True,
+            "pairs": 100,
+            "provider_observations": 100,
+            "p99_ms": 12.5,
+            "max_ms": 40.0,
+            "max_collection_ms": 9.0,
+        },
+        "restoration": {
+            "baseline_prepared": True,
+            "background_started": True,
+            "cleanup_boundary_calls": 1,
+            "wait_calls": 1,
+            "wait_ready": True,
+            "wait_budget_s": 0.5,
+            "verified": True,
+        },
+        "cleanup": {"cleanup_verified": True, "cleanup_errors": []},
+    }
+
+
+class ScriptedInput:
+    def __init__(self, answers):
+        self.answers = list(answers)
+        self.prompts = []
+
+    def __call__(self, prompt):
+        self.prompts.append(prompt)
+        if not self.answers:
+            raise EOFError("no more scripted input")
+        return self.answers.pop(0)
+
+
+class FakeSelection:
+    def __init__(self, session, config, serial, label):
+        self.label = label
+        self.selected_aep = AEP
+        self.peer_reference = peer_reference(session, config, serial, AEP)
+        self.expires = None
+        self.confirm_calls = []
+        self.used = False
+
+    @property
+    def confirm_selection(self):
+        return self._confirm
+
+    def _confirm(self, consent, serial, aep):
+        self.confirm_calls.append((consent, serial, aep))
+        if self.used:
+            return False
+        self.used = True
+        return True
+
+
+class FakeOperatorSelection:
+    instances = []
+    scan_labels = (LABEL,)
+
+    def __init__(self, *, session, config, serial, adb_path):
+        self.session = session
+        self.config = config
+        self.serial = serial
+        self.adb_path = adb_path
+        self.labels = self.scan_labels
+        self.closed = False
+        self.scanned = False
+        self.select_calls = []
+        self.selected = None
+        FakeOperatorSelection.instances.append(self)
+
+    def scan(self):
+        self.scanned = True
+        return self.labels
+
+    def select(self, label, *, os_pairing_confirmed, expires):
+        self.select_calls.append((label, os_pairing_confirmed, expires))
+        if os_pairing_confirmed is not True:
+            raise AssertionError("os confirmation was not explicit")
+        selected = FakeSelection(self.session, self.config, self.serial, label)
+        selected.expires = expires
+        self.selected = selected
+        self.closed = True
+        return selected
+
+    def close(self):
+        self.closed = True
+
+
+class FakeManager:
+    instances = []
+    wait_ready_result = True
+
+    def __init__(self, *, adb_path, serial, windows_pid):
+        self.adb_path = adb_path
+        self.serial = serial
+        self.windows_pid = windows_pid
+        self.events = []
+        self.started = False
+        self.closed = False
+        self.failure_reason = None
+        self.healthy = False
+        self.ready = False
+        FakeManager.instances.append(self)
+
+    def start(self):
+        self.events.append("start")
+        self.started = True
+        self.healthy = True
+        self.ready = True
+
+    def wait_ready(self, timeout_s=None):
+        self.events.append(("wait_ready", timeout_s))
+        return self.wait_ready_result and self.started and not self.closed
+
+    def close(self):
+        self.events.append("close")
+        self.closed = True
+        self.ready = False
+        self.healthy = False
+
+
+class FakePolicy:
+    instances = []
+
+    def __init__(self, manager, *, serial, adb_path):
+        self.manager = manager
+        self.serial = serial
+        self.adb_path = adb_path
+        self.uid = "10708"
+        FakePolicy.instances.append(self)
+
+
+class FakeStreams:
+    instances = []
+
+    def __init__(self, *, adb_path, serial, policy):
+        self.adb_path = adb_path
+        self.serial = serial
+        self.policy = policy
+        self.events = []
+        self.entered = False
+        self.closed = False
+        FakeStreams.instances.append(self)
+
+    def __enter__(self):
+        self.entered = True
+        self.events.append("enter")
+        self.manager_started_at_enter = getattr(self.policy.manager, "started", None)
+        return self
+
+    def __call__(self):
+        return {}
+
+    def close(self):
+        self.closed = True
+        self.events.append("close")
+
+
+class FakeObserver:
+    instances = []
+
+    def __init__(self, *, adb_path, android_serial):
+        self.adb_path = adb_path
+        self.android_serial = android_serial
+        self.closed = False
+        FakeObserver.instances.append(self)
+
+    def close(self):
+        self.closed = True
+
+
+class FakeLease:
+    def __init__(self, approval_reference):
+        self.lease_id = "lease-fixed-0001"
+        self.approval_reference = approval_reference
+        self.role = ROLE_ANDROID_GO
+        self.stage = "B1"
+        self.scope = "connection_diagnostic"
+        self.consumed = False
+        self.revoked = False
+        self.stage_c_eligible = False
+        self.issuer = "direct-lab-run"
+
+
+class FakeProbe:
+    def __init__(self, authorization):
+        self.authorization = authorization
+        self.calls = []
+
+    def __call__(self, context=None):
+        self.calls.append(context)
+        return {"status": "passed", "dns": "passed", "external_tcp": "passed"}
+
+
+class FakeProvider:
+    instances = []
+    wait_ready_result = True
+    report_overrides = {}
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.events = []
+        self.started = False
+        self.closed = False
+        FakeProvider.instances.append(self)
+
+    def start(self):
+        self.events.append("start")
+        self.started = True
+        self.streams_entered_at_start = getattr(
+            self.kwargs.get("android_reader"), "entered", None
+        )
+        return self
+
+    def wait_ready(self, timeout_s=None):
+        self.events.append(("wait_ready", timeout_s))
+        return self.wait_ready_result
+
+    def report(self):
+        data = {
+            "started": self.started,
+            "closed": self.closed,
+            "snapshot_fresh": True,
+            "tcp_controls": {"status": "frozen"},
+            "warmup_elapsed_ms": 2500,
+            "min_warmup_s": 2.0,
+            "callbacks": {"restoration_configured": True},
+        }
+        data.update(self.report_overrides)
+        return data
+
+    def close(self):
+        self.events.append("close")
+        self.closed = True
+
+
+def reset_fakes():
+    FakeOperatorSelection.instances = []
+    FakeOperatorSelection.scan_labels = (LABEL,)
+    FakeManager.instances = []
+    FakeManager.wait_ready_result = True
+    FakePolicy.instances = []
+    FakeStreams.instances = []
+    FakeObserver.instances = []
+    FakeProvider.instances = []
+    FakeProvider.wait_ready_result = True
+    FakeProvider.report_overrides = {}
+
+
+def make_answers(ledger_path, changes=None):
+    values = [
+        ADB,
+        SERIAL,
+        APK,
+        str(PID),
+        str(ledger_path),
+        LABEL,
+        direct_lab_run.OS_CONFIRM_TOKEN,
+        RADIO_REF,
+        direct_lab_run.RADIO_CONFIRM_TOKEN,
+        "android",
+        str(PORT),
+        direct_lab_run.FILE_CONFIRM_TOKEN,
+        LIVENESS_REF,
+        direct_lab_run.LIVENESS_CONFIRM_TOKEN,
+    ]
+    for index, value in (changes or {}).items():
+        values[index] = value
+    return values
+
+
+class GatedProbeTests(unittest.TestCase):
+    def test_gate_blocks_probe_until_passive_readiness_is_true(self):
+        calls = []
+        probe = lambda context: calls.append(context) or {"status": "passed"}
+        state = {"ready": False}
+        gate = direct_lab_run.GatedLivenessProbe(probe, lambda: state["ready"])
+        blocked = gate({"phase": "preflight"})
+        self.assertEqual(blocked["status"], "unknown")
+        self.assertEqual(blocked["reason"], "passive_not_ready")
+        self.assertEqual(calls, [])
+        self.assertEqual(gate.blocked_calls, 1)
+        self.assertEqual(gate.forwarded_calls, 0)
+        state["ready"] = True
+        passed = gate({"phase": "during"})
+        self.assertEqual(passed["status"], "passed")
+        self.assertEqual(calls, [{"phase": "during"}])
+        self.assertEqual(gate.blocked_calls, 1)
+        self.assertEqual(gate.forwarded_calls, 1)
+
+    def test_truthy_non_bool_or_raising_gate_blocks(self):
+        calls = []
+        probe = lambda context: calls.append(context) or {"status": "passed"}
+        for gate_fn in (lambda: 1, lambda: (_ for _ in ()).throw(RuntimeError("boom"))):
+            gate = direct_lab_run.GatedLivenessProbe(probe, gate_fn)
+            self.assertEqual(gate({"phase": "preflight"})["status"], "unknown")
+            self.assertEqual(calls, [])
+            self.assertEqual(gate.blocked_calls, 1)
+        unarmed = direct_lab_run.GatedLivenessProbe(None, lambda: True)
+        self.assertEqual(unarmed({"phase": "preflight"})["status"], "unknown")
+        self.assertEqual(calls, [])
+        unarmed.arm(probe)
+        self.assertEqual(unarmed({"phase": "during"})["status"], "passed")
+        self.assertEqual(calls, [{"phase": "during"}])
+        with self.assertRaises(direct_lab_run.LabRunError):
+            unarmed.arm(probe)
+
+    @mock.patch.object(direct_lab_run.direct_lab_focus, "wait_for_foreground", return_value=True)
+    def test_wait_for_foreground_delegates_with_exact_timeout(self, helper):
+        self.assertTrue(direct_lab_run.wait_for_foreground(42, timeout_s=20.0))
+        helper.assert_called_once_with(42, timeout_s=20.0)
+
+    def test_passive_readiness_requires_started_ready_warm_frozen_fresh_pair(self):
+        manager = SimpleNamespace(
+            started=True, closed=False, failure_reason=None, healthy=True, ready=True
+        )
+        report = {
+            "started": True,
+            "closed": False,
+            "snapshot_fresh": True,
+            "tcp_controls": {"status": "frozen"},
+            "warmup_elapsed_ms": 2500,
+            "min_warmup_s": 2.0,
+            "callbacks": {"restoration_configured": True},
+        }
+        provider = SimpleNamespace(
+            started=True, closed=False, report=lambda: dict(report)
+        )
+        self.assertTrue(direct_lab_run.passive_readiness_ok(manager, provider))
+        for attr, value in (
+            ("started", False),
+            ("closed", True),
+            ("failure_reason", "fault"),
+            ("healthy", False),
+            ("ready", False),
+        ):
+            original = getattr(manager, attr)
+            setattr(manager, attr, value)
+            self.assertFalse(direct_lab_run.passive_readiness_ok(manager, provider))
+            setattr(manager, attr, original)
+        provider.started = False
+        self.assertFalse(direct_lab_run.passive_readiness_ok(manager, provider))
+        provider.started = True
+        for key, value in (
+            ("snapshot_fresh", False),
+            ("tcp_controls", {"status": "warming"}),
+            ("warmup_elapsed_ms", 100),
+            ("callbacks", {"restoration_configured": False}),
+            ("started", False),
+        ):
+            original = report[key]
+            report[key] = value
+            self.assertFalse(direct_lab_run.passive_readiness_ok(manager, provider))
+            report[key] = original
+        self.assertFalse(direct_lab_run.passive_readiness_ok(manager, None))
+        self.assertFalse(direct_lab_run.passive_readiness_ok(None, provider))
+
+        def raising():
+            raise RuntimeError("report failed")
+
+        broken = SimpleNamespace(started=True, closed=False, report=raising)
+        self.assertFalse(direct_lab_run.passive_readiness_ok(manager, broken))
+
+
+class OperatorConsoleTests(unittest.TestCase):
+    def setUp(self):
+        reset_fakes()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.ledger_path = Path(self.tmp.name) / "ledger.sqlite"
+        direct_ledger.create(self.ledger_path)
+        self.ledger_before = self.ledger_path.read_bytes()
+        self.totals_before = Ledger(self.ledger_path, "B1-C").totals()
+
+        self.outputs = []
+        self.calibrated_calls = []
+        self.policy_calls = []
+        self.streams_calls = []
+        self.observer_calls = []
+        self.lease_calls = []
+        self.probe_factory_calls = []
+        self.probes = []
+        self.trial_calls = []
+        self.trial_report = good_report()
+        self.trial_exc = None
+        self.trial_hook = None
+        self.gate_results = []
+        self.focus_calls = []
+        self.focus_result = True
+        self.script = None
+
+        self.stack = contextlib.ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(
+            mock.patch.object(
+                direct_lab_run, "calibrated_monitor", side_effect=self._calibrated
+            )
+        )
+        self.stack.enter_context(
+            mock.patch.object(direct_lab_run, "LabVpnPolicy", side_effect=self._policy)
+        )
+        self.stack.enter_context(
+            mock.patch.object(direct_lab_run, "AppStreams", side_effect=self._streams)
+        )
+        self.stack.enter_context(
+            mock.patch.object(
+                direct_lab_run, "PhysicalRestorationObserver", side_effect=self._observer
+            )
+        )
+        self.stack.enter_context(
+            mock.patch.object(
+                direct_lab_run, "PreservationLiveProvider", side_effect=self._provider
+            )
+        )
+        self.stack.enter_context(
+            mock.patch.object(direct_lab_run, "issue_role_lease", side_effect=self._lease)
+        )
+        self.stack.enter_context(
+            mock.patch.object(
+                direct_lab_run,
+                "authorized_bounded_probe",
+                side_effect=self._probe_factory,
+            )
+        )
+        self.stack.enter_context(
+            mock.patch.object(
+                direct_lab_run, "OperatorSelection", FakeOperatorSelection
+            )
+        )
+        self.stack.enter_context(
+            mock.patch.object(
+                direct_lab_run, "wait_for_foreground", side_effect=self._wait
+            )
+        )
+        self.stack.enter_context(
+            mock.patch.object(
+                direct_lab_run, "run_direct_lab_trial", side_effect=self._trial
+            )
+        )
+        self.create_mock = self.stack.enter_context(
+            mock.patch.object(
+                direct_ledger, "create", side_effect=AssertionError("must not create")
+            )
+        )
+
+    def _calibrated(self, **kwargs):
+        self.calibrated_calls.append(kwargs)
+        return FakeManager(**kwargs)
+
+    def _policy(self, manager, *, serial, adb_path):
+        self.policy_calls.append((manager, serial, adb_path))
+        return FakePolicy(manager, serial=serial, adb_path=adb_path)
+
+    def _streams(self, *, adb_path, serial, policy):
+        self.streams_calls.append((adb_path, serial, policy))
+        return FakeStreams(adb_path=adb_path, serial=serial, policy=policy)
+
+    def _observer(self, *, adb_path, android_serial):
+        self.observer_calls.append((adb_path, android_serial))
+        return FakeObserver(adb_path=adb_path, android_serial=android_serial)
+
+    def _lease(self, **kwargs):
+        self.lease_calls.append(kwargs)
+        return FakeLease(kwargs.get("approval_reference"))
+
+    def _probe_factory(self, authorization, **kwargs):
+        self.probe_factory_calls.append((authorization, kwargs))
+        probe = FakeProbe(authorization)
+        self.probes.append(probe)
+        return probe
+
+    def _provider(self, **kwargs):
+        return FakeProvider(**kwargs)
+
+    def _wait(self, pid, timeout_s=direct_lab_run.FOREGROUND_TIMEOUT_S):
+        self.focus_calls.append(
+            (pid, timeout_s, len(self.script.prompts) if self.script is not None else None)
+        )
+        return self.focus_result
+
+    def _trial(self, **kwargs):
+        self.trial_calls.append(kwargs)
+        if self.trial_hook is not None:
+            self.trial_hook(kwargs)
+        if self.trial_exc is not None:
+            raise self.trial_exc
+        return self.trial_report
+
+    def _main(self, answers):
+        self.script = ScriptedInput(answers)
+        return direct_lab_run.main(input_fn=self.script, output_fn=self.outputs.append)
+
+    def test_successful_wiring_redacted_output_and_existing_ledger(self):
+        def hook(kwargs):
+            self.gate_results.append(kwargs["liveness_observer"]({"phase": "preflight"}))
+
+        self.trial_hook = hook
+        rc = self._main(make_answers(self.ledger_path))
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.script.answers, [])
+        self.assertEqual(len(self.script.prompts), 14)
+        self.assertEqual(self.focus_calls, [(PID, 20.0, 14)])
+        self.assertEqual(self.outputs[0], "Saved pairing labels (opaque): " + LABEL)
+        self.assertEqual(self.outputs[1], direct_lab_run.FOREGROUND_PROMPT)
+        self.assertEqual(
+            direct_lab_run.FOREGROUND_PROMPT,
+            "Switch to the Windows FastShare lab and keep both apps in front now",
+        )
+        summary = json.loads(self.outputs[-1])
+        self.assertEqual(summary["schema"], "direct-lab-run/1")
+        self.assertTrue(summary["ok"])
+        self.assertEqual(summary["config"], "B1-C")
+        self.assertEqual(summary["bytes"], 65536)
+        self.assertEqual(summary["sender"], "android")
+        self.assertTrue(summary["signatures_verified"])
+        self.assertTrue(summary["direct_counters_verified"])
+        self.assertTrue(summary["qualified"])
+        self.assertEqual(summary["pairs"], 100)
+        self.assertEqual(summary["provider_observations"], 100)
+        self.assertTrue(summary["restoration_verified"])
+        self.assertTrue(summary["cleanup_verified"])
+
+        # Actual dependency wiring.
+        self.assertEqual(
+            self.calibrated_calls,
+            [{"adb_path": ADB, "serial": SERIAL, "windows_pid": PID}],
+        )
+        manager = FakeManager.instances[0]
+        policy = FakePolicy.instances[0]
+        self.assertEqual(self.policy_calls, [(manager, SERIAL, ADB)])
+        self.assertEqual(policy.manager, manager)
+        self.assertEqual(self.streams_calls, [(ADB, SERIAL, policy)])
+        streams = FakeStreams.instances[0]
+        self.assertTrue(streams.entered)
+        self.assertEqual(
+            self.observer_calls, [(ADB, SERIAL)]
+        )
+        observer = FakeObserver.instances[0]
+        self.assertEqual(self.lease_calls[0]["role"], ROLE_ANDROID_GO)
+        self.assertEqual(self.lease_calls[0]["issuer"], "direct-lab-run")
+        self.assertEqual(self.lease_calls[0]["approval_reference"], RADIO_REF)
+        self.assertIsInstance(self.lease_calls[0]["not_after"], float)
+
+        provider = FakeProvider.instances[0]
+        self.assertIs(provider.kwargs["android_reader"], streams)
+        self.assertIs(provider.kwargs["android_vpn_policy_observer"], policy)
+        self.assertIs(provider.kwargs["fast_monitor"], manager)
+        self.assertIs(provider.kwargs["restoration_observer"], observer)
+        self.assertEqual(provider.kwargs["adb_path"], ADB)
+        self.assertEqual(provider.kwargs["android_serial"], SERIAL)
+        self.assertEqual(provider.kwargs["windows_foreground_pid"], PID)
+        self.assertEqual(
+            provider.kwargs["windows_foreground_app_path"], DIRECT_LAB_FOREGROUND_APP
+        )
+        self.assertEqual(provider.kwargs["authorization_id"], "lease-fixed-0001")
+        self.assertIsNone(provider.kwargs.get("authorization_provider"))
+        self.assertNotIn("liveness_authorization", provider.kwargs)
+        gate = provider.kwargs["liveness_probe"]
+        self.assertIsInstance(gate, direct_lab_run.GatedLivenessProbe)
+        self.assertEqual(self.gate_results, [
+            {"status": "passed", "dns": "passed", "external_tcp": "passed"}
+        ])
+        self.assertEqual(len(self.probes), 1)
+        self.assertEqual(self.probes[0].calls, [{"phase": "preflight"}])
+        self.assertEqual(gate.forwarded_calls, 1)
+        self.assertEqual(gate.blocked_calls, 0)
+
+        # Bounded probe authorization: separate ref and default durable state only.
+        self.assertEqual(len(self.probe_factory_calls), 1)
+        authorization, probe_kwargs = self.probe_factory_calls[0]
+        self.assertIsInstance(authorization, ProbeAuthorization)
+        self.assertEqual(authorization.approval_reference, LIVENESS_REF)
+        self.assertIs(authorization.operator_approved, True)
+        self.assertEqual(probe_kwargs, {})
+        self.assertNotEqual(LIVENESS_REF, RADIO_REF)
+
+        # Ordering: monitors start after focus handoff; passive readiness before probe/trial.
+        self.assertEqual(self.focus_calls[0][2], 14)
+        self.assertTrue(streams.manager_started_at_enter)
+        self.assertTrue(provider.streams_entered_at_start)
+        self.assertIn(("wait_ready", direct_lab_run.MONITOR_READY_TIMEOUT_S), manager.events)
+        self.assertIn(("wait_ready", direct_lab_run.PROVIDER_READY_TIMEOUT_S), provider.events)
+
+        # Trial kwargs and separate consents.
+        self.assertEqual(len(self.trial_calls), 1)
+        trial_kwargs = self.trial_calls[0]
+        self.assertIs(trial_kwargs["manager"], manager)
+        self.assertIs(trial_kwargs["provider"], provider)
+        self.assertIs(trial_kwargs["liveness_observer"], gate)
+        self.assertIs(trial_kwargs["restoration_observer"], observer)
+        self.assertEqual(trial_kwargs["adb_path"], ADB)
+        self.assertEqual(trial_kwargs["serial"], SERIAL)
+        self.assertEqual(trial_kwargs["lab_apk_path"], APK)
+        self.assertEqual(trial_kwargs["windows_foreground_pid"], PID)
+        self.assertEqual(
+            trial_kwargs["windows_foreground_app_path"], DIRECT_LAB_FOREGROUND_APP
+        )
+        lease = trial_kwargs["lease"]
+        self.assertEqual(lease.lease_id, "lease-fixed-0001")
+        self.assertEqual(lease.approval_reference, RADIO_REF)
+        authorization_obj = trial_kwargs["authorization"]
+        self.assertEqual(authorization_obj.config, "B1-C")
+        self.assertEqual(authorization_obj.role, ROLE_ANDROID_GO)
+        self.assertEqual(authorization_obj.approval_reference, RADIO_REF)
+        self.assertTrue(authorization_obj.connection_only)
+        self.assertFalse(authorization_obj.payload_permitted)
+        self.assertFalse(authorization_obj.stage_c_eligible)
+
+        selection_run = FakeOperatorSelection.instances[0]
+        selected = selection_run.selected
+        self.assertIsNotNone(selected)
+        self.assertEqual(selected.label, LABEL)
+        self.assertEqual(selection_run.select_calls[0][0], LABEL)
+        self.assertIs(selection_run.select_calls[0][1], True)
+        self.assertIsInstance(selection_run.select_calls[0][2], float)
+        self.assertEqual(trial_kwargs["windows_peer_id"], AEP)
+
+        consent = trial_kwargs["consent"]
+        self.assertIsInstance(consent, FileConsent)
+        self.assertEqual(consent.config, "B1-C")
+        self.assertEqual(consent.size, 65536)
+        self.assertEqual(consent.sender, "android")
+        self.assertEqual(consent.port, PORT)
+        self.assertEqual(consent.expires, selected.expires)
+        self.assertEqual(consent.peer_reference, selected.peer_reference)
+        self.assertEqual(len(consent.session), 32)
+        self.assertRegex(consent.session, r"^[0-9a-f]{32}$")
+        self.assertNotEqual(consent.session, "0" * 32)
+        confirm = trial_kwargs["confirm_selection"]
+        self.assertTrue(callable(confirm))
+        self.assertIs(confirm(consent, SERIAL, AEP), True)
+        self.assertIs(confirm(consent, SERIAL, AEP), False)
+        self.assertEqual(len(selected.confirm_calls), 2)
+
+        ledger = trial_kwargs["ledger"]
+        self.assertIsInstance(ledger, Ledger)
+        self.assertEqual(ledger.config, "B1-C")
+        self.assertEqual(Path(ledger.path), self.ledger_path.resolve())
+
+        # Ledger is existing-only: never created/reset and unchanged after run.
+        self.create_mock.assert_not_called()
+        self.assertEqual(self.ledger_path.read_bytes(), self.ledger_before)
+        self.assertEqual(Ledger(self.ledger_path, "B1-C").totals(), self.totals_before)
+        self.assertTrue(self.ledger_path.is_file())
+
+        # Cleanup closes all resources.
+        self.assertTrue(provider.closed)
+        self.assertTrue(manager.closed)
+        self.assertTrue(observer.closed)
+        self.assertTrue(streams.closed)
+        self.assertEqual(self.focus_calls[0][1], 20.0)
+
+        # No secrets or addresses in output.
+        text = "\n".join(self.outputs)
+        for secret in (
+            SERIAL,
+            RADIO_REF,
+            LIVENESS_REF,
+            AEP,
+            consent.session,
+            consent.peer_reference,
+            str(self.ledger_path),
+            ADB,
+            APK,
+            str(PID),
+        ):
+            self.assertNotIn(secret, text)
+        self.assertIsNone(re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", text))
+        self.assertNotIn(SESSION, text)
+
+    def test_explicit_label_and_independent_os_confirmation_never_auto_approved(self):
+        # Even with one label, omitting input fails closed without selecting.
+        rc = self._main(make_answers(self.ledger_path)[:5])
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.outputs[-1], "ERROR input_closed")
+        run = FakeOperatorSelection.instances[0]
+        self.assertTrue(run.scanned)
+        self.assertEqual(run.select_calls, [])
+        self.assertTrue(run.closed)
+        self.assertEqual(self.focus_calls, [])
+        self.assertEqual(self.calibrated_calls, [])
+
+        for index, value, code in (
+            (5, "", "label_required"),
+            (5, "ffffffffffffffff", "label_not_offered"),
+            (6, "", "os_pairing_not_confirmed"),
+            (6, "yes", "os_pairing_not_confirmed"),
+        ):
+            with self.subTest(index=index, value=value):
+                reset_fakes()
+                self.outputs = []
+                self.focus_calls = []
+                self.calibrated_calls = []
+                self.trial_calls = []
+                rc = self._main(make_answers(self.ledger_path, {index: value}))
+                self.assertEqual(rc, 1)
+                self.assertEqual(self.outputs[-1], "ERROR " + code)
+                run = FakeOperatorSelection.instances[0]
+                self.assertEqual(run.select_calls, [])
+                self.assertTrue(run.closed)
+                self.assertEqual(self.focus_calls, [])
+                self.assertEqual(self.calibrated_calls, [])
+                self.assertEqual(self.trial_calls, [])
+
+    def test_radio_file_and_liveness_consents_are_separate_and_never_auto(self):
+        for index, value, code in (
+            (8, "", "radio_not_confirmed"),
+            (8, "yes", "radio_not_confirmed"),
+            (11, "", "file_not_confirmed"),
+            (11, "yes", "file_not_confirmed"),
+            (13, "", "liveness_not_confirmed"),
+            (13, "yes", "liveness_not_confirmed"),
+            (12, RADIO_REF, "liveness_reference_invalid"),
+        ):
+            with self.subTest(index=index, value=value):
+                reset_fakes()
+                self.outputs = []
+                self.focus_calls = []
+                self.calibrated_calls = []
+                self.trial_calls = []
+                self.probe_factory_calls = []
+                rc = self._main(make_answers(self.ledger_path, {index: value}))
+                self.assertEqual(rc, 1)
+                self.assertEqual(self.outputs[-1], "ERROR " + code)
+                self.assertEqual(self.focus_calls, [])
+                self.assertEqual(self.calibrated_calls, [])
+                self.assertEqual(self.trial_calls, [])
+                self.assertEqual(self.probe_factory_calls, [])
+                self.assertEqual(self.lease_calls, [])
+                self.assertEqual(self.create_mock.call_count, 0)
+
+    def test_missing_or_invalid_ledger_fails_without_creating_or_resetting(self):
+        missing = Path(self.tmp.name) / "missing.sqlite"
+        rc = self._main(make_answers(missing))
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.outputs[-1], "ERROR ledger_missing")
+        self.assertFalse(missing.exists())
+        self.create_mock.assert_not_called()
+        self.assertEqual(self.focus_calls, [])
+        self.assertEqual(self.calibrated_calls, [])
+
+        broken = Path(self.tmp.name) / "broken.sqlite"
+        broken.write_bytes(b"not a ledger")
+        broken_before = broken.read_bytes()
+        rc = self._main(make_answers(broken))
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.outputs[-1], "ERROR ledger_unavailable")
+        self.assertEqual(broken.read_bytes(), broken_before)
+        self.create_mock.assert_not_called()
+        self.assertEqual(self.focus_calls, [])
+
+        # Existing ledger remains untouched by a successful console flow.
+        self.assertEqual(Ledger(self.ledger_path, "B1-C").totals(), self.totals_before)
+
+    def test_foreground_handoff_is_after_all_prompts_and_before_monitors(self):
+        self.focus_result = False
+        rc = self._main(make_answers(self.ledger_path))
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.outputs[-1], "ERROR foreground_not_observed")
+        self.assertEqual(self.focus_calls, [(PID, 20.0, 14)])
+        self.assertEqual(self.calibrated_calls, [])
+        self.assertEqual(self.trial_calls, [])
+        self.assertEqual(self.probe_factory_calls, [])
+        self.assertEqual(
+            self.outputs[:2],
+            ["Saved pairing labels (opaque): " + LABEL, direct_lab_run.FOREGROUND_PROMPT],
+        )
+
+    def test_provider_not_ready_fails_closed_and_cleans_up(self):
+        FakeProvider.wait_ready_result = False
+        rc = self._main(make_answers(self.ledger_path))
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.outputs[-1], "ERROR provider_not_ready")
+        self.assertEqual(self.trial_calls, [])
+        self.assertTrue(FakeProvider.instances[0].closed)
+        self.assertTrue(FakeManager.instances[0].closed)
+        self.assertTrue(FakeObserver.instances[0].closed)
+        self.assertTrue(FakeStreams.instances[0].closed)
+
+    def test_passive_readiness_unverified_blocks_trial(self):
+        FakeProvider.report_overrides = {"snapshot_fresh": False}
+        rc = self._main(make_answers(self.ledger_path))
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.outputs[-1], "ERROR passive_readiness_unverified")
+        self.assertEqual(self.trial_calls, [])
+        self.assertEqual(self.probes, [])
+        self.assertTrue(FakeProvider.instances[0].closed)
+        self.assertTrue(FakeStreams.instances[0].closed)
+
+    def test_trial_failure_reports_fixed_code_without_secrets(self):
+        self.trial_exc = direct_lab_trial.LabTrialError(
+            "qualification_failed:not_qualified"
+        )
+        rc = self._main(make_answers(self.ledger_path))
+        self.assertEqual(rc, 1)
+        self.assertEqual(
+            self.outputs[-1], "ERROR qualification_failed:not_qualified"
+        )
+        text = "\n".join(self.outputs)
+        for secret in (SERIAL, RADIO_REF, LIVENESS_REF, AEP, ADB, APK):
+            self.assertNotIn(secret, text)
+        self.assertTrue(FakeStreams.instances[0].closed)
+        self.assertTrue(FakeProvider.instances[0].closed)
+
+    def test_invalid_inputs_fail_closed_before_device_setup(self):
+        for index, value, code in (
+            (1, "wireless:5555", "android_usb_serial_invalid"),
+            (2, "/sdcard/base.apk", "android_lab_apk_path_invalid"),
+            (3, "0", "windows_pid_invalid"),
+            (3, "abc", "windows_pid_invalid"),
+            (9, "both", "sender_invalid"),
+            (10, "80", "port_invalid"),
+            (10, "70000", "port_invalid"),
+            (10, "45a00", "port_invalid"),
+        ):
+            with self.subTest(index=index, value=value):
+                reset_fakes()
+                self.outputs = []
+                self.focus_calls = []
+                self.calibrated_calls = []
+                rc = self._main(make_answers(self.ledger_path, {index: value}))
+                self.assertEqual(rc, 1)
+                self.assertEqual(self.outputs[-1], "ERROR " + code)
+                self.assertEqual(self.focus_calls, [])
+                self.assertEqual(self.calibrated_calls, [])
+                self.assertEqual(self.trial_calls, [])
+
+    def test_selection_with_no_saved_pairing_fails_closed(self):
+        FakeOperatorSelection.scan_labels = ()
+        rc = self._main(make_answers(self.ledger_path))
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.outputs[-1], "ERROR no_saved_pairing")
+        self.assertTrue(FakeOperatorSelection.instances[0].closed)
+        self.assertEqual(FakeOperatorSelection.instances[0].select_calls, [])
+        self.assertEqual(self.focus_calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
