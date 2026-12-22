@@ -73,6 +73,13 @@ namespace FastShare.Windows
         internal long EvidenceAgeMs;
         internal string ArtifactPath;
         internal string NativeError;
+        internal string NativeCloseError;
+        internal bool NativeClosed;
+        internal bool TimingAvailable;
+        internal long TimingPayloadNs;
+        internal long TimingVerifiedNs;
+        internal double TimingPayloadMBps;
+        internal double TimingVerifiedMBps;
         internal string WriteError;
 
         internal bool HasSession { get { return !string.IsNullOrEmpty(SessionId); } }
@@ -160,6 +167,13 @@ namespace FastShare.Windows
             internal string ReceiptText;
             internal long LastStatusPollMs;
             internal long LastStatusOkMs;
+            internal bool NativeClosed;
+            internal string NativeCloseError;
+            internal bool TimingAvailable;
+            internal long TimingPayloadNs;
+            internal long TimingVerifiedNs;
+            internal double TimingPayloadMBps;
+            internal double TimingVerifiedMBps;
         }
 
         private readonly EnginePaths _paths;
@@ -526,13 +540,13 @@ namespace FastShare.Windows
             string pin = response.StartsWith("pin ", StringComparison.Ordinal) ? response.Substring(4) : null;
             if (!DirectLabText.IsLowerHex(pin, DirectLabText.PinHexLength))
             {
-                CloseNativeQuietly(request.Session);
                 Session failed = CreateSession(request, null);
                 failed.Terminal = true;
                 failed.Phase = DirectLabPhase.Error;
                 failed.Result = "error open_failed";
                 failed.ErrorDetail = "open_bad_pin";
                 failed.NativeError = "bad_open_response";
+                TryNativeClose(failed);
                 _retiredSessions.Add(request.Session);
                 _session = failed;
                 WriteStatus(failed, failed.Result);
@@ -731,11 +745,19 @@ namespace FastShare.Windows
             { Ignore("peer_pin_mismatch"); return; }
             if (s.Terminal)
             {
-                if (request.Seq > s.Seq)
+                // Terminal close: only a strictly newer matching seq may acknowledge "ok",
+                // and only after a verified native close (now or previously verified).
+                if (request.Seq <= s.Seq) { Ignore("stale_seq"); return; }
+                s.Seq = request.Seq;
+                if (!TryNativeClose(s))
                 {
-                    s.Seq = request.Seq;
+                    // Never swallow a native close failure and never acknowledge "ok" for it.
+                    s.Result = "error close_failed";
                     WriteStatus(s, s.Result);
+                    return;
                 }
+                s.Result = "ok";
+                WriteStatus(s, "ok");
                 return;
             }
             if (request.Seq > s.Seq) s.Seq = request.Seq;
@@ -912,6 +934,17 @@ namespace FastShare.Windows
             ApplyStatus(s, status);
         }
 
+        private DirectLabTiming TryQueryTiming(Session s, long overallNs)
+        {
+            string command, error, response;
+            if (!DirectLabCommands.TryTiming(s.Id, out command, out error)) return null;
+            if (!Execute(command, out response, out error)) return null;
+            DirectLabTiming timing;
+            if (!DirectLabTimingParser.TryParse(response, out timing, out error)) return null;
+            if (!timing.IsValidFor(overallNs)) return null;
+            return timing;
+        }
+
         private void ApplyStatus(Session s, DirectLabNativeStatus status)
         {
             s.LastNativeRaw = status.Raw;
@@ -925,7 +958,7 @@ namespace FastShare.Windows
                     s.Result = "idle";
                     s.ErrorDetail = s.DeclineInProgress ? "declined" : "session_lost";
                     _retiredSessions.Add(s.Id);
-                    CloseNativeQuietly(s.Id);
+                    TryNativeClose(s);
                     WriteStatus(s, s.Result);
                     return;
                 case DirectLabNativeStatusKind.Starting:
@@ -1015,8 +1048,24 @@ namespace FastShare.Windows
                         s.Terminal = true;
                         s.Phase = DirectLabPhase.Verified;
                         s.Result = status.Raw;
+                        s.TimingAvailable = false;
+                        if (!s.Send)
+                        {
+                            // Optional receiver-only timing query after independent verification and
+                            // before close. Absent, unsupported or invalid replies leave the verified
+                            // result unchanged with no timing shown.
+                            DirectLabTiming timing = TryQueryTiming(s, status.ElapsedNs);
+                            if (timing != null)
+                            {
+                                s.TimingAvailable = true;
+                                s.TimingPayloadNs = timing.PayloadNs;
+                                s.TimingVerifiedNs = timing.VerifiedNs;
+                                s.TimingPayloadMBps = DirectLabTiming.DecimalMegabytesPerSecond(s.Bytes, timing.PayloadNs);
+                                s.TimingVerifiedMBps = DirectLabTiming.DecimalMegabytesPerSecond(s.Bytes, timing.VerifiedNs);
+                            }
+                        }
                         _retiredSessions.Add(s.Id);
-                        CloseNativeQuietly(s.Id);
+                        TryNativeClose(s);
                         WriteStatus(s, s.Result);
                         return;
                     }
@@ -1028,7 +1077,7 @@ namespace FastShare.Windows
                     s.Result = status.Raw;
                     s.ErrorDetail = status.ErrorCode;
                     _retiredSessions.Add(s.Id);
-                    CloseNativeQuietly(s.Id);
+                    TryNativeClose(s);
                     WriteStatus(s, s.Result);
                     return;
             }
@@ -1051,22 +1100,59 @@ namespace FastShare.Windows
                 string command, error, response;
                 if (DirectLabCommands.TryCancel(s.Id, out command, out error)) Execute(command, out response, out error);
             }
-            CloseNativeQuietly(s.Id);
+            TryNativeClose(s);
             _retiredSessions.Add(s.Id);
             WriteStatus(s, s.Result);
         }
 
         private void CloseSessionNative(Session s)
         {
-            string command, error, response;
-            if (s.Started && DirectLabCommands.TryCancel(s.Id, out command, out error)) Execute(command, out response, out error);
-            if (DirectLabCommands.TryClose(s.Id, out command, out error)) Execute(command, out response, out error);
+            if (s.Started)
+            {
+                string command, error, response;
+                if (DirectLabCommands.TryCancel(s.Id, out command, out error)) Execute(command, out response, out error);
+            }
+            TryNativeClose(s);
         }
 
-        private void CloseNativeQuietly(string sessionId)
+        // A native close is verified only by the exact "ok" response from close SESSION.
+        // A session already closed successfully is never closed a second time: the native
+        // contract is one-shot and answers "error session" for a removed session.
+        private bool TryNativeClose(Session s)
         {
+            if (s == null) return false;
+            if (s.NativeClosed) return true;
             string command, error, response;
-            if (DirectLabCommands.TryClose(sessionId, out command, out error)) Execute(command, out response, out error);
+            if (!DirectLabCommands.TryClose(s.Id, out command, out error))
+            {
+                s.NativeCloseError = error ?? "close_command_invalid";
+                return false;
+            }
+            if (!Execute(command, out response, out error))
+            {
+                s.NativeCloseError = error ?? "close_failed";
+                return false;
+            }
+            if (!string.Equals(response, "ok", StringComparison.Ordinal))
+            {
+                s.NativeCloseError = DescribeNativeCloseFailure(response);
+                return false;
+            }
+            s.NativeClosed = true;
+            s.NativeCloseError = null;
+            return true;
+        }
+
+        private static string DescribeNativeCloseFailure(string response)
+        {
+            if (string.IsNullOrEmpty(response)) return "empty_response";
+            StringBuilder builder = new StringBuilder(Math.Min(response.Length, 80));
+            for (int i = 0; i < response.Length && builder.Length < 80; i++)
+            {
+                char c = response[i];
+                builder.Append(c >= 0x20 && c <= 0x7E ? c : '?');
+            }
+            return builder.ToString();
         }
 
         private bool Execute(string command, out string response, out string error)
@@ -1159,6 +1245,13 @@ namespace FastShare.Windows
                 snapshot.ErrorDetail = s.ErrorDetail;
                 snapshot.ArtifactPath = s.ArtifactPath;
                 snapshot.NativeError = s.NativeError;
+                snapshot.NativeCloseError = s.NativeCloseError;
+                snapshot.NativeClosed = s.NativeClosed;
+                snapshot.TimingAvailable = s.TimingAvailable;
+                snapshot.TimingPayloadNs = s.TimingPayloadNs;
+                snapshot.TimingVerifiedNs = s.TimingVerifiedNs;
+                snapshot.TimingPayloadMBps = s.TimingPayloadMBps;
+                snapshot.TimingVerifiedMBps = s.TimingVerifiedMBps;
                 if (s.PendingOffer != null)
                 {
                     snapshot.OfferName = s.PendingOffer.Name;
@@ -1195,7 +1288,10 @@ namespace FastShare.Windows
                 .Append('|').Append(s.Sha256).Append('|').Append(s.ReceiptText).Append('|').Append(s.ErrorDetail)
                 .Append('|').Append(s.LastIgnored).Append('|').Append(s.IgnoredCount).Append('|').Append(s.EvidenceHealthy ? '1' : '0')
                 .Append('|').Append(s.EvidenceReason).Append('|').Append(s.ArtifactPath).Append('|').Append(s.NativeError)
-                .Append('|').Append(s.WriteError);
+                .Append('|').Append(s.NativeCloseError).Append('|').Append(s.NativeClosed ? '1' : '0')
+                .Append('|').Append(s.TimingAvailable ? '1' : '0').Append('|').Append(s.TimingPayloadNs)
+                .Append('|').Append(s.TimingVerifiedNs).Append('|').Append(s.TimingPayloadMBps.ToString("R", CultureInfo.InvariantCulture))
+                .Append('|').Append(s.TimingVerifiedMBps.ToString("R", CultureInfo.InvariantCulture)).Append('|').Append(s.WriteError);
             return builder.ToString();
         }
 

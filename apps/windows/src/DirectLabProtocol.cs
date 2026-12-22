@@ -531,11 +531,15 @@ namespace FastShare.Windows
         internal static bool TryClose(string session, out string command, out string error) { return TrySimple("close", session, out command, out error); }
         internal static bool TryStatus(string session, out string command, out string error) { return TrySimple("status", session, out command, out error); }
 
+        // Optional receiver timing query. Old engines answer "error ..." (or do not export the
+        // direct ABI at all); callers must treat any non-"timing ..." reply as absent timing.
+        internal static bool TryTiming(string session, out string command, out string error) { return TrySimple("timing", session, out command, out error); }
+
         private static bool TrySimple(string verb, string session, out string command, out string error)
         {
             command = null;
             error = null;
-            if (verb != "open" && verb != "accept" && verb != "decline" && verb != "cancel" && verb != "close" && verb != "status")
+            if (verb != "open" && verb != "accept" && verb != "decline" && verb != "cancel" && verb != "close" && verb != "status" && verb != "timing")
             {
                 error = "invalid_verb";
                 return false;
@@ -701,6 +705,73 @@ namespace FastShare.Windows
                     error = "unknown_status";
                     return false;
             }
+        }
+    }
+
+    /// <summary>
+    /// Optional receiver timing from "timing SESSION" -> "timing PAYLOAD_NS VERIFIED_NS".
+    /// PAYLOAD_NS is the monotonic approval-to-durable-write interval; VERIFIED_NS is
+    /// approval-to-verification. Both must be positive and no larger than the overall
+    /// done ELAPSED_NS, with payload <= verified. These are short-test diagnostics only,
+    /// never a sustained throughput result.
+    /// </summary>
+    internal sealed class DirectLabTiming
+    {
+        internal long PayloadNs;
+        internal long VerifiedNs;
+
+        internal bool IsValidFor(long overallNs)
+        {
+            return PayloadNs > 0 && VerifiedNs > 0 && overallNs > 0
+                && PayloadNs <= VerifiedNs && VerifiedNs <= overallNs;
+        }
+
+        /// <summary>Decimal MB/s (1 MB = 1,000,000 bytes) from a byte count and nanosecond interval.</summary>
+        internal static double DecimalMegabytesPerSecond(int bytes, long nanoseconds)
+        {
+            if (bytes <= 0 || nanoseconds <= 0) return 0.0;
+            return bytes * 1000.0 / nanoseconds;
+        }
+
+        internal static string FormatMegabytesPerSecond(double value)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value) || value < 0.0) return "0.000";
+            return value.ToString("0.000", CultureInfo.InvariantCulture);
+        }
+
+        internal static string FormatMilliseconds(long nanoseconds)
+        {
+            if (nanoseconds < 0) nanoseconds = 0;
+            return (nanoseconds / 1000000.0).ToString("0.000", CultureInfo.InvariantCulture);
+        }
+    }
+
+    internal static class DirectLabTimingParser
+    {
+        internal const int MaxTimingChars = 128;
+
+        internal static bool TryParse(string response, out DirectLabTiming timing, out string error)
+        {
+            timing = null;
+            error = null;
+            if (string.IsNullOrEmpty(response) || response.Length > MaxTimingChars) { error = "empty_or_oversize_timing"; return false; }
+            for (int i = 0; i < response.Length; i++)
+            {
+                char c = response[i];
+                if (c < 0x20 || c > 0x7E) { error = "invalid_timing_character"; return false; }
+            }
+            if (response[0] == ' ' || response[response.Length - 1] == ' ' || response.IndexOf("  ", StringComparison.Ordinal) >= 0)
+            {
+                error = "invalid_timing_spacing";
+                return false;
+            }
+            string[] parts = response.Split(' ');
+            if (parts.Length != 3 || !string.Equals(parts[0], "timing", StringComparison.Ordinal)) { error = "invalid_timing_form"; return false; }
+            long payload, verified;
+            if (!DirectLabText.TryParseDecimal(parts[1], 1, long.MaxValue, out payload)) { error = "invalid_payload_ns"; return false; }
+            if (!DirectLabText.TryParseDecimal(parts[2], 1, long.MaxValue, out verified)) { error = "invalid_verified_ns"; return false; }
+            timing = new DirectLabTiming { PayloadNs = payload, VerifiedNs = verified };
+            return true;
         }
     }
 

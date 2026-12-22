@@ -42,9 +42,13 @@ namespace FastShare.Windows.Tests
             suite.Add("Direct lab bridge: immutable session, pins, fresh age, advancing paired samples, seq and no revival", BridgeMatchingTests);
             suite.Add("Direct lab bridge: inactivity, foreground/route evidence loss and slow evidence cancel fail closed", BridgeFailClosedTests);
             suite.Add("Direct lab bridge: cancel/close requests and native failures fail closed", BridgeCancelAndNativeFailureTests);
+            suite.Add("Direct lab protocol: optional receiver timing command, strict parsing and decimal MB/s math", TimingProtocolTests);
+            suite.Add("Direct lab bridge: terminal close acknowledges ok only after verified native close and retains verified result", BridgeTerminalCloseTests);
+            suite.Add("Direct lab bridge: receiver timing is optional, strictly validated, and retained after close with exact ok", BridgeReceiverTimingTests);
             suite.Add("WPF Direct lab: Advanced panel is disarmed at startup, stale files never activate, arm/confirm shows pin", DirectLabPanelStartupAndConfirmFlow);
             suite.Add("WPF Direct lab: receive offer requires explicit Accept, then shows progress, verified result and receipt", DirectLabOfferAcceptFlow);
             suite.Add("WPF Direct lab: unhealthy evidence blocks start; Decline and Cancel test show terminal results", DirectLabDeclineCancelAndEvidenceFlow);
+            suite.Add("WPF Direct lab: receiver timing shows short-test decimal MB/s and survives close ack ok; old DLL hides timing", DirectLabTimingUiFlow);
         }
 
         // ============================ Pure protocol tests ============================
@@ -1181,6 +1185,340 @@ namespace FastShare.Windows.Tests
             }
         }
 
+        // ============================ Terminal close and optional timing ============================
+
+        private static void TimingProtocolTests()
+        {
+            string command, error;
+            Check.True(DirectLabCommands.TryTiming(Session, out command, out error), "timing builds: " + error);
+            Check.Equal("timing " + Session, command, "timing grammar");
+            Check.False(DirectLabCommands.TryTiming(Session.ToUpperInvariant(), out command, out error), "uppercase session rejected for timing");
+            Check.False(DirectLabCommands.TryTiming("timing " + Session, out command, out error), "injected verb rejected for timing");
+
+            DirectLabTiming timing;
+            Check.True(DirectLabTimingParser.TryParse("timing 1 2", out timing, out error), "minimal timing: " + error);
+            Check.Equal(1L, timing.PayloadNs, "payload ns");
+            Check.Equal(2L, timing.VerifiedNs, "verified ns");
+            Check.True(DirectLabTimingParser.TryParse("timing 50000000 100000000", out timing, out error), "receiver timing: " + error);
+            Check.True(timing.IsValidFor(250000000), "timing within overall is valid");
+            Check.True(timing.IsValidFor(100000000), "timing equal to overall is valid");
+            Check.False(timing.IsValidFor(99999999), "timing beyond overall is invalid");
+            Check.False(timing.IsValidFor(0), "zero overall makes timing invalid");
+            DirectLabTiming reversed = new DirectLabTiming { PayloadNs = 200, VerifiedNs = 100 };
+            Check.False(reversed.IsValidFor(500), "payload after verification is invalid");
+            DirectLabTiming zeroPayload = new DirectLabTiming { PayloadNs = 0, VerifiedNs = 100 };
+            Check.False(zeroPayload.IsValidFor(500), "zero payload interval is invalid");
+            DirectLabTiming zeroVerified = new DirectLabTiming { PayloadNs = 100, VerifiedNs = 0 };
+            Check.False(zeroVerified.IsValidFor(500), "zero verified interval is invalid");
+
+            string[] bad = new string[]
+            {
+                null, "", " ", "timing", "timing 1", "timing 1 2 3", "timing 0 2", "timing 1 0", "timing -1 2", "timing 1 -2",
+                "timing 01 2", "timing 1 02", "timing 1.0 2", "timing 1e3 2", "TIMING 1 2", "Timing 1 2",
+                " timing 1 2", "timing 1 2 ", "timing  1 2", "timing 1  2", "error invalid", "error unsupported",
+                "timing a b", "timing 9223372036854775808 9223372036854775808", "timing 1 2" + new string(' ', 130)
+            };
+            foreach (string candidate in bad)
+            {
+                Check.False(DirectLabTimingParser.TryParse(candidate, out timing, out error), "bad timing accepted: " + (candidate ?? "<null>"));
+                Check.True(!string.IsNullOrEmpty(error), "bad timing has error");
+            }
+
+            Check.True(Math.Abs(DirectLabTiming.DecimalMegabytesPerSecond(1000000, 1000000000L) - 1.0) < 1e-12, "1 MB in 1 s = 1.000 MB/s (decimal)");
+            Check.True(Math.Abs(DirectLabTiming.DecimalMegabytesPerSecond(1000, 50000000L) - 0.02) < 1e-12, "1000 bytes in 50 ms = 0.020 MB/s");
+            Check.True(Math.Abs(DirectLabTiming.DecimalMegabytesPerSecond(1000, 100000000L) - 0.01) < 1e-12, "1000 bytes in 100 ms = 0.010 MB/s");
+            Check.True(Math.Abs(DirectLabTiming.DecimalMegabytesPerSecond(10000000, 2000000000L) - 5.0) < 1e-12, "10 MB in 2 s = 5.000 MB/s");
+            Check.Equal(0.0, DirectLabTiming.DecimalMegabytesPerSecond(0, 1000), "zero bytes gives zero rate");
+            Check.Equal(0.0, DirectLabTiming.DecimalMegabytesPerSecond(1000, 0), "zero interval gives zero rate");
+            Check.Equal("0.020", DirectLabTiming.FormatMegabytesPerSecond(0.02), "rate formatting");
+            Check.Equal("50.000", DirectLabTiming.FormatMilliseconds(50000000L), "payload interval formatting");
+            Check.Equal("100.000", DirectLabTiming.FormatMilliseconds(100000000L), "verified interval formatting");
+        }
+
+        private static void BridgeTerminalCloseTests()
+        {
+            // Prior successful close: terminal transition closes natively; terminal close acks exact ok
+            // without a second native close (one-shot native contract answers "error session").
+            using (BridgeHarness h = new BridgeHarness())
+            {
+                h.Native.OneShotClose = true;
+                string sha, receipt, doneStatus;
+                SendToVerified(h, 2048, out sha, out receipt, out doneStatus, null);
+                Check.True(h.Snapshot.NativeClosed, "terminal transition verified native close");
+                Check.Equal(1, h.Native.CloseCalls, "one native close at terminal transition");
+                Check.Equal(doneStatus, StatusResult(h.ReadStatus()), "done status written before close");
+
+                h.WriteRequestAtomic(BuildRequest(Session, 3, "close", true, LocalIp, PeerIp, 9440, "", 2048, 1, 1, DirectLabClock.NowMs(), 0));
+                Check.True(h.WaitStatus(delegate(string r) { return r == "ok"; }), "terminal close ack ok; status=" + h.ReadStatus());
+                Check.Equal("{\"session\":\"" + Session + "\",\"seq\":3,\"result\":\"ok\"}", h.ReadStatus(), "close response is exact ok");
+                Check.Equal(1, h.Native.CloseCalls, "prior verified close reused (no second native close)");
+                DirectLabSnapshot acked = h.Snapshot;
+                Check.Equal(DirectLabPhase.Verified, acked.Phase, "phase stays verified");
+                Check.True(acked.Verified && acked.NativeClosed && acked.NativeCloseError == null, "verified and verified-close retained");
+                Check.Equal(receipt, acked.ReceiptText, "receipt retained after close ack");
+                Check.Equal(sha, acked.Sha256, "sha retained after close ack");
+                Check.Equal(2048L, acked.ResultBytes, "bytes retained after close ack");
+                Check.Equal(250000000L, acked.ElapsedNs, "elapsed retained after close ack");
+                Check.Equal("ok", acked.StatusResult, "snapshot result is ok");
+
+                // Same or older seq never rewrites status.
+                h.WriteRequestAtomic(BuildRequest(Session, 3, "close", true, LocalIp, PeerIp, 9440, "", 2048, 1, 1, DirectLabClock.NowMs(), 0));
+                Thread.Sleep(60);
+                Check.Equal(3L, StatusSeq(h.ReadStatus()), "same seq close ignored");
+                h.WriteRequestAtomic(BuildRequest(Session, 2, "close", true, LocalIp, PeerIp, 9440, "", 2048, 1, 1, DirectLabClock.NowMs(), 0));
+                Thread.Sleep(60);
+                Check.Equal(3L, StatusSeq(h.ReadStatus()), "older seq close ignored");
+                Check.Equal("ok", StatusResult(h.ReadStatus()), "status unchanged for non-newer close");
+
+                // Matching session, immutable fields and pin are required.
+                string[] mismatched = new string[]
+                {
+                    BuildRequest(Session2, 9, "close", true, LocalIp, PeerIp, 9440, "", 2048, 1, 1, DirectLabClock.NowMs(), 0),
+                    BuildRequest(Session, 9, "close", false, LocalIp, PeerIp, 9440, "", 2048, 1, 1, DirectLabClock.NowMs(), 0),
+                    BuildRequest(Session, 9, "close", true, LocalIp, PeerIp, 9440, "", 2047, 1, 1, DirectLabClock.NowMs(), 0),
+                    BuildRequest(Session, 9, "close", true, LocalIp, "192.168.49.2", 9440, "", 2048, 1, 1, DirectLabClock.NowMs(), 0),
+                    BuildRequest(Session, 9, "close", true, LocalIp, PeerIp, 9440, PinA, 2048, 1, 1, DirectLabClock.NowMs(), 0)
+                };
+                foreach (string candidate in mismatched)
+                {
+                    h.WriteRequestAtomic(candidate);
+                    Thread.Sleep(45);
+                }
+                Check.Equal(3L, StatusSeq(h.ReadStatus()), "mismatched close never acknowledged");
+                Check.Equal("ok", StatusResult(h.ReadStatus()), "status unchanged after mismatched close");
+                Check.Equal(1, h.Native.CloseCalls, "no native close for mismatched close");
+
+                // Another strictly newer matching close is acknowledged ok using the prior verified close.
+                h.WriteRequestAtomic(BuildRequest(Session, 4, "close", true, LocalIp, PeerIp, 9440, PinB, 2048, 1, 1, DirectLabClock.NowMs(), 0));
+                Check.True(h.WaitStatus(delegate(string r) { return StatusSeq(h.ReadStatus()) == 4 && r == "ok"; }), "second terminal close ok");
+                Check.Equal(1, h.Native.CloseCalls, "still no second native close");
+                Check.True(h.Snapshot.Verified && h.Snapshot.ReceiptText == receipt, "verified retained after repeated close");
+            }
+
+            // Failed native close at terminal transition is not swallowed: terminal close surfaces
+            // error close_failed (never ok), retries natively, and acknowledges ok only after "ok".
+            using (BridgeHarness h = new BridgeHarness())
+            {
+                string sha, receipt, doneStatus;
+                SendToVerified(h, 1024, out sha, out receipt, out doneStatus, "error busy");
+                DirectLabSnapshot verified = h.Snapshot;
+                Check.False(verified.NativeClosed, "failed close is not verified");
+                Check.Equal("error busy", verified.NativeCloseError, "native close failure recorded");
+                Check.True(verified.Verified && verified.ReceiptText == receipt, "verified retained despite close failure");
+                Check.Equal(doneStatus, StatusResult(h.ReadStatus()), "done result still reported");
+                Check.Equal(1, h.Native.CloseCalls, "close attempted once at terminal transition");
+
+                h.WriteRequestAtomic(BuildRequest(Session, 3, "close", true, LocalIp, PeerIp, 9440, "", 1024, 1, 1, DirectLabClock.NowMs(), 0));
+                Check.True(h.WaitStatus(delegate(string r) { return r == "error close_failed"; }), "close failure surfaced; status=" + h.ReadStatus());
+                Check.Equal(3L, StatusSeq(h.ReadStatus()), "close failure uses the close seq");
+                Check.Equal(2, h.Native.CloseCalls, "native close retried");
+                DirectLabSnapshot failed = h.Snapshot;
+                Check.False(failed.NativeClosed, "still not verified closed");
+                Check.Equal("error busy", failed.NativeCloseError, "native close error kept");
+                Check.True(failed.Verified && failed.ReceiptText == receipt, "verified retained after close failure");
+
+                h.Native.CloseError = null;
+                h.Native.OneShotClose = true;
+                h.WriteRequestAtomic(BuildRequest(Session, 4, "close", true, LocalIp, PeerIp, 9440, "", 1024, 1, 1, DirectLabClock.NowMs(), 0));
+                Check.True(h.WaitStatus(delegate(string r) { return r == "ok"; }), "close retry ok; status=" + h.ReadStatus());
+                Check.Equal("{\"session\":\"" + Session + "\",\"seq\":4,\"result\":\"ok\"}", h.ReadStatus(), "exact ok after retry");
+                Check.Equal(3, h.Native.CloseCalls, "native close verified on retry");
+                DirectLabSnapshot acked = h.Snapshot;
+                Check.True(acked.NativeClosed && acked.NativeCloseError == null, "verified close recorded, error cleared");
+                Check.True(acked.Verified && acked.ReceiptText == receipt, "verified retained after retry close");
+
+                h.WriteRequestAtomic(BuildRequest(Session, 5, "close", true, LocalIp, PeerIp, 9440, "", 1024, 1, 1, DirectLabClock.NowMs(), 0));
+                Check.True(h.WaitStatus(delegate(string r) { return StatusSeq(h.ReadStatus()) == 5 && r == "ok"; }), "close after verified retry ok");
+                Check.Equal(3, h.Native.CloseCalls, "no extra native close after verified retry");
+            }
+
+            // Terminal error session: close ack ok keeps the error phase and reason.
+            using (BridgeHarness h = new BridgeHarness())
+            {
+                h.Native.OneShotClose = true;
+                StartSend(h, 1024);
+                h.Native.SetStatus("error failed");
+                Check.True(h.WaitStatus(delegate(string r) { return r == "error failed"; }), "error status");
+                Check.True(h.WaitSnapshot(delegate(DirectLabSnapshot s) { return s.Phase == DirectLabPhase.Error && s.NativeClosed; }), "error terminal closed natively");
+                h.WriteRequestAtomic(BuildRequest(Session, 3, "close", true, LocalIp, PeerIp, 9440, "", 1024, 1, 1, DirectLabClock.NowMs(), 0));
+                Check.True(h.WaitStatus(delegate(string r) { return r == "ok"; }), "error session terminal close ok");
+                DirectLabSnapshot acked = h.Snapshot;
+                Check.Equal(DirectLabPhase.Error, acked.Phase, "phase stays error");
+                Check.Equal("failed", acked.ErrorDetail, "error detail retained");
+                Check.True(acked.NativeClosed && !acked.Verified, "closed and not verified");
+                Check.Equal(1, h.Native.CloseCalls, "prior close reused for error session");
+                Check.Equal("{\"session\":\"" + Session + "\",\"seq\":3,\"result\":\"ok\"}", h.ReadStatus(), "exact ok for error session");
+            }
+
+            // Close before any terminal result is unchanged: it reports idle and closes natively.
+            using (BridgeHarness h = new BridgeHarness())
+            {
+                h.Arm();
+                h.WriteRequestAtomic(BuildRequest(Session, 1, "open", false, LocalIp, PeerIp, 9440, "", 1024, 0, 0, DirectLabClock.NowMs(), 0));
+                Check.True(h.WaitSnapshot(delegate(DirectLabSnapshot s) { return s.Phase == DirectLabPhase.AwaitingConfirmation; }), "open for non-terminal close");
+                h.Bridge.ConfirmSession();
+                Check.True(h.WaitStatus(delegate(string r) { return r == "pin " + PinA; }), "pin for non-terminal close");
+                h.WriteRequestAtomic(BuildRequest(Session, 2, "close", false, LocalIp, PeerIp, 9440, "", 1024, 0, 0, DirectLabClock.NowMs(), 0));
+                Check.True(h.WaitStatus(delegate(string r) { return r == "idle"; }), "non-terminal close reports idle");
+                Check.True(h.Snapshot.NativeClosed, "non-terminal close verified native close");
+            }
+        }
+
+        private static void BridgeReceiverTimingTests()
+        {
+            // Receiver: timing queried after independent verification and before close; stats retained after ok ack.
+            using (BridgeHarness h = new BridgeHarness())
+            {
+                h.Native.TimingResponse = "timing 50000000 100000000";
+                string sha, receipt, doneStatus;
+                ReceiveToVerified(h, 1000, 250000000L, out sha, out receipt, out doneStatus);
+                DirectLabSnapshot snap = h.Snapshot;
+                Check.True(snap.Verified && snap.TimingAvailable, "verified with timing");
+                Check.Equal(50000000L, snap.TimingPayloadNs, "payload interval ns");
+                Check.Equal(100000000L, snap.TimingVerifiedNs, "verification interval ns");
+                Check.True(Math.Abs(snap.TimingPayloadMBps - 0.02) < 1e-12, "payload decimal MB/s: " + snap.TimingPayloadMBps.ToString("R", CultureInfo.InvariantCulture));
+                Check.True(Math.Abs(snap.TimingVerifiedMBps - 0.01) < 1e-12, "verification decimal MB/s: " + snap.TimingVerifiedMBps.ToString("R", CultureInfo.InvariantCulture));
+                Check.Equal(receipt, snap.ReceiptText, "receipt retained with timing");
+                string[] commands = h.Native.Commands;
+                int timingIndex = Array.IndexOf(commands, "timing " + Session);
+                int closeIndex = Array.IndexOf(commands, "close " + Session);
+                Check.True(timingIndex >= 0, "timing command sent for receiver");
+                Check.True(closeIndex > timingIndex, "timing queried before close");
+                Check.Equal(doneStatus, StatusResult(h.ReadStatus()), "file status stays the done status (timing is not IPC)");
+                Check.Equal(1, h.Native.CloseCalls, "close once after timing");
+
+                h.WriteRequestAtomic(BuildRequest(Session, 3, "close", false, LocalIp, PeerIp, 9440, "", 1000, 1, 1, DirectLabClock.NowMs(), 0));
+                Check.True(h.WaitStatus(delegate(string r) { return r == "ok"; }), "close ack ok after timing; status=" + h.ReadStatus());
+                Check.Equal("{\"session\":\"" + Session + "\",\"seq\":3,\"result\":\"ok\"}", h.ReadStatus(), "close response stays exact ok");
+                DirectLabSnapshot after = h.Snapshot;
+                Check.Equal(DirectLabPhase.Verified, after.Phase, "phase stays verified after close");
+                Check.True(after.Verified && after.NativeClosed && after.TimingAvailable, "verified, closed and timing retained after close");
+                Check.Equal(50000000L, after.TimingPayloadNs, "payload ns retained after close");
+                Check.Equal(100000000L, after.TimingVerifiedNs, "verified ns retained after close");
+                Check.True(Math.Abs(after.TimingPayloadMBps - 0.02) < 1e-12 && Math.Abs(after.TimingVerifiedMBps - 0.01) < 1e-12, "rates retained after close");
+                Check.Equal(receipt, after.ReceiptText, "receipt retained after close");
+            }
+
+            // Old DLL / absent / error / invalid timing: verified unchanged, no timing, no failure.
+            string[] absentTiming = new string[]
+            {
+                null, "error invalid", "error unsupported", "", "timing 50000000 300000000", "timing 200000000 100000000",
+                "timing 0 100000000", "timing 50000000 0", "timing 50000000", "timing 50000000 100000000 extra",
+                "timing 050000000 100000000", "timing -1 100000000", "error busy"
+            };
+            foreach (string response in absentTiming)
+            {
+                using (BridgeHarness h = new BridgeHarness())
+                {
+                    h.Native.TimingResponse = response;
+                    string sha, receipt, doneStatus;
+                    ReceiveToVerified(h, 500, 250000000L, out sha, out receipt, out doneStatus);
+                    DirectLabSnapshot snap = h.Snapshot;
+                    Check.True(snap.Verified, "verified kept with absent/invalid timing: " + (response ?? "<null>"));
+                    Check.False(snap.TimingAvailable, "no timing for absent/invalid reply: " + (response ?? "<null>"));
+                    Check.Equal(0L, snap.TimingPayloadNs, "no payload interval");
+                    Check.Equal(0L, snap.TimingVerifiedNs, "no verified interval");
+                    Check.Equal(0.0, snap.TimingPayloadMBps, "no payload rate");
+                    Check.Equal(0.0, snap.TimingVerifiedMBps, "no verified rate");
+                    Check.Equal(receipt, snap.ReceiptText, "receipt unchanged");
+                    Check.Equal(doneStatus, StatusResult(h.ReadStatus()), "done status unchanged");
+                    Check.True(snap.NativeClosed, "close still verified");
+                    Check.Equal(1, h.Native.CloseCalls, "close once");
+                    Check.True(h.Native.Commands.Contains("timing " + Session), "timing was attempted");
+                }
+            }
+            // Overall elapsed 0 cannot validate any positive timing interval.
+            using (BridgeHarness h = new BridgeHarness())
+            {
+                h.Native.TimingResponse = "timing 1000 2000";
+                string sha, receipt, doneStatus;
+                ReceiveToVerified(h, 200, 0L, out sha, out receipt, out doneStatus);
+                Check.True(h.Snapshot.Verified, "verified with zero overall elapsed");
+                Check.False(h.Snapshot.TimingAvailable, "positive timing cannot fit zero overall elapsed");
+                Check.Equal(doneStatus, StatusResult(h.ReadStatus()), "done status unchanged");
+            }
+            // Sender never queries timing, even when the DLL would answer.
+            using (BridgeHarness h = new BridgeHarness())
+            {
+                h.Native.TimingResponse = "timing 1000 2000";
+                StartSend(h, 1024);
+                string sha = DirectLabGeneratedFile.ComputeFileSha256(DirectLabGeneratedFile.SendFilePath(h.Paths.AppDataRoot, Session));
+                string doneStatus = "done 1024 250000000 " + sha + " " + DirectLabText.HexEncodeUtf8("receipt");
+                h.Native.SetStatus(doneStatus);
+                Check.True(h.WaitSnapshot(delegate(DirectLabSnapshot s) { return s.Phase == DirectLabPhase.Verified && s.Verified; }), "sender verified");
+                Check.False(h.Snapshot.TimingAvailable, "sender has no timing");
+                Check.False(h.Native.Commands.Any(c => c.StartsWith("timing ", StringComparison.Ordinal)), "timing never queried for sender");
+            }
+        }
+
+        private static void DirectLabTimingUiFlow()
+        {
+            using (TempDir temp = new TempDir("direct-lab-ui-timing"))
+            {
+                EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "LocalAppData"));
+                FakeDirectNative native = new FakeDirectNative();
+                FakeDirectEvidence evidence = new FakeDirectEvidence();
+                MainWindow window = OpenLabWindow(paths, native, evidence, FastUiTimings());
+                try
+                {
+                    window.SetAdvancedExpanded(true);
+                    Pump(window);
+                    Click(Ui<Button>(window, "DirectLabArmButton"));
+                    Check.True(WaitFor(window, delegate { return window.DirectLabArmed; }, 2000), "armed");
+
+                    // Receiver with timing support: decimal MB/s for both intervals, clearly short-test only.
+                    native.TimingResponse = "timing 50000000 100000000";
+                    string receipt = "FastShare Direct receipt\nshort test\n";
+                    string sha = UiReceiveToVerified(window, paths, native, Session, receipt, 250000000L);
+                    TextBlock timing = Ui<TextBlock>(window, "DirectLabTimingText");
+                    Check.Equal(Visibility.Visible, timing.Visibility, "timing shown for receiver");
+                    Check.Contains("Short test", timing.Text, "short-test label");
+                    Check.Contains("approval to durable write", timing.Text, "payload boundary");
+                    Check.Contains("0.020 MB/s", timing.Text, "payload decimal MB/s shown");
+                    Check.Contains("0.010 MB/s", timing.Text, "verification decimal MB/s shown");
+                    Check.Contains("50.000 ms", timing.Text, "payload interval shown");
+                    Check.Contains("100.000 ms", timing.Text, "verification interval shown");
+                    Check.Contains("Sustained speed remains unmeasured", timing.Text, "short test scope");
+                    int timingIndex = Array.IndexOf(native.Commands, "timing " + Session);
+                    int closeIndex = Array.IndexOf(native.Commands, "close " + Session);
+                    Check.True(timingIndex >= 0 && closeIndex > timingIndex, "UI timing query happens before native close");
+
+                    // Terminal close acknowledges exact ok in IPC while UI keeps verified result, receipt and timing.
+                    WriteRequest(paths, BuildRequest(Session, 3, "close", false, LocalIp, PeerIp, 9440, "", 1000, 1, 1, DirectLabClock.NowMs(), 0));
+                    Check.True(WaitFor(window, delegate { return StatusResult(SafeRead(DirectLabPaths.StatusPath(paths.AppDataRoot))) == "ok"; }, 2500), "close ack ok");
+                    Check.Equal("{\"session\":\"" + Session + "\",\"seq\":3,\"result\":\"ok\"}", SafeRead(DirectLabPaths.StatusPath(paths.AppDataRoot)), "close response exact ok");
+                    Check.True(WaitFor(window, delegate { return Ui<TextBlock>(window, "DirectLabResultTitle").Text == "Verified" && Ui<TextBlock>(window, "DirectLabTimingText").Visibility == Visibility.Visible && window.DirectLabBridge.Snapshot.NativeClosed; }, 1500), "UI retains verified and timing after close");
+                    Check.Equal(Visibility.Visible, Ui<Border>(window, "DirectLabResultPanel").Visibility, "result panel still visible after close");
+                    Check.Equal(receipt, Ui<TextBox>(window, "DirectLabReceiptBox").Text, "receipt retained after close");
+                    Check.Contains(sha, Ui<TextBlock>(window, "DirectLabResultDetail").Text, "verified sha retained after close");
+                    Check.Contains("0.020 MB/s", Ui<TextBlock>(window, "DirectLabTimingText").Text, "payload rate retained after close");
+                    Check.Contains("0.010 MB/s", Ui<TextBlock>(window, "DirectLabTimingText").Text, "verification rate retained after close");
+                    Check.Contains("Verified", Ui<TextBlock>(window, "DirectLabStateText").Text, "verified state retained after close");
+                    DirectLabSnapshot snap = window.DirectLabBridge.Snapshot;
+                    Check.True(snap.Verified && snap.TimingAvailable && snap.NativeClosed, "snapshot retains verified, timing and closed");
+                    Check.Equal("ok", snap.StatusResult, "snapshot status is ok");
+                    Check.Equal(50000000L, snap.TimingPayloadNs, "snapshot payload ns retained");
+                    Check.Equal(100000000L, snap.TimingVerifiedNs, "snapshot verified ns retained");
+
+                    // Old DLL (timing answers "error invalid"): verified unchanged, no timing shown.
+                    native.TimingResponse = null;
+                    string receipt2 = "FastShare Direct receipt\nold dll\n";
+                    string sha2 = UiReceiveToVerified(window, paths, native, Session2, receipt2, 250000000L);
+                    Check.Equal("Verified", Ui<TextBlock>(window, "DirectLabResultTitle").Text, "old DLL still verified");
+                    Check.Equal(Visibility.Collapsed, Ui<TextBlock>(window, "DirectLabTimingText").Visibility, "no timing shown for old DLL");
+                    Check.Equal(receipt2, Ui<TextBox>(window, "DirectLabReceiptBox").Text, "old DLL receipt retained");
+                    Check.Contains(sha2, Ui<TextBlock>(window, "DirectLabResultDetail").Text, "old DLL sha retained");
+                    DirectLabSnapshot oldSnap = window.DirectLabBridge.Snapshot;
+                    Check.True(oldSnap.Verified && !oldSnap.TimingAvailable, "old DLL verified without timing");
+                    Check.Contains("timing " + Session2, string.Join(" | ", native.Commands), "timing was attempted for old DLL");
+                }
+                finally
+                {
+                    window.Close();
+                }
+            }
+        }
+
         // ============================ Helpers ============================
 
         private static DirectLabTimings FastUiTimings()
@@ -1190,6 +1528,7 @@ namespace FastShare.Windows.Tests
                 WorkerTickMs = 5,
                 EvidenceIntervalMs = 20,
                 StatusPollMs = 8,
+                ActiveHeartbeatMs = 5000,
                 ConfirmTimeoutMs = 5000,
                 StartTimeoutMs = 5000,
                 CancelGraceMs = 120,
@@ -1218,6 +1557,85 @@ namespace FastShare.Windows.Tests
             h.WriteRequestAtomic(BuildRequest(Session, 2, "start", false, LocalIp, PeerIp, 9440, PinB, bytes, 1, 1, DirectLabClock.NowMs(), 0));
             Check.True(h.WaitStatus(delegate(string r) { return r == "starting"; }), "receive start");
             h.Native.SetStatus(offerStatus);
+        }
+
+        private static void ReceiveStart(BridgeHarness h, int bytes)
+        {
+            h.Arm();
+            h.WriteRequestAtomic(BuildRequest(Session, 1, "open", false, LocalIp, PeerIp, 9440, "", bytes, 0, 0, DirectLabClock.NowMs(), 0));
+            Check.True(h.WaitSnapshot(delegate(DirectLabSnapshot s) { return s.Phase == DirectLabPhase.AwaitingConfirmation; }), "receive open");
+            h.Bridge.ConfirmSession();
+            Check.True(h.WaitStatus(delegate(string r) { return r == "pin " + PinA; }), "receive pin");
+            h.WriteRequestAtomic(BuildRequest(Session, 2, "start", false, LocalIp, PeerIp, 9440, PinB, bytes, 1, 1, DirectLabClock.NowMs(), 0));
+            Check.True(h.WaitStatus(delegate(string r) { return r == "starting"; }), "receive start");
+        }
+
+        private static void ReceiveToVerified(BridgeHarness h, int bytes, long overallNs, out string sha, out string receipt, out string doneStatus)
+        {
+            ReceiveStart(h, bytes);
+            sha = ComputePatternSha(bytes);
+            WritePatternFile(Path.Combine(DirectLabGeneratedFile.ReceiveDirectoryPath(h.Paths.AppDataRoot, Session), "direct-test.bin"), bytes);
+            receipt = "FastShare Direct receipt\nsession=" + Session + "\nbytes=" + bytes.ToString(CultureInfo.InvariantCulture) + "\n";
+            doneStatus = "done " + bytes.ToString(CultureInfo.InvariantCulture) + " " + overallNs.ToString(CultureInfo.InvariantCulture) + " " + sha + " " + DirectLabText.HexEncodeUtf8(receipt);
+            h.Native.SetStatus(doneStatus);
+            Check.True(h.WaitSnapshot(delegate(DirectLabSnapshot s) { return s.Phase == DirectLabPhase.Verified && s.Verified; }), "receiver verified; status=" + h.ReadStatus());
+            Check.Equal(doneStatus, StatusResult(h.ReadStatus()), "done status written for receiver");
+        }
+
+        private static void SendToVerified(BridgeHarness h, int bytes, out string sha, out string receipt, out string doneStatus, string closeError)
+        {
+            StartSend(h, bytes);
+            sha = DirectLabGeneratedFile.ComputeFileSha256(DirectLabGeneratedFile.SendFilePath(h.Paths.AppDataRoot, Session));
+            receipt = "FastShare Direct receipt\nsession=" + Session + "\nbytes=" + bytes.ToString(CultureInfo.InvariantCulture) + "\n";
+            doneStatus = "done " + bytes.ToString(CultureInfo.InvariantCulture) + " 250000000 " + sha + " " + DirectLabText.HexEncodeUtf8(receipt);
+            h.Native.CloseError = closeError;
+            h.Native.SetStatus(doneStatus);
+            Check.True(h.WaitSnapshot(delegate(DirectLabSnapshot s) { return s.Phase == DirectLabPhase.Verified && s.Verified; }), "sender verified; status=" + h.ReadStatus());
+            Check.Equal(doneStatus, StatusResult(h.ReadStatus()), "done status written for sender");
+        }
+
+        private static string ComputePatternSha(int bytes)
+        {
+            byte[] payload = new byte[bytes];
+            for (int i = 0; i < payload.Length; i++) payload[i] = (byte)(i % 251);
+            using (SHA256 hasher = SHA256.Create()) return DirectLabText.ToLowerHex(hasher.ComputeHash(payload));
+        }
+
+        private static void WritePatternFile(string path, int bytes)
+        {
+            byte[] payload = new byte[bytes];
+            for (int i = 0; i < payload.Length; i++) payload[i] = (byte)(i % 251);
+            File.WriteAllBytes(path, payload);
+        }
+
+        private static string SafeRead(string path)
+        {
+            try { return File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8) : null; }
+            catch (IOException) { return null; }
+        }
+
+        private static string UiReceiveToVerified(MainWindow window, EnginePaths paths, FakeDirectNative native, string session, string receipt, long elapsedNs)
+        {
+            const int bytes = 1000;
+            string statusPath = DirectLabPaths.StatusPath(paths.AppDataRoot);
+            WriteRequest(paths, BuildRequest(session, 1, "open", false, LocalIp, PeerIp, 9440, "", bytes, 0, 0, DirectLabClock.NowMs(), 0));
+            Check.True(WaitFor(window, delegate { return Ui<Border>(window, "DirectLabConfirmPanel").Visibility == Visibility.Visible && Ui<TextBlock>(window, "DirectLabConfirmDetails").Text.Contains(session); }, 2500), "confirm panel for " + session);
+            Click(Ui<Button>(window, "DirectLabConfirmButton"));
+            Check.True(WaitFor(window, delegate { string json = SafeRead(statusPath); return json != null && json.Contains(session) && StatusResult(json) == "pin " + PinA; }, 2500), "pin for " + session);
+            WriteRequest(paths, BuildRequest(session, 2, "start", false, LocalIp, PeerIp, 9440, PinB, bytes, 1, 1, DirectLabClock.NowMs(), 0));
+            Check.True(WaitFor(window, delegate { return native.Commands.Any(c => c.StartsWith("start " + session + " ", StringComparison.Ordinal)); }, 2500), "start for " + session);
+            native.SetStatus("offer " + OfferNameHex + " " + bytes.ToString(CultureInfo.InvariantCulture));
+            Check.True(WaitFor(window, delegate { return Ui<Border>(window, "DirectLabOfferPanel").Visibility == Visibility.Visible; }, 2500), "offer panel for " + session);
+            Click(Ui<Button>(window, "DirectLabAcceptButton"));
+            Check.True(WaitFor(window, delegate { return native.Commands.Any(c => c == "accept " + session); }, 2500), "accept for " + session);
+            native.SetStatus("progress " + bytes.ToString(CultureInfo.InvariantCulture) + " " + bytes.ToString(CultureInfo.InvariantCulture));
+            Check.True(WaitFor(window, delegate { return Ui<StackPanel>(window, "DirectLabProgressPanel").Visibility == Visibility.Visible && Math.Abs(Ui<ProgressBar>(window, "DirectLabProgress").Value - bytes) < 0.01; }, 2500), "progress for " + session);
+            string sha = ComputePatternSha(bytes);
+            WritePatternFile(Path.Combine(DirectLabGeneratedFile.ReceiveDirectoryPath(paths.AppDataRoot, session), "direct-test.bin"), bytes);
+            string doneStatus = "done " + bytes.ToString(CultureInfo.InvariantCulture) + " " + elapsedNs.ToString(CultureInfo.InvariantCulture) + " " + sha + " " + DirectLabText.HexEncodeUtf8(receipt);
+            native.SetStatus(doneStatus);
+            Check.True(WaitFor(window, delegate { return Ui<Border>(window, "DirectLabResultPanel").Visibility == Visibility.Visible && Ui<TextBlock>(window, "DirectLabResultTitle").Text == "Verified" && Ui<TextBlock>(window, "DirectLabResultDetail").Text.Contains(sha); }, 2500), "verified UI for " + session);
+            return sha;
         }
 
         private static string BuildRequest(string session, long seq, string op, bool send, string localIp, string peerIp, int port,
@@ -1384,10 +1802,20 @@ namespace FastShare.Windows.Tests
             internal string FailCode = "native_error";
             internal string StatusAfterStart = "starting";
             internal string StatusAfterDecline = "error declined";
+            internal volatile string TimingResponse;
+            internal volatile string CloseError;
+            internal volatile bool OneShotClose;
+            private bool _closed;
+            private int _closeCalls;
 
             internal string[] Commands
             {
                 get { lock (_gate) { return _commands.ToArray(); } }
+            }
+
+            internal int CloseCalls
+            {
+                get { lock (_gate) { return _closeCalls; } }
             }
 
             internal void SetStatus(string status)
@@ -1407,6 +1835,7 @@ namespace FastShare.Windows.Tests
                     {
                         case "open":
                             if (FailOpen) { error = FailCode; return false; }
+                            _closed = false;
                             response = OpenResponse ?? ("pin " + _pin);
                             return true;
                         case "start":
@@ -1430,8 +1859,18 @@ namespace FastShare.Windows.Tests
                             response = "ok";
                             return true;
                         case "close":
+                            // Mirrors the native contract: one-shot close answers "ok" only when
+                            // it removes the current session; a removed session answers "error session".
+                            _closeCalls++;
+                            if (OneShotClose && _closed) { response = "error session"; return true; }
+                            if (CloseError != null) { response = CloseError; return true; }
+                            _closed = true;
                             _status = "idle";
                             response = "ok";
+                            return true;
+                        case "timing":
+                            // Absent TimingResponse simulates an old DLL that does not know "timing".
+                            response = TimingResponse ?? "error invalid";
                             return true;
                         case "status":
                             response = _status;

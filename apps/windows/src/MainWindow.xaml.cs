@@ -253,6 +253,7 @@ namespace FastShare.Windows
             internal TextBlock ProgressText;
             internal TextBlock ResultTitle;
             internal TextBlock ResultDetail;
+            internal TextBlock TimingText;
             internal Border ConfirmPanel;
             internal Border OfferPanel;
             internal Border ResultPanel;
@@ -682,6 +683,7 @@ namespace FastShare.Windows
                 ProgressText = Find<TextBlock>("DirectLabProgressText"),
                 ResultTitle = Find<TextBlock>("DirectLabResultTitle"),
                 ResultDetail = Find<TextBlock>("DirectLabResultDetail"),
+                TimingText = Find<TextBlock>("DirectLabTimingText"),
                 ConfirmPanel = Find<Border>("DirectLabConfirmPanel"),
                 OfferPanel = Find<Border>("DirectLabOfferPanel"),
                 ResultPanel = Find<Border>("DirectLabResultPanel"),
@@ -6073,6 +6075,8 @@ namespace FastShare.Windows
             ui.ProgressPanel.Visibility = Visibility.Collapsed;
             ui.CancelButton.Visibility = Visibility.Collapsed;
             ui.ResultPanel.Visibility = Visibility.Collapsed;
+            ui.TimingText.Text = string.Empty;
+            ui.TimingText.Visibility = Visibility.Collapsed;
         }
 
         private void OnDirectLabChanged(DirectLabBridge source, DirectLabSnapshot snapshot)
@@ -6215,6 +6219,20 @@ namespace FastShare.Windows
                         + (s.Send ? "sent" : "received") + " and independently verified.";
                     ui.ReceiptBox.Text = s.ReceiptText ?? string.Empty;
                     ui.ReceiptBox.Visibility = Visibility.Visible;
+                    if (s.TimingAvailable)
+                    {
+                        ui.TimingText.Text = "Short test: payload rate "
+                            + DirectLabTiming.FormatMegabytesPerSecond(s.TimingPayloadMBps) + " MB/s (approval to durable write, "
+                            + DirectLabTiming.FormatMilliseconds(s.TimingPayloadNs) + " ms) \u00B7 verified rate "
+                            + DirectLabTiming.FormatMegabytesPerSecond(s.TimingVerifiedMBps) + " MB/s (approval to verification, "
+                            + DirectLabTiming.FormatMilliseconds(s.TimingVerifiedNs) + " ms). Sustained speed remains unmeasured.";
+                        ui.TimingText.Visibility = Visibility.Visible;
+                    }
+                    else
+                    {
+                        ui.TimingText.Text = string.Empty;
+                        ui.TimingText.Visibility = Visibility.Collapsed;
+                    }
                 }
                 else
                 {
@@ -6226,9 +6244,12 @@ namespace FastShare.Windows
                     if (!string.IsNullOrEmpty(s.ErrorDetail) && detail.IndexOf(s.ErrorDetail, StringComparison.Ordinal) < 0)
                         detail += " (" + s.ErrorDetail + ")";
                     if (!string.IsNullOrEmpty(s.NativeError)) detail += " \u00B7 " + s.NativeError;
+                    if (!string.IsNullOrEmpty(s.NativeCloseError)) detail += " \u00B7 close: " + s.NativeCloseError;
                     ui.ResultDetail.Text = detail + " \u00B7 Nothing else was started or sent.";
                     ui.ReceiptBox.Text = string.Empty;
                     ui.ReceiptBox.Visibility = Visibility.Collapsed;
+                    ui.TimingText.Text = string.Empty;
+                    ui.TimingText.Visibility = Visibility.Collapsed;
                 }
             }
             else
