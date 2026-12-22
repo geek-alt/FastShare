@@ -1164,9 +1164,9 @@
             </Border>
           </StackPanel>
 
+            <Button x:Name="DirectSendButton" AutomationProperties.AutomationId="DirectSendButton" Content="Send via Wi-Fi Direct" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" MinHeight="38" Padding="12,6" Margin="0,6" ToolTip="Send one file to a nearby phone using Wi-Fi Direct."/>
           <!-- Advanced layer: complete technical and manual fallback, collapsed by default -->
           <StackPanel x:Name="AdvancedPanel" Visibility="Collapsed">
-            <Button x:Name="DirectSendButton" AutomationProperties.AutomationId="DirectSendButton" Content="Send via Wi-Fi Direct" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" MinHeight="38" Padding="12,6" Margin="0,6" ToolTip="Send one file to a saved phone using its Wi-Fi Direct group."/>
             <Button x:Name="DirectCheck" AutomationProperties.AutomationId="DirectCheck" Content="Check Wi-Fi Direct" Style="{StaticResource InlineActionButton}" HorizontalAlignment="Left" MinHeight="36" Padding="10,5" ToolTip="Check saved Windows pairings and monitor the access point, VPN, routes and TCP connections. No connection is made."/>
             <TextBlock x:Name="DirectCheckResult" AutomationProperties.AutomationId="DirectCheckResult" TextWrapping="Wrap" Style="{StaticResource HintText}" Visibility="Collapsed"/>
             <!-- Debug-only supervised Direct lab. Disarmed by default; the bridge worker only runs after an explicit user click. -->

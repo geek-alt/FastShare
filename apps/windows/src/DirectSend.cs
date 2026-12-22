@@ -37,6 +37,41 @@ namespace FastShare.Windows
                 && d.Pairing != null && d.Pairing.IsPaired && !string.IsNullOrWhiteSpace(d.Name)).ToArray();
         }
 
+        internal static async Task<DeviceInformation[]> Nearby(CancellationToken token)
+        {
+            using (var scan = CancellationTokenSource.CreateLinkedTokenSource(token)) {
+                scan.CancelAfter(TimeSpan.FromSeconds(15));
+                string selector = WiFiDirectDevice.GetDeviceSelector(WiFiDirectDeviceSelectorType.AssociationEndpoint);
+                var records = await DeviceInformation.FindAllAsync(selector,
+                    new[] { "System.Devices.Aep.IsPresent" }, DeviceInformationKind.AssociationEndpoint)
+                    .AsTask(scan.Token).ConfigureAwait(false);
+                return records.Where(d => d.Id.StartsWith("WiFiDirect#", StringComparison.OrdinalIgnoreCase)
+                    && d.Pairing != null && (d.Pairing.IsPaired || d.Pairing.CanPair)
+                    && !string.IsNullOrWhiteSpace(d.Name)).ToArray();
+            }
+        }
+
+        // Both WinRT operations can present system UI. Start them on the
+        // dispatcher while the worker keeps checking the original network.
+        private async Task<WiFiDirectDevice> OpenSelectedAsync(DeviceInformation selected,
+            bool alreadyPaired, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var parameters = new WiFiDirectConnectionParameters { GroupOwnerIntent = 0 };
+            if (alreadyPaired != selected.Pairing.IsPaired)
+                throw new IOException("Pairing changed. Select the phone again.");
+            if (!alreadyPaired) {
+                parameters.PreferenceOrderedConfigurationMethods.Add(WiFiDirectConfigurationMethod.PushButton);
+                var result = await selected.Pairing.PairAsync(DevicePairingProtectionLevel.Default, parameters)
+                    .AsTask(token);
+                if (result.Status != DevicePairingResultStatus.Paired && result.Status != DevicePairingResultStatus.AlreadyPaired)
+                    throw new IOException("Windows could not pair with the phone (" + result.Status + "). No file sent.");
+            }
+            token.ThrowIfCancellationRequested();
+            var connected = await WiFiDirectDevice.FromIdAsync(selected.Id, parameters).AsTask(token);
+            if (connected == null) throw new IOException("Windows could not open a Direct link to the selected phone.");
+            return connected;
+        }
         internal static bool ValidSize(long size) { return size >= 1 && size <= Limit; }
 
         internal static bool ValidPair(string source, string destination, int bits)
@@ -98,9 +133,11 @@ namespace FastShare.Windows
             return source == local && destination == peer && bits == prefix;
         }
 
-        internal async Task<TransferRequest> Connect(string id, string pin, string path, CancellationToken token)
+        internal async Task<TransferRequest> Connect(DeviceInformation selected, bool alreadyPaired,
+            System.Windows.Threading.Dispatcher dispatcher, string pin, string path, CancellationToken token)
         {
-            if (!(await Paired(token).ConfigureAwait(false)).Any(p => p.Id == id))
+            string id = selected.Id;
+            if (alreadyPaired && !(await Paired(token).ConfigureAwait(false)).Any(p => p.Id == id))
                 throw new IOException("The selected Wi-Fi Direct pairing is no longer saved.");
             for (int i = 0; i <= 8; i++) {
                 if (i > 0) await Task.Delay(250, token).ConfigureAwait(false);
@@ -110,8 +147,8 @@ namespace FastShare.Windows
             token.ThrowIfCancellationRequested();
             using (var limit = CancellationTokenSource.CreateLinkedTokenSource(token)) {
                 limit.CancelAfter(TimeSpan.FromSeconds(45));
-                var pending = WiFiDirectDevice.FromIdAsync(id, new WiFiDirectConnectionParameters { GroupOwnerIntent = 0 })
-                    .AsTask(limit.Token);
+                var pending = dispatcher.InvokeAsync(() => OpenSelectedAsync(selected, alreadyPaired, limit.Token),
+                    System.Windows.Threading.DispatcherPriority.Normal, limit.Token).Task.Unwrap();
                 try {
                     while (!pending.IsCompleted) {
                         await Task.WhenAny(pending, Task.Delay(120, limit.Token)).ConfigureAwait(false);
@@ -142,7 +179,7 @@ namespace FastShare.Windows
                     }
                     token.ThrowIfCancellationRequested();
                     string reason = saved == false
-                        ? "Windows no longer reports this Wi-Fi Direct pairing. Pair the devices in Windows before another send. Your FastShare key is unchanged."
+                        ? "Windows did not retain the pairing. Check Receive via Wi-Fi Direct on the phone and select it again."
                         : failure is OperationCanceledException
                             ? "Windows did not establish a verified Direct route within 45 seconds."
                             : "Windows Wi-Fi Direct connection failed (0x" + failure.HResult.ToString("X8") + "). Check the phone group and OS pairing.";

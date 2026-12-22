@@ -4607,10 +4607,11 @@ namespace FastShare.Windows
             {
                 _directSendCancel = cancellation;
                 try {
-                    SetStatus(StatusKind.Working, "Wi-Fi Direct", "Reading saved Windows pairings...");
-                    var records = await DirectSend.Paired(cancellation.Token);
+                    SetStatus(StatusKind.Working, "Wi-Fi Direct", "Looking for phones. Choose Receive via Wi-Fi Direct on the phone.");
+                    var records = await DirectSend.Nearby(cancellation.Token);
+                    var wasPaired = records.Select(d => d.Pairing.IsPaired).ToArray();
                     if (_closing || _cancelRequested) return;
-                    if (records.Length == 0) throw new IOException("Pair the phone in Windows first. No saved Wi-Fi Direct pairing was found.");
+                    if (records.Length == 0) throw new IOException("No phone found. Open FastShare on the phone, tap Receive via Wi-Fi Direct and try again.");
                     using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)) {
                         _directLength = file.Length;
                         if (!DirectSend.ValidSize(_directLength)) throw new IOException("Select a nonempty file up to 100 GB.");
@@ -4621,28 +4622,35 @@ namespace FastShare.Windows
                         panel.Children.Add(new TextBlock { Text = "Send to " + saved.Name + "?", FontSize = 21,
                             TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold });
                         panel.Children.Add(new TextBlock { Text = path + "\n" + _directLength.ToString("N0") + " bytes · TLS key " + pin.Substring(0, 12) +
-                            "…\n\nOn the phone, choose Receive via Wi-Fi Direct. Select the corresponding saved Windows pairing below.",
+                            "…\n\nChoose your phone below. If Windows asks to pair, confirm the same device on both screens.",
                             Margin = new Thickness(0,12,0,10), TextWrapping = TextWrapping.Wrap });
-                        var picker = new ComboBox { MinHeight = 32, ItemsSource = records.Select(d => d.Name).ToArray(), SelectedIndex = -1 };
+                        var picker = new ListBox { MinHeight = 42, MaxHeight = 170, FontSize = 16,
+                            ItemsSource = records.Select((d,i) => d.Name + (wasPaired[i] ? "  ·  Paired" : "  ·  Nearby")).ToArray(),
+                            SelectedIndex = -1 };
                         panel.Children.Add(picker);
                         panel.Children.Add(new TextBlock { Text = "Allow one connection and send. FastShare checks the Wi-Fi access point, VPN, routes and TCP connections locally for up to one hour. No external probes or LAN fallback.",
                             Margin = new Thickness(0,12,0,16), TextWrapping = TextWrapping.Wrap });
                         var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
                         var cancel = new Button { Content = "Cancel", IsCancel = true, Padding = new Thickness(16,7,16,7) };
                         var approve = new Button { Content = "Connect and send", IsEnabled = false, Margin = new Thickness(10,0,0,0), Padding = new Thickness(16,7,16,7) };
-                        picker.SelectionChanged += delegate { approve.IsEnabled = picker.SelectedIndex >= 0; };
+                        picker.SelectionChanged += delegate {
+                            approve.IsEnabled = picker.SelectedIndex >= 0;
+                            if (approve.IsEnabled) approve.Content = wasPaired[picker.SelectedIndex] ? "Send" : "Pair and send";
+                        };
                         approve.Click += delegate { dialog.DialogResult = true; };
                         row.Children.Add(cancel); row.Children.Add(approve); panel.Children.Add(row);
                         if (dialog.ShowDialog() != true || picker.SelectedIndex < 0) {
                             SetStatus(StatusKind.Idle, "Cancelled", "No connection was made."); return;
                         }
                         var selected = records[picker.SelectedIndex];
+                        bool paired = wasPaired[picker.SelectedIndex];
+                        var dispatcher = Dispatcher;
                         if (records.Count(d => d.Name == selected.Name) != 1)
                             throw new IOException("More than one pairing has this name. Verify the phone in Windows settings.");
                         cancellation.CancelAfter(TimeSpan.FromHours(1));
                         SetStatus(StatusKind.Working, "Connecting via Wi-Fi Direct", "Approve the connection on your phone. Checking the Direct adapter and route...");
                         using (var link = new DirectSend()) {
-                            var request = await Task.Run(() => link.Connect(selected.Id, pin, path, cancellation.Token));
+                            var request = await Task.Run(() => link.Connect(selected, paired, dispatcher, pin, path, cancellation.Token));
                             cancellation.Token.ThrowIfCancellationRequested();
                             if (_closing || _cancelRequested) return;
                             _directSend = link;
@@ -4651,7 +4659,7 @@ namespace FastShare.Windows
                     }
                 } catch (Exception error) {
                     if (!_closing) SetStatus(StatusKind.Warning, _cancelRequested ? "Cancelled" : "Wi-Fi Direct stopped",
-                        error is IOException ? error.Message : "Could not establish the approved Direct connection. Check the phone group and saved pairing. No LAN retry.");
+                        error is IOException ? error.Message : "Windows could not complete Wi-Fi Direct discovery or connection. No LAN retry.");
                 } finally {
                     _directSend = null;
                     _directSendCancel = null;

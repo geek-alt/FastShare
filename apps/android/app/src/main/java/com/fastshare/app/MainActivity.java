@@ -1658,6 +1658,13 @@ public class MainActivity extends Activity {
             setMode(MODE_RECEIVE, true);
             if (currentMode == MODE_RECEIVE) requestLocalNetworkFor(PERMISSION_ANY_TRUSTED, null, null, null);
         });
+        directReceiveButton = FastShareUi.quietButton(this, "Receive via Wi-Fi Direct",
+                FastShareUi.PRIMARY, FastShareUi.PRIMARY_PRESSED);
+        directReceiveButton.setOnClickListener(v -> reviewDirectReceive());
+        directReceiveButton.setVisibility(View.GONE);
+        deviceSection.addView(directReceiveButton, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         deviceSection.addView(quickListen);
         return deviceSection;
     }
@@ -2739,13 +2746,6 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         wifiDirectLp.topMargin = dp(10);
         advancedContent.addView(wifiDirectCheckButton, wifiDirectLp);
-        directReceiveButton = FastShareUi.quietButton(this, "Receive via Wi-Fi Direct",
-                FastShareUi.PRIMARY, FastShareUi.PRIMARY_PRESSED);
-        directReceiveButton.setOnClickListener(v -> reviewDirectReceive());
-        directReceiveButton.setVisibility(View.GONE);
-        advancedContent.addView(directReceiveButton, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
         LinearLayout.LayoutParams contentLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         contentLp.topMargin = dp(8);
@@ -4077,7 +4077,7 @@ public class MainActivity extends Activity {
             int visibility = connectionMode == ConnectionMode.LAN && !offlineSessionBusy()
                     ? View.VISIBLE : View.GONE;
             if (directReceiveButton != null) {
-                directReceiveButton.setVisibility(!send && Build.VERSION.SDK_INT >= 35 ? visibility : View.GONE);
+                directReceiveButton.setVisibility(!send && !receiving && Build.VERSION.SDK_INT >= 35 ? visibility : View.GONE);
                 directReceiveButton.setEnabled(!isModeSwitchBlocked());
             }
             if (wifiDirectCheckButton.getVisibility() != visibility) {
@@ -8232,7 +8232,7 @@ public class MainActivity extends Activity {
         }
         String pin = selectedPeer.pin;
         new AlertDialog.Builder(this).setTitle("Receive via Wi-Fi Direct?")
-                .setMessage("Allow one file from " + selectedPeer.name + ". This phone will create a temporary Wi-Fi Direct group. On the PC, choose Send via Wi-Fi Direct within two minutes. Approve only that PC.\n\nFastShare checks Wi-Fi, default routes and mobile usage locally for up to one hour. Phone-wide mobile traffic is logged as a warning. A cellular route stops the transfer. No external probes or hotspot. You can stop at any time.")
+                .setMessage("Allow one file from " + selectedPeer.name + ". On the PC, choose Send via Wi-Fi Direct and select this phone within two minutes. Confirm only that PC if asked to pair.\n\nFastShare checks Wi-Fi, default routes and mobile usage locally for up to one hour. Phone-wide mobile traffic is logged as a warning. A cellular route stops the transfer. No external probes or hotspot. You can stop at any time.")
                 .setNegativeButton("Cancel", null)
                 .setNeutralButton("Remove idle group", (dialog, which) ->
                     new AlertDialog.Builder(this).setTitle("Remove empty Wi-Fi Direct group?")
@@ -8250,7 +8250,7 @@ public class MainActivity extends Activity {
                                 }
                             });
                         }).show())
-                .setPositiveButton("Create group", (dialog, which) -> {
+                .setPositiveButton("Start receiving", (dialog, which) -> {
                     if (!isModeSwitchBlocked() && currentMode == MODE_RECEIVE && connectionMode == ConnectionMode.LAN
                             && selectedPeer != null && pin.equals(selectedPeer.pin) && pin.equals(effectivePin())) {
                         startReceivingInternal(true, false, new DirectReceive(this));
