@@ -62,6 +62,22 @@ namespace FastShare.WiFiDirect.Windows.Tests
         }
 
         [Test]
+        public static void ApprovedPeerPolicyRequiresExactUsablePeerId()
+        {
+            T.True(ApprovedPeerPolicy.MatchesApprovedPeer("WiFiDirect#peer-1", "WiFiDirect#peer-1"), "exact approved peer matches");
+            T.False(ApprovedPeerPolicy.MatchesApprovedPeer("wifidirect#peer-1", "WiFiDirect#peer-1"), "case-different id is not approved");
+            T.False(ApprovedPeerPolicy.MatchesApprovedPeer("WiFiDirect#peer-10", "WiFiDirect#peer-1"), "longer prefix id is not approved");
+            T.False(ApprovedPeerPolicy.MatchesApprovedPeer("WiFiDirect#peer-", "WiFiDirect#peer-1"), "shorter prefix id is not approved");
+            T.False(ApprovedPeerPolicy.MatchesApprovedPeer("", "WiFiDirect#peer-1"), "empty requester is not approved");
+            T.False(ApprovedPeerPolicy.MatchesApprovedPeer(null, "WiFiDirect#peer-1"), "null requester is not approved");
+            T.False(ApprovedPeerPolicy.MatchesApprovedPeer("WiFiDirect#peer-1", ""), "empty approval matches nobody");
+            T.False(ApprovedPeerPolicy.MatchesApprovedPeer("WiFiDirect#peer-1", "   "), "whitespace approval matches nobody");
+            T.False(ApprovedPeerPolicy.MatchesApprovedPeer("WiFiDirect#peer\n1", "WiFiDirect#peer\n1"), "control character ids are rejected");
+            T.False(ApprovedPeerPolicy.MatchesApprovedPeer(new string('a', 1025), new string('a', 1025)), "oversize ids are rejected");
+            T.True(ApprovedPeerPolicy.MatchesApprovedPeer(new string('a', 1024), new string('a', 1024)), "1024-character id is usable");
+        }
+
+        [Test]
         public static async Task OptionsAreValidatedAndClonedAtAdapterConstruction()
         {
             T.Throws<ArgumentOutOfRangeException>(() => new WiFiDirectDiagnosticAdapter(new MockWiFiDirectBackend(), new ManualDiagnosticClock(T.T0), new WiFiDirectDiagnosticOptions { MaxLeaseAge = TimeSpan.Zero }), "options_lease_age_invalid");

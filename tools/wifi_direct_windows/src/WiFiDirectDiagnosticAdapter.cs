@@ -353,8 +353,14 @@ namespace FastShare.WiFiDirect.Windows
         private async Task StartB2Async(CancellationToken token)
         {
             EnsureRunning(token);
-            IWiFiDirectGroupOwner group = await AwaitBackendAsync(
-                _backend.StartAutonomousGroupOwnerAsync(token), token).ConfigureAwait(false);
+            // Real WinRT backend restricts its listener to this session's exact
+            // approved peer id before Start returns. Backends without that
+            // capability still face the adapter's own exact id + pairing gates.
+            IApprovedPeerWiFiDirectBackend approvedBackend = _backend as IApprovedPeerWiFiDirectBackend;
+            Task<IWiFiDirectGroupOwner> startTask = approvedBackend != null
+                ? approvedBackend.StartAutonomousGroupOwnerAsync(_consent.ApprovedPeerDeviceId, token)
+                : _backend.StartAutonomousGroupOwnerAsync(token);
+            IWiFiDirectGroupOwner group = await AwaitBackendAsync(startTask, token).ConfigureAwait(false);
             if (group == null) throw new WiFiDirectDiagnosticException("backend_returned_no_group_owner");
             if (!AdoptGroup(group))
             {

@@ -46,6 +46,7 @@ namespace FastShare.Windows.Tests
             suite.Add("Direct lab bridge: terminal close acknowledges ok only after verified native close and retains verified result", BridgeTerminalCloseTests);
             suite.Add("Direct lab bridge: receiver timing is optional, strictly validated, and retained after close with exact ok", BridgeReceiverTimingTests);
             suite.Add("WPF Direct lab: Advanced panel is disarmed at startup, stale files never activate, arm/confirm shows pin", DirectLabPanelStartupAndConfirmFlow);
+            suite.Add("WPF Direct lab: approved session role and connection state are explicit before and after confirmation and listening", DirectLabRoleAndConnectionStateUi);
             suite.Add("WPF Direct lab: receive offer requires explicit Accept, then shows progress, verified result and receipt", DirectLabOfferAcceptFlow);
             suite.Add("WPF Direct lab: unhealthy evidence blocks start; Decline and Cancel test show terminal results", DirectLabDeclineCancelAndEvidenceFlow);
             suite.Add("WPF Direct lab: receiver timing shows short-test decimal MB/s and survives close ack ok; old DLL hides timing", DirectLabTimingUiFlow);
@@ -1048,6 +1049,59 @@ namespace FastShare.Windows.Tests
                     Check.Equal("Arm Direct lab", Ui<Button>(window, "DirectLabArmButton").Content as string, "arm label restored");
                     Check.Contains("Not armed", Ui<TextBlock>(window, "DirectLabStateText").Text, "disarmed state text");
                     Check.Equal(Visibility.Collapsed, Ui<Border>(window, "DirectLabConfirmPanel").Visibility, "confirm panel hidden after disarm");
+                }
+                finally
+                {
+                    window.Close();
+                }
+            }
+        }
+
+        private static void DirectLabRoleAndConnectionStateUi()
+        {
+            using (TempDir temp = new TempDir("direct-lab-ui-role-state"))
+            {
+                EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "LocalAppData"));
+                FakeDirectNative native = new FakeDirectNative();
+                FakeDirectEvidence evidence = new FakeDirectEvidence();
+                MainWindow window = OpenLabWindow(paths, native, evidence, FastUiTimings());
+                try
+                {
+                    window.SetAdvancedExpanded(true);
+                    Pump(window);
+                    TextBlock roleText = Ui<TextBlock>(window, "DirectLabSessionRoleText");
+                    Check.Equal(Visibility.Collapsed, roleText.Visibility, "role/connection line hidden while disarmed");
+                    Check.Equal(Visibility.Collapsed, Ui<Border>(window, "DirectLabConfirmPanel").Visibility, "confirm panel hidden");
+
+                    Click(Ui<Button>(window, "DirectLabArmButton"));
+                    Check.True(WaitFor(window, delegate { return window.DirectLabArmed; }, 2000), "armed");
+                    Check.Equal(Visibility.Collapsed, roleText.Visibility, "role/connection line hidden before a session");
+
+                    WriteRequest(paths, BuildRequest(Session, 1, "open", true, LocalIp, PeerIp, 9440, "", 1024, 0, 0, DirectLabClock.NowMs(), 0));
+                    Check.True(WaitFor(window, delegate { return Ui<Border>(window, "DirectLabConfirmPanel").Visibility == Visibility.Visible; }, 2500), "confirm panel visible");
+                    string details = Ui<TextBlock>(window, "DirectLabConfirmDetails").Text;
+                    Check.Contains("Windows sends this file", details, "confirmation states the Windows file role");
+                    Check.Contains("not approved yet", details, "confirmation states approval is still pending");
+                    Check.Equal(Visibility.Visible, roleText.Visibility, "role/connection line visible with a session");
+                    Check.Contains("Session role: Windows sends (send)", roleText.Text, "role line names the session role");
+                    Check.Contains("approval required", roleText.Text, "role line says approval is required before start");
+
+                    Click(Ui<Button>(window, "DirectLabConfirmButton"));
+                    Check.True(WaitFor(window, delegate { string current = Ui<TextBlock>(window, "DirectLabSessionRoleText").Text; return current.Contains("approved") && current.Contains("waiting for supervisor start"); }, 2500), "role line shows approved and awaiting start");
+                    Check.Contains("Approved role: Windows sends", Ui<TextBlock>(window, "DirectLabStateText").Text, "state text repeats approved role");
+                    Check.Contains("Session role: Windows sends (send)", roleText.Text, "approved role retained");
+                    Check.Contains("approved; waiting for supervisor start", roleText.Text, "connection state distinguishes not yet started");
+
+                    WriteRequest(paths, BuildRequest(Session, 2, "start", true, LocalIp, PeerIp, 9440, PinB, 1024, 1, 1, DirectLabClock.NowMs(), 0));
+                    Check.True(WaitFor(window, delegate { return window.DirectLabBridge != null && window.DirectLabBridge.Snapshot.Phase == DirectLabPhase.Starting; }, 2500), "starting phase reached");
+                    native.SetStatus("listening");
+                    Check.True(WaitFor(window, delegate { return window.DirectLabBridge != null && window.DirectLabBridge.Snapshot.Phase == DirectLabPhase.Listening; }, 2500), "listening phase reached");
+                    Check.Contains("approved; listening for the approved peer", roleText.Text, "connection state distinguishes listening");
+                    Check.Contains("Approved role: Windows sends", Ui<TextBlock>(window, "DirectLabStateText").Text, "listening state keeps approved role");
+
+                    Click(Ui<Button>(window, "DirectLabArmButton"));
+                    Check.True(WaitFor(window, delegate { return !window.DirectLabArmed; }, 2000), "disarmed");
+                    Check.Equal(Visibility.Collapsed, roleText.Visibility, "role/connection line hidden after disarm");
                 }
                 finally
                 {

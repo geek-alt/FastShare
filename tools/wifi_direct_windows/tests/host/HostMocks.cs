@@ -416,7 +416,7 @@ namespace FastShare.WiFiDirect.Windows.Host.Tests
         }
     }
 
-    public sealed class MockHostBackend : IWiFiDirectBackend
+    public sealed class MockHostBackend : IWiFiDirectBackend, IApprovedPeerWiFiDirectBackend
     {
         private readonly object _gate = new object();
         public string Kind { get; set; } = "mock";
@@ -429,6 +429,7 @@ namespace FastShare.WiFiDirect.Windows.Host.Tests
         public int ConnectCalls;
         public int StartGroupCalls;
         public int LastGroupOwnerIntent;
+        public string LastApprovedPeerId;
         public readonly List<MockHostConnection> Connections = new List<MockHostConnection>();
         public readonly List<MockHostGroupOwner> Groups = new List<MockHostGroupOwner>();
 
@@ -451,6 +452,17 @@ namespace FastShare.WiFiDirect.Windows.Host.Tests
 
         public Task<IWiFiDirectGroupOwner> StartAutonomousGroupOwnerAsync(CancellationToken cancellationToken)
         {
+            LastApprovedPeerId = null;
+            Interlocked.Increment(ref StartGroupCalls);
+            if (StartGroupHandler != null) return StartGroupHandler(cancellationToken);
+            MockHostGroupOwner g = new MockHostGroupOwner();
+            lock (_gate) Groups.Add(g);
+            return Task.FromResult<IWiFiDirectGroupOwner>(g);
+        }
+
+        public Task<IWiFiDirectGroupOwner> StartAutonomousGroupOwnerAsync(string approvedPeerId, CancellationToken cancellationToken)
+        {
+            LastApprovedPeerId = approvedPeerId;
             Interlocked.Increment(ref StartGroupCalls);
             if (StartGroupHandler != null) return StartGroupHandler(cancellationToken);
             MockHostGroupOwner g = new MockHostGroupOwner();

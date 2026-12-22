@@ -19,6 +19,7 @@ namespace FastShare.WiFiDirect.Windows.Tests
             T.Equal(0, s.Backend.InspectCalls, "B2 does not use B1 inspect path");
             T.Equal(0, s.Backend.ConnectCalls, "B2 does not use B1 client connect");
             T.Equal(1, s.Backend.Groups.Count, "one owned group owner");
+            T.Equal(s.PeerId, s.Backend.LastApprovedPeerId, "B2 passes the exact approved peer id to the backend listener filter");
             MockGroupOwner group = s.Backend.Groups[0];
             T.Equal(true, group.AutonomousGroupOwnerEnabled, "autonomous GO enabled");
             T.Equal(false, group.LegacyModeEnabled, "legacy mode disabled");

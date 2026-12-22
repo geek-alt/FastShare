@@ -1186,6 +1186,7 @@
                 </Border>
                 <Button x:Name="DirectLabArmButton" AutomationProperties.AutomationId="DirectLabArmButton" Content="Arm Direct lab" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" MinHeight="36" Padding="12,6" Margin="0,8,0,0" IsDefault="False" AutomationProperties.Name="Arm Direct lab" ToolTip="Explicitly arm the debug Direct lab for one supervised generated-file test. Nothing runs until you arm it."/>
                 <TextBlock x:Name="DirectLabStateText" AutomationProperties.AutomationId="DirectLabStateText" FontSize="12.5" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap" Margin="0,8,0,0" Text="Not armed. Nothing is listening or running."/>
+                <TextBlock x:Name="DirectLabSessionRoleText" AutomationProperties.AutomationId="DirectLabSessionRoleText" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource C_24365C}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
                 <TextBlock x:Name="DirectLabEvidenceText" AutomationProperties.AutomationId="DirectLabEvidenceText" Style="{StaticResource HintText}" Margin="0,4,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
 
                 <Border x:Name="DirectLabConfirmPanel" AutomationProperties.AutomationId="DirectLabConfirmPanel" Visibility="Collapsed" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" CornerRadius="10" Padding="10,8" Margin="0,8,0,0">

@@ -118,6 +118,7 @@ namespace FastShare.WiFiDirect.Windows.Host.Tests
             H.Equal("ok", start.Reason, "B1-B start reason");
             H.Equal(false, start.CleanupVerified, "B1-B starting cleanup unverified");
             H.Equal(1, cB.Backend.StartGroupCalls, "B1-B autonomous GO started");
+            H.Equal(H.PeerSecret, cB.Backend.LastApprovedPeerId, "B1-B GO listener restricted to exact approved peer");
             H.Equal(0, cB.Backend.ConnectCalls, "B1-B no Windows client connect path");
             HostReply status = H.Send(cB, "status", 3);
             H.Equal("starting", status.State, "B1-B advertising waiting for Android client");
@@ -145,6 +146,7 @@ namespace FastShare.WiFiDirect.Windows.Host.Tests
             H.Equal("ready", H.Send(cD, "prepare").State, "B1-D prepared");
             H.Equal("starting", H.Send(cD, "start").State, "B1-D starts autonomous GO");
             H.Equal(1, cD.Backend.StartGroupCalls, "B1-D autonomous GO started");
+            H.Equal(H.PeerSecret, cD.Backend.LastApprovedPeerId, "B1-D GO listener restricted to exact approved peer");
             H.Equal(0, cD.Backend.ConnectCalls, "B1-D no Windows client connect path");
             H.Equal("stopped", H.Send(cD, "stop").State, "B1-D stopped while advertising");
             H.Equal(1, cD.Backend.Groups[0].DisposeCalls, "B1-D owned group disposed");
@@ -161,6 +163,20 @@ namespace FastShare.WiFiDirect.Windows.Host.Tests
                 Thread.Sleep(10);
             }
             throw new TimeoutException("poll_status_timeout last=" + (last == null ? "null" : last.State + "/" + last.Reason));
+        }
+
+        [HostTest]
+        public static void WinRtReadinessAndApprovedPeerFailuresMapToFixedReasons()
+        {
+            string[] notReady =
+            {
+                "winrt_connect_failed", "winrt_connect_returned_null", "winrt_connection_not_ready",
+                "winrt_endpoint_pairs_not_ready", "winrt_advertise_failed", "winrt_advertise_not_started",
+                "winrt_accept_failed", "winrt_connection_handle_failed", "winrt_peer_inspection_failed"
+            };
+            foreach (string code in notReady) H.Equal("not_ready", ProtocolReason.Map(code), "not_ready mapping: " + code);
+            H.Equal("peer_invalid", ProtocolReason.Map("approved_peer_required"), "approved peer required mapping");
+            H.Equal("peer_invalid", ProtocolReason.Map("approved_peer_invalid"), "approved peer invalid mapping");
         }
 
         [HostTest]

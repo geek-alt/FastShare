@@ -54,7 +54,9 @@ namespace FastShare.WiFiDirect.Windows.Host
                 case "peer_not_prepaired":
                 case "peer_pairing_state_unknown":
                 case "peer_ambiguous":
-                case "peer_invalid": return PeerInvalid;
+                case "peer_invalid":
+                case "approved_peer_required":
+                case "approved_peer_invalid": return PeerInvalid;
                 case "approval_required": return PendingConsent;
                 case "approval_mismatch": return UserDenied;
                 case "unsupported_b1_b_fixed_windows_go_band":
@@ -179,7 +181,19 @@ namespace FastShare.WiFiDirect.Windows.Host
                 case "autonomous_go_not_enabled":
                 case "group_owner_notice_unknown":
                 case "backend_returned_no_connection":
-                case "backend_returned_no_group_owner": return NotReady;
+                case "backend_returned_no_group_owner":
+                case "winrt_peer_inspection_failed":
+                case "winrt_peer_pairing_query_failed":
+                case "winrt_connect_failed":
+                case "winrt_connect_returned_null":
+                case "winrt_connection_handle_failed":
+                case "winrt_connection_status_failed":
+                case "winrt_connection_not_ready":
+                case "winrt_endpoint_pairs_failed":
+                case "winrt_endpoint_pairs_not_ready":
+                case "winrt_advertise_failed":
+                case "winrt_advertise_not_started":
+                case "winrt_accept_failed": return NotReady;
                 case "internal_error": return InternalError;
                 case "ok":
                 case "prepared":

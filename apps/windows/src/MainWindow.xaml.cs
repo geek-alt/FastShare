@@ -247,6 +247,7 @@ namespace FastShare.Windows
             internal Button DeclineButton;
             internal Button CancelButton;
             internal TextBlock StateText;
+            internal TextBlock SessionRoleText;
             internal TextBlock EvidenceText;
             internal TextBlock ConfirmDetails;
             internal TextBlock OfferText;
@@ -694,6 +695,7 @@ namespace FastShare.Windows
                 DeclineButton = Find<Button>("DirectLabDeclineButton"),
                 CancelButton = Find<Button>("DirectLabCancelButton"),
                 StateText = Find<TextBlock>("DirectLabStateText"),
+                SessionRoleText = Find<TextBlock>("DirectLabSessionRoleText"),
                 EvidenceText = Find<TextBlock>("DirectLabEvidenceText"),
                 ConfirmDetails = Find<TextBlock>("DirectLabConfirmDetails"),
                 OfferText = Find<TextBlock>("DirectLabOfferText"),
@@ -6360,6 +6362,8 @@ namespace FastShare.Windows
             if (ui == null) return;
             ui.ArmButton.Content = "Arm Direct lab";
             ui.StateText.Text = "Not armed. Nothing is listening or running.";
+            ui.SessionRoleText.Text = string.Empty;
+            ui.SessionRoleText.Visibility = Visibility.Collapsed;
             ui.EvidenceText.Visibility = Visibility.Collapsed;
             ui.ConfirmPanel.Visibility = Visibility.Collapsed;
             ui.OfferPanel.Visibility = Visibility.Collapsed;
@@ -6397,32 +6401,38 @@ namespace FastShare.Windows
             }
         }
 
+        private static string DirectLabRoleText(DirectLabSnapshot s)
+        {
+            return s.Send ? "Windows sends" : "Windows receives";
+        }
+
         private static string DescribeDirectLabPhase(DirectLabSnapshot s)
         {
+            string role = DirectLabRoleText(s);
             switch (s.Phase)
             {
                 case DirectLabPhase.Armed:
                     return "Armed. Waiting for a supervisor open request in LocalAppData\\FastShare\\direct-bridge.";
                 case DirectLabPhase.AwaitingConfirmation:
-                    return "Session proposed. Review the immutable details below and confirm or deny.";
+                    return "Session proposed. Review the approved session role and connection details below, then confirm or deny.";
                 case DirectLabPhase.Confirmed:
-                    return "Session confirmed. Pin ready for the supervisor; waiting for start. Pin: " + s.LocalPin;
+                    return "Session confirmed. Approved role: " + role + " \u2014 waiting for the supervisor to start the Direct connection. Pin: " + s.LocalPin;
                 case DirectLabPhase.Starting:
-                    return s.Selected ? "Starting the locally selected-file Direct transfer\u2026" : "Starting the generated-file Direct test\u2026";
+                    return "Approved role: " + role + " \u2014 " + (s.Selected ? "starting the locally selected-file Direct transfer\u2026" : "starting the generated-file Direct test\u2026");
                 case DirectLabPhase.Listening:
-                    return s.Selected ? "Listening for the " + s.SelectionName + " offer\u2026" : "Listening for the direct-test.bin offer\u2026";
+                    return "Approved role: " + role + " \u2014 Direct connection starting; " + (s.Selected ? "listening for the " + s.SelectionName + " offer\u2026" : "listening for the direct-test.bin offer\u2026");
                 case DirectLabPhase.OfferPending:
-                    return s.Selected ? "Incoming " + s.SelectionName + " needs your approval below." : "Incoming direct-test.bin needs your approval below.";
+                    return "Approved role: " + role + " \u2014 " + (s.Selected ? "incoming " + s.SelectionName + " needs your approval below." : "incoming direct-test.bin needs your approval below.");
                 case DirectLabPhase.Accepted:
-                    return "Accepted. Waiting for progress\u2026";
+                    return "Approved role: " + role + " \u2014 offer accepted; waiting for progress\u2026";
                 case DirectLabPhase.Transferring:
-                    return s.Selected ? "Transferring " + s.SelectionName + "\u2026" : "Transferring direct-test.bin\u2026";
+                    return "Approved role: " + role + " \u2014 " + (s.Selected ? "transferring " + s.SelectionName + "\u2026" : "transferring direct-test.bin\u2026");
                 case DirectLabPhase.Declining:
-                    return "Declining the offer\u2026";
+                    return "Approved role: " + role + " \u2014 declining the offer\u2026";
                 case DirectLabPhase.Verified:
                     return s.Selected
-                        ? "Verified. " + s.SelectionName + " matched the bound SHA-256 and native receipt."
-                        : "Verified. The generated test file matched the native SHA-256 and receipt.";
+                        ? "Verified. Approved role: " + role + ". " + s.SelectionName + " matched the bound SHA-256 and native receipt."
+                        : "Verified. Approved role: " + role + ". The generated test file matched the native SHA-256 and receipt.";
                 case DirectLabPhase.Declined:
                     return "The test was declined or denied. Nothing was transferred.";
                 case DirectLabPhase.Cancelled:
@@ -6441,12 +6451,67 @@ namespace FastShare.Windows
             }
         }
 
+        private static string DescribeDirectLabSessionRole(DirectLabSnapshot s)
+        {
+            string connection;
+            switch (s.Phase)
+            {
+                case DirectLabPhase.AwaitingConfirmation:
+                    connection = "not connected yet; approval required";
+                    break;
+                case DirectLabPhase.Confirmed:
+                    connection = "approved; waiting for supervisor start";
+                    break;
+                case DirectLabPhase.Starting:
+                    connection = "approved; starting";
+                    break;
+                case DirectLabPhase.Listening:
+                    connection = "approved; listening for the approved peer";
+                    break;
+                case DirectLabPhase.OfferPending:
+                    connection = "approved; peer connected, offer awaiting your approval";
+                    break;
+                case DirectLabPhase.Accepted:
+                    connection = "approved; peer connected, offer accepted";
+                    break;
+                case DirectLabPhase.Transferring:
+                    connection = "approved; connected, transfer in progress";
+                    break;
+                case DirectLabPhase.Declining:
+                    connection = "approved; connected, declining offer";
+                    break;
+                case DirectLabPhase.Verified:
+                    connection = "approved; connected transfer verified and closed";
+                    break;
+                case DirectLabPhase.Declined:
+                    connection = "approved; offer declined, not connected";
+                    break;
+                case DirectLabPhase.Cancelled:
+                    connection = "not connected; cancelled";
+                    break;
+                case DirectLabPhase.Error:
+                    connection = "not connected; stopped";
+                    break;
+                case DirectLabPhase.Closed:
+                    connection = "closed";
+                    break;
+                default:
+                    connection = "not connected";
+                    break;
+            }
+            return "Session role: " + DirectLabRoleText(s) + " (" + (s.Send ? "send" : "receive") + ") \u00B7 Connection: " + connection;
+        }
+
         private void ApplyDirectLabSnapshot(DirectLabSnapshot s)
         {
             DirectLabUi ui = _directLabUi;
             if (ui == null || s == null) return;
             ui.ArmButton.Content = s.Armed ? "Disarm Direct lab" : "Arm Direct lab";
             ui.StateText.Text = DescribeDirectLabPhase(s);
+            bool showSessionRole = s.Armed && s.HasSession;
+            ui.SessionRoleText.Visibility = showSessionRole ? Visibility.Visible : Visibility.Collapsed;
+            if (showSessionRole) ui.SessionRoleText.Text = DescribeDirectLabSessionRole(s);
+            else ui.SessionRoleText.Text = string.Empty;
             ui.EvidenceText.Visibility = s.Armed ? Visibility.Visible : Visibility.Collapsed;
             UpdateDirectLabSelectionUi(s);
             if (s.Armed)
@@ -6468,8 +6533,9 @@ namespace FastShare.Windows
             if (awaiting)
             {
                 ui.ConfirmDetails.Text = "Session: " + s.SessionId
-                    + "\nRole: " + (s.Send ? "Send " : "Receive ") + displayName
+                    + "\nRole: " + (s.Send ? "Send " + displayName + " (Windows sends this file)" : "Receive " + displayName + " (Windows receives this file)")
                     + " (" + s.Bytes.ToString("N0", CultureInfo.InvariantCulture) + " bytes)"
+                    + "\nApproval: not approved yet; confirm below before the supervisor may start."
                     + (s.Selected ? "\nSHA-256: " + s.SelectionSha256 : string.Empty)
                     + "\nRoute: " + s.LocalIp + " \u2192 " + s.PeerIp + " : " + s.Port.ToString(CultureInfo.InvariantCulture)
                     + "\nLocal pin: " + s.LocalPin

@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 
 namespace FastShare.WiFiDirect.Windows.Tests
 {
-    public sealed class MockWiFiDirectBackend : IWiFiDirectBackend
+    public sealed class MockWiFiDirectBackend : IWiFiDirectBackend, IApprovedPeerWiFiDirectBackend
     {
         private readonly object _gate = new object();
 
@@ -21,6 +21,7 @@ namespace FastShare.WiFiDirect.Windows.Tests
         public int ConnectCalls;
         public int StartGroupCalls;
         public int LastGroupOwnerIntent;
+        public string LastApprovedPeerId;
         public readonly List<MockConnection> Connections = new List<MockConnection>();
         public readonly List<MockGroupOwner> Groups = new List<MockGroupOwner>();
 
@@ -47,6 +48,17 @@ namespace FastShare.WiFiDirect.Windows.Tests
 
         public Task<IWiFiDirectGroupOwner> StartAutonomousGroupOwnerAsync(CancellationToken cancellationToken)
         {
+            LastApprovedPeerId = null;
+            Interlocked.Increment(ref StartGroupCalls);
+            if (StartGroupHandler != null) return StartGroupHandler(cancellationToken);
+            MockGroupOwner group = new MockGroupOwner();
+            lock (_gate) Groups.Add(group);
+            return Task.FromResult<IWiFiDirectGroupOwner>(group);
+        }
+
+        public Task<IWiFiDirectGroupOwner> StartAutonomousGroupOwnerAsync(string approvedPeerId, CancellationToken cancellationToken)
+        {
+            LastApprovedPeerId = approvedPeerId;
             Interlocked.Increment(ref StartGroupCalls);
             if (StartGroupHandler != null) return StartGroupHandler(cancellationToken);
             MockGroupOwner group = new MockGroupOwner();

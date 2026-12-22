@@ -138,9 +138,50 @@ namespace FastShare.WiFiDirect.Windows
     }
 
     /// <summary>
+    /// Exact-match policy for one explicitly approved incoming peer. The approved
+    /// id comes only from the per-session explicit consent; there is no discovery,
+    /// prefix/substring matching, persistent allowlist or default peer.
+    /// </summary>
+    public static class ApprovedPeerPolicy
+    {
+        public const int MaxPeerIdLength = 1024;
+
+        public static bool IsUsablePeerId(string deviceId)
+        {
+            if (string.IsNullOrWhiteSpace(deviceId) || deviceId.Length > MaxPeerIdLength) return false;
+            for (int i = 0; i < deviceId.Length; i++)
+            {
+                if (char.IsControl(deviceId[i])) return false;
+            }
+            return true;
+        }
+
+        public static bool MatchesApprovedPeer(string requestedDeviceId, string approvedPeerId)
+        {
+            if (!IsUsablePeerId(approvedPeerId)) return false;
+            if (!IsUsablePeerId(requestedDeviceId)) return false;
+            return string.Equals(requestedDeviceId, approvedPeerId, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// Backends that can restrict an autonomous group owner's connection listener
+    /// to the one explicitly approved peer id. Incoming requests from any other
+    /// peer are rejected and disposed at the listener before they can become the
+    /// session's pending request, accepted connection or ambiguity notice; the
+    /// group stays available for the approved already-paired peer. Pairing state
+    /// of the approved request is still reported to the adapter for its gate.
+    /// </summary>
+    public interface IApprovedPeerWiFiDirectBackend
+    {
+        Task<IWiFiDirectGroupOwner> StartAutonomousGroupOwnerAsync(string approvedPeerId, CancellationToken cancellationToken);
+    }
+
+    /// <summary>
     /// Thin platform boundary. The core calls only one role's methods per session
     /// and only after the consent and preservation-lease gates pass. B1 uses
-    /// InspectPeerAsync plus ConnectClientAsync; B2 uses StartAutonomousGroupOwnerAsync.
+    /// InspectPeerAsync plus ConnectClientAsync; B2 uses StartAutonomousGroupOwnerAsync
+    /// (or the IApprovedPeerWiFiDirectBackend overload to filter the incoming peer).
     /// There is deliberately no pairing, unpairing, legacy, hotspot, routing or
     /// socket operation in this contract.
     /// </summary>

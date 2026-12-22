@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Windows.Devices.Enumeration;
@@ -21,8 +22,11 @@ namespace FastShare.WiFiDirect.Windows
     /// and type inspection create no radio resource; only explicit StartAsync reaches
     /// this backend after the core consent and preservation-lease gates pass.
     /// </summary>
-    public sealed class WinRTWiFiDirectBackend : IWiFiDirectBackend
+    public sealed class WinRTWiFiDirectBackend : IWiFiDirectBackend, IApprovedPeerWiFiDirectBackend
     {
+        private const int ConnectionReadyTimeoutMs = 10000;
+        private const int ConnectionReadyPollMs = 25;
+
         public WinRTWiFiDirectBackend()
         {
             if (Environment.OSVersion.Platform != PlatformID.Win32NT) throw new PlatformNotSupportedException("windows_only");
@@ -92,19 +96,28 @@ namespace FastShare.WiFiDirect.Windows
             if (device == null) throw new WiFiDirectBackendException("winrt_connect_returned_null");
             try
             {
-                return new WinRtConnectionHandle(device);
+                return await CreateReadyConnectionAsync(device, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex)
-            {
-                SafeDisposeDevice(device);
-                throw MapException("winrt_connection_handle_failed", ex);
-            }
+            catch (OperationCanceledException) { throw; }
+            catch (WiFiDirectBackendException) { throw; }
+            catch (Exception ex) { throw MapException("winrt_connection_handle_failed", ex); }
         }
 
         public Task<IWiFiDirectGroupOwner> StartAutonomousGroupOwnerAsync(CancellationToken cancellationToken)
         {
             EnsureWinRtAvailable();
             cancellationToken.ThrowIfCancellationRequested();
+            // Starting a public listener without the one explicitly approved peer
+            // id could surface arbitrary peers. Fail closed instead.
+            throw new WiFiDirectBackendException("approved_peer_required");
+        }
+
+        public async Task<IWiFiDirectGroupOwner> StartAutonomousGroupOwnerAsync(string approvedPeerId, CancellationToken cancellationToken)
+        {
+            EnsureWinRtAvailable();
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!ApprovedPeerPolicy.IsUsablePeerId(approvedPeerId))
+                throw new WiFiDirectBackendException("approved_peer_invalid");
 
             WiFiDirectAdvertisementPublisher publisher = null;
             WiFiDirectConnectionListener listener = null;
@@ -113,14 +126,16 @@ namespace FastShare.WiFiDirect.Windows
             {
                 publisher = new WiFiDirectAdvertisementPublisher();
                 listener = new WiFiDirectConnectionListener();
-                handle = new WinRtGroupOwnerHandle(publisher, listener);
+                handle = new WinRtGroupOwnerHandle(publisher, listener, approvedPeerId);
                 publisher = null;
                 listener = null;
                 handle.StartAdvertising();
+                bool started = await handle.WaitForAdvertisingStartedAsync(cancellationToken).ConfigureAwait(false);
                 if (cancellationToken.IsCancellationRequested) throw new OperationCanceledException(cancellationToken);
+                if (!started) throw new WiFiDirectBackendException("winrt_advertise_not_started");
                 WinRtGroupOwnerHandle result = handle;
                 handle = null;
-                return Task.FromResult<IWiFiDirectGroupOwner>(result);
+                return result;
             }
             catch (OperationCanceledException)
             {
@@ -136,6 +151,35 @@ namespace FastShare.WiFiDirect.Windows
             {
                 if (handle != null) ReleaseQuietly(handle);
                 throw MapException("winrt_advertise_failed", ex);
+            }
+        }
+
+        // Waits until an accepted/created WinRT device reaches Connected and
+        // exposes one usable endpoint pair. The handle is owned here until ready;
+        // every failure/cancellation path disposes the native device.
+        private static async Task<WinRtConnectionHandle> CreateReadyConnectionAsync(WiFiDirectDevice device, CancellationToken cancellationToken)
+        {
+            WinRtConnectionHandle handle = null;
+            try
+            {
+                handle = new WinRtConnectionHandle(device);
+                await handle.WaitForReadyAsync(cancellationToken).ConfigureAwait(false);
+                WinRtConnectionHandle ready = handle;
+                handle = null;
+                return ready;
+            }
+            catch
+            {
+                if (handle != null)
+                {
+                    try { handle.Dispose(); }
+                    catch { }
+                }
+                else
+                {
+                    SafeDisposeDevice(device);
+                }
+                throw;
             }
         }
 
@@ -329,6 +373,47 @@ namespace FastShare.WiFiDirect.Windows
                 }
             }
 
+            /// <summary>
+            /// Bounded acquisition of the live connection state and endpoint pair.
+            /// WiFiDirectDevice.FromIdAsync can complete before the driver reports
+            /// Connected or populates GetConnectionEndpointPairs(); poll read-only
+            /// state until one policy-valid pair exists, cancellation, or timeout.
+            /// Deterministic invalid pair shapes fail immediately.
+            /// </summary>
+            public async Task WaitForReadyAsync(CancellationToken cancellationToken)
+            {
+                Stopwatch waited = Stopwatch.StartNew();
+                while (true)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    bool connected;
+                    lock (_gate)
+                    {
+                        if (_released) throw new WiFiDirectBackendException("connection_released");
+                    }
+                    try
+                    {
+                        connected = _device.ConnectionStatus == WiFiDirectConnectionStatus.Connected;
+                    }
+                    catch (Exception ex)
+                    {
+                        throw MapException("winrt_connection_status_failed", ex);
+                    }
+                    if (connected)
+                    {
+                        IReadOnlyList<RawEndpointPair> pairs = GetConnectionEndpointPairs();
+                        EndpointObservation observation;
+                        string endpointError = EndpointPolicy.Validate(pairs, out observation);
+                        if (endpointError == null) return;
+                        if (endpointError != "endpoint_pairs_missing")
+                            throw new WiFiDirectBackendException(endpointError);
+                    }
+                    if (waited.ElapsedMilliseconds >= ConnectionReadyTimeoutMs)
+                        throw new WiFiDirectBackendException(connected ? "winrt_endpoint_pairs_not_ready" : "winrt_connection_not_ready");
+                    await Task.Delay(ConnectionReadyPollMs, cancellationToken).ConfigureAwait(false);
+                }
+            }
+
             public event Action<DeviceConnectionStatus> StatusChanged;
 
             private static string HostText(HostName host)
@@ -398,11 +483,11 @@ namespace FastShare.WiFiDirect.Windows
         {
             private sealed class PendingNativeRequest
             {
-                public PendingNativeRequest(WiFiDirectConnectionRequest native, DeviceInformation deviceInfo)
+                public PendingNativeRequest(WiFiDirectConnectionRequest native, DeviceInformation deviceInfo, string deviceId)
                 {
                     Native = native;
                     DeviceInfo = deviceInfo;
-                    DeviceId = deviceInfo != null ? (deviceInfo.Id ?? string.Empty) : string.Empty;
+                    DeviceId = deviceId;
                 }
 
                 public WiFiDirectConnectionRequest Native { get; private set; }
@@ -413,10 +498,13 @@ namespace FastShare.WiFiDirect.Windows
             private readonly object _gate = new object();
             private readonly WiFiDirectAdvertisementPublisher _publisher;
             private readonly WiFiDirectConnectionListener _listener;
+            private readonly string _approvedPeerId;
             private readonly TypedEventHandler<WiFiDirectAdvertisementPublisher, WiFiDirectAdvertisementPublisherStatusChangedEventArgs> _publisherHandler;
             private readonly TypedEventHandler<WiFiDirectConnectionListener, WiFiDirectConnectionRequestedEventArgs> _listenerHandler;
             private readonly TaskCompletionSource<PendingNativeRequest> _requestTcs =
                 new TaskCompletionSource<PendingNativeRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+            private readonly TaskCompletionSource<bool> _advertiseTcs =
+                new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
             private bool _released;
             private bool _accepted;
@@ -427,12 +515,14 @@ namespace FastShare.WiFiDirect.Windows
             private PendingNativeRequest _pendingNative;
             private IncomingPeerRequest _pendingIncoming;
 
-            public WinRtGroupOwnerHandle(WiFiDirectAdvertisementPublisher publisher, WiFiDirectConnectionListener listener)
+            public WinRtGroupOwnerHandle(WiFiDirectAdvertisementPublisher publisher, WiFiDirectConnectionListener listener, string approvedPeerId)
             {
                 if (publisher == null) throw new ArgumentNullException("publisher");
                 if (listener == null) throw new ArgumentNullException("listener");
+                if (!ApprovedPeerPolicy.IsUsablePeerId(approvedPeerId)) throw new WiFiDirectBackendException("approved_peer_invalid");
                 _publisher = publisher;
                 _listener = listener;
+                _approvedPeerId = approvedPeerId;
                 _publisherHandler = OnPublisherStatusChanged;
                 _listenerHandler = OnConnectionRequested;
             }
@@ -463,9 +553,38 @@ namespace FastShare.WiFiDirect.Windows
                 _publisher.StatusChanged += _publisherHandler;
                 _publisher.Start();
 
-                _status = MapAdvertisingStatus(_publisher.Status);
-                _autonomous = advertisement.IsAutonomousGroupOwnerEnabled;
-                _legacy = legacy.IsEnabled;
+                lock (_gate)
+                {
+                    _status = MapAdvertisingStatus(_publisher.Status);
+                    _autonomous = advertisement.IsAutonomousGroupOwnerEnabled;
+                    _legacy = legacy.IsEnabled;
+                    CompleteAdvertisingWaitLocked(_status);
+                }
+            }
+
+            private void CompleteAdvertisingWaitLocked(GroupOwnerAdvertisingStatus status)
+            {
+                if (status == GroupOwnerAdvertisingStatus.Started) _advertiseTcs.TrySetResult(true);
+                else if (status == GroupOwnerAdvertisingStatus.Stopped || status == GroupOwnerAdvertisingStatus.Aborted)
+                    _advertiseTcs.TrySetResult(false);
+            }
+
+            /// <summary>
+            /// Wait for the publisher to report Started (or Stopped/Aborted).
+            /// Publisher.Start() is void and can transition asynchronously; a
+            /// Created readback is not yet advertising.
+            /// </summary>
+            public async Task<bool> WaitForAdvertisingStartedAsync(CancellationToken cancellationToken)
+            {
+                Task<bool> task;
+                lock (_gate)
+                {
+                    if (_released) throw new WiFiDirectBackendException("group_owner_released");
+                    if (_status == GroupOwnerAdvertisingStatus.Started) return true;
+                    if (_status == GroupOwnerAdvertisingStatus.Stopped || _status == GroupOwnerAdvertisingStatus.Aborted) return false;
+                    task = _advertiseTcs.Task;
+                }
+                return await WaitWithCancellationAsync(task, cancellationToken).ConfigureAwait(false);
             }
 
             public bool AutonomousGroupOwnerEnabled
@@ -554,15 +673,7 @@ namespace FastShare.WiFiDirect.Windows
                 {
                     WiFiDirectDevice device = await ConnectDeviceAsync(pending.DeviceId, groupOwnerIntent, cancellationToken).ConfigureAwait(false);
                     if (device == null) throw new WiFiDirectBackendException("winrt_connect_returned_null");
-                    try
-                    {
-                        return new WinRtConnectionHandle(device);
-                    }
-                    catch (Exception ex)
-                    {
-                        SafeDisposeDevice(device);
-                        throw MapException("winrt_connection_handle_failed", ex);
-                    }
+                    return await CreateReadyConnectionAsync(device, cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (WiFiDirectBackendException) { throw; }
@@ -596,8 +707,9 @@ namespace FastShare.WiFiDirect.Windows
                 }
             }
 
-            private async Task<PendingNativeRequest> WaitWithCancellationAsync(Task<PendingNativeRequest> task, CancellationToken cancellationToken)
+            private async Task<T> WaitWithCancellationAsync<T>(Task<T> task, CancellationToken cancellationToken)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (task.IsCompleted) return await task.ConfigureAwait(false);
                 TaskCompletionSource<bool> canceled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 using (cancellationToken.Register(delegate { canceled.TrySetResult(true); }))
@@ -615,6 +727,7 @@ namespace FastShare.WiFiDirect.Windows
                 {
                     if (_released) return;
                     _status = MapAdvertisingStatus(args.Status);
+                    CompleteAdvertisingWaitLocked(_status);
                     if (args.Status == WiFiDirectAdvertisementPublisherStatus.Stopped) notice = GroupOwnerNotice.AdvertisingStopped;
                     else if (args.Status == WiFiDirectAdvertisementPublisherStatus.Aborted) notice = GroupOwnerNotice.AdvertisingAborted;
                 }
@@ -634,16 +747,30 @@ namespace FastShare.WiFiDirect.Windows
                     return;
                 }
 
-                PendingNativeRequest pending = null;
+                DeviceInformation info;
+                string requestedDeviceId;
                 try
                 {
-                    DeviceInformation info = native.DeviceInformation;
-                    if (info != null) pending = new PendingNativeRequest(native, info);
+                    info = native.DeviceInformation;
+                    requestedDeviceId = info == null ? null : info.Id;
                 }
                 catch
                 {
-                    pending = null;
+                    SafeDisposeRequest(native);
+                    return;
                 }
+
+                // Native listener filtering: only the exact explicitly approved
+                // peer id can become this session's pending request or be accepted.
+                // Any other requester is disposed here and cannot consume the
+                // pending slot, raise ambiguity or keep the approved peer out.
+                if (!ApprovedPeerPolicy.MatchesApprovedPeer(requestedDeviceId, _approvedPeerId))
+                {
+                    SafeDisposeRequest(native);
+                    return;
+                }
+
+                PendingNativeRequest pending = new PendingNativeRequest(native, info, requestedDeviceId);
 
                 bool disposeNow = false;
                 bool ambiguousNow = false;
@@ -705,6 +832,7 @@ namespace FastShare.WiFiDirect.Windows
                     }
                     _pendingIncoming = null;
                     _requestTcs.TrySetCanceled();
+                    _advertiseTcs.TrySetCanceled();
                     Notice = null;
                 }
 
