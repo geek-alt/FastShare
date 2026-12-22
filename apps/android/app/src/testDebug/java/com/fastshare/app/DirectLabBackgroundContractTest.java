@@ -85,6 +85,24 @@ public final class DirectLabBackgroundContractTest {
         assertTrue(service.contains("BLOCKER_NOTIFICATION_CHANNEL_BLOCKED"));
     }
 
+    @Test public void monitorStartupIsGatedByRealFirstWorkerHeartbeat()
+            throws Exception {
+        String service = read("src/debug/java/com/fastshare/app/WifiDirectLabService.java");
+        assertTrue(service.contains("WifiDirectLabStartGate"));
+        assertTrue(service.contains("heartbeat.arm(now);"));
+        assertTrue(service.contains("startGate.arm(now);"));
+        assertTrue(service.contains("startGate.onWorkerHeartbeat(now)"));
+        assertTrue(service.contains("onFirstWorkerHeartbeat(runtimeToken)"));
+        assertTrue(service.contains("startGate.monitorStartPermitted("));
+        assertTrue(service.contains("WifiDirectBridgeFiles.invalidateMonitor(filesDir);"));
+        assertTrue(service.contains("WifiDirectBridgeFiles.invalidatePlatform(filesDir);"));
+        int start = service.indexOf("public int onStartCommand");
+        int end = service.indexOf("public IBinder onBind", start);
+        String startBlock = service.substring(start, end);
+        assertFalse("monitor must not start before first verified worker beat",
+                startBlock.contains("startServiceMonitoring()"));
+    }
+
     @Test public void monitorKeepsRealForegroundTelemetryButUsesActiveServiceEvidence()
             throws Exception {
         String collector = read("src/debug/java/com/fastshare/app/WifiDirectMonitorCollector.java");

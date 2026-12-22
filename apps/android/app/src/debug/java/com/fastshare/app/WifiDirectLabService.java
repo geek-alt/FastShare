@@ -85,6 +85,7 @@ public final class WifiDirectLabService extends Service {
     private final LocalBinder binder = new LocalBinder();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final WifiDirectLabHeartbeat heartbeat = new WifiDirectLabHeartbeat();
+    private final WifiDirectLabStartGate startGate = new WifiDirectLabStartGate(heartbeat);
     private final WifiDirectLabRuntime runtime = new WifiDirectLabRuntime();
 
     private volatile WifiDirectBenchAdapter adapter;
@@ -283,13 +284,14 @@ public final class WifiDirectLabService extends Service {
             initRuntime();
             long now = SystemClock.elapsedRealtime();
             heartbeat.arm(now);
+            startGate.arm(now);
             labRunning = true;
             startWorker();
-            WifiDirectPreservationMonitor m = monitor;
-            if (m == null) {
+            if (monitor == null) {
                 throw new IllegalStateException("monitor_missing");
             }
-            m.startServiceMonitoring();
+            // Monitor threads/guard start only after the worker signals its
+            // first verified heartbeat from the worker thread (see below).
             ticking = true;
             main.removeCallbacks(tickRunnable);
             main.post(tickRunnable);
@@ -354,6 +356,10 @@ public final class WifiDirectLabService extends Service {
             try {
                 DirectFileSelection.invalidate(filesDir);
                 WifiDirectBridgeFiles.clearStaleFileReply(filesDir);
+                // Do not expose a previous runtime's monitor/platform snapshot
+                // while this runtime is still waiting for its first verified beat.
+                WifiDirectBridgeFiles.invalidateMonitor(filesDir);
+                WifiDirectBridgeFiles.invalidatePlatform(filesDir);
             } catch (RuntimeException ignored) {
                 // Private cleanup uses quiet deletes; next guarded write stays fail-closed.
             }
@@ -383,7 +389,8 @@ public final class WifiDirectLabService extends Service {
             throw new IllegalStateException("worker_missing");
         }
         worker.scheduleWithFixedDelay(
-                () -> runtime.executeIfCurrent(token, this::runDirectFileTick),
+                () -> runtime.executeIfCurrent(
+                        token, () -> runDirectFileTick(token)),
                 0L, WORKER_TICK_MS, TimeUnit.MILLISECONDS);
     }
 
@@ -449,6 +456,7 @@ public final class WifiDirectLabService extends Service {
 
     /** Idempotent teardown on the main thread. Never claims cleanup success. */
     private void teardownRuntime(boolean removeNotification) {
+        startGate.disarm();
         // Retire this generation first. end() drains any already-running gated
         // file task, then invalidates private artifacts while no newer runtime
         // can begin. Queued tasks from this generation become no-ops afterward.
@@ -625,7 +633,7 @@ public final class WifiDirectLabService extends Service {
 
     // ------------------------------------------------------------------ worker / monitor / core wiring
 
-    private void runDirectFileTick() {
+    private void runDirectFileTick(long runtimeToken) {
         DirectFileBridge bridge = directFiles;
         if (bridge == null) {
             return;
@@ -644,8 +652,11 @@ public final class WifiDirectLabService extends Service {
             heartbeat.deactivate();
             final String code = blocker;
             main.post(() -> onWorkerEvidenceLost(code));
-        } else {
-            heartbeat.beat(now);
+        } else if (startGate.onWorkerHeartbeat(now)) {
+            // This is a real verified worker beat, never a synthetic one. Post
+            // monitor startup to the main thread so collector/guard see active
+            // evidence and cannot latch active_lost before the first beat.
+            main.post(() -> onFirstWorkerHeartbeat(runtimeToken));
         }
         boolean active = heartbeat.isActive(SystemClock.elapsedRealtime());
         try {
@@ -658,6 +669,28 @@ public final class WifiDirectLabService extends Service {
                 // Next tick/stop cancels again or service teardown runs.
             }
         }
+    }
+
+    private void onFirstWorkerHeartbeat(long runtimeToken) {
+        if (!runtime.isActive(runtimeToken) || !labRunning || stopping) {
+            return;
+        }
+        if (!startGate.monitorStartPermitted(SystemClock.elapsedRealtime())) {
+            // Stale/missing worker beat: never start a monitor on stale proof.
+            stopLab("start_heartbeat_unavailable");
+            return;
+        }
+        WifiDirectPreservationMonitor m = monitor;
+        if (m == null) {
+            return;
+        }
+        try {
+            m.startServiceMonitoring();
+        } catch (RuntimeException error) {
+            stopLab("monitor_start_failed");
+            return;
+        }
+        updateNotificationIfChanged();
     }
 
     private void onWorkerEvidenceLost(String blocker) {
