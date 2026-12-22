@@ -282,6 +282,7 @@ def make_env(tmpdir):
         role=ROLE_ANDROID_GO, issuer="test-issuer", approval_reference=APPROVAL,
         not_after=time.monotonic() + 60.0,
     )
+    env.provider._authorization_id = env.lease.lease_id
     env.session = SESSION
     env.peer_reference = peer_reference(SESSION, "B1-C", SERIAL, WINRT)
     env.consent = FileConsent(
@@ -948,6 +949,15 @@ class TrialTests(unittest.TestCase):
                                           "restoration_configured": True}}),
             "liveness_callback_not_configured",
         )
+
+    def test_fixed_provider_lease_required_before_qualification(self):
+        for key, value in (("_authorization_id", None), ("_authorization_id", "other"),
+                           ("_authorization_provider", lambda: "other")):
+            with self.subTest(key=key, value=value):
+                e = self.fresh_env()
+                self.fail_with(e, lambda env: setattr(env.provider, key, value),
+                               "provider_lease_mismatch")
+                self.assertFalse(e.lease.consumed)
 
     def test_b1c_only_lease_approval_and_session_verification(self):
         def other_config(e):

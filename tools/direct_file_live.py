@@ -28,6 +28,8 @@ def calibrated_monitor(*, adb_path, serial, windows_pid):
     from direct_fast_monitor import FastMonitorPolicy, build_fast_monitor
     manager = build_fast_monitor(
         adb_path=adb_path, android_serial=serial, interval_ms=25, windows_interval_ms=75,
+        # Six minutes of samples at 75 ms covers warm-up and a 180 s lease.
+        windows_samples=4800,
         policy=FastMonitorPolicy(startup_timeout_ms=6000, clock_uncertainty_ms=20),
         windows_foreground_pid=windows_pid, windows_foreground_app_path=DIRECT_LAB_FOREGROUND_APP,
         windows_verify_association=True, android_builtin_read=True)

@@ -482,7 +482,15 @@ class DirectLabTrial:
         except Exception:
             raise LabTrialError("ledger_unavailable") from None
 
+    def _check_provider_lease(self) -> None:
+        # A dynamic callback could switch leases between qualification and start.
+        bound = getattr(self.provider, "_authorization_id", None)
+        _require(type(bound) is str and bound == self.lease.lease_id
+                 and getattr(self.provider, "_authorization_provider", None) is None,
+                 "provider_lease_mismatch")
+
     def _validate_observers(self) -> None:
+        self._check_provider_lease()
         _require(callable(self.liveness_observer), "liveness_observer_required")
         _require(callable(self.restoration_observer), "restoration_observer_required")
         for method in ("prepare_baseline", "start", "mark_cleanup_complete", "wait_ready"):
@@ -783,6 +791,7 @@ class DirectLabTrial:
                  "android_mailboxes_shared")
 
     def _final_pre_dispatch_checks(self) -> None:
+        self._check_provider_lease()
         now = time.monotonic()
         _require(self.lease.consumed is False and self.lease.revoked is False,
                  "lease_not_available")
