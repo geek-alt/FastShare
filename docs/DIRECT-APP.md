@@ -49,6 +49,30 @@ Five regular-app Windows → Android attempts used the 100,000,000-byte file. No
 
 The saved Windows association survived. The later successful tests used a policy that routed the Direct peer over the Direct interface. The app does not change policy or retry on another network.
 
+## Direct TCP and channel comparison — 23 December 2026
+
+All three 1,000,000,000-byte transfers from the regular Windows sender to the OnePlus 12 started at zero, used distinct file names and passed both a separate destination SHA-256 check and dual-signature receipt verification. The router stayed on 5600 MHz (channel 120). These are single runs; the buffer comparison also changed radio channel.
+
+| Acknowledgements | Socket buffers | Direct MHz | Payload MB/s | Payload window (s) | ACK wait (s) | Engine total (s) | Engine MB/s |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Batch | Fixed | 5200 | 45.474 | 21.952 | 2.666 | 28.984 | 34.502 |
+| Rolling | Fixed | 5200 | 52.904 | 18.790 | 0.244 | 26.233 | 38.120 |
+| Rolling | OS-managed | 5805 | 59.223 | 16.785 | 0.087 | 23.107 | 43.276 |
+
+The Windows progress windows cover 998,244,352 bytes for batch and 994,050,048 bytes for rolling. Setup is separate from the engine total. For the fastest run, Windows setup took 16.562 s and Android approval to verification took 17.959 s. Direct routes, the active socket and the VPN internet routes were checked locally.
+
+At 5200 MHz, rolling ACKs improved the measured rate by 16.3%. TCP_INFO v1 reported the sender was limited by the receiver window for 18.793 of 18.842 sampled seconds on the fixed-buffer rolling run. On the OS-managed run this fell to 4.570 of 16.762 s, with 11.009 s congestion-window limited. Median advertised send window grew from 785,408 to 3,480,064 bytes. These intervals use the first and last samples with over 1 MB sent. The counters indicate transport limits; they cannot quantify radio time-sharing.
+
+**Channel constraint:** Android rejected a strict 5600 MHz group request. Its usable Direct group-owner list for 5 GHz was 5180, 5200, 5220, 5240, 5745, 5765, 5785 and 5805 MHz. No same-channel payload comparison was possible. The phone listed 6 GHz frequencies but the active Windows configuration exposed only 2.4 and 5 GHz. Android 17 returned null client radio details in all three sessions, so spatial streams and bandwidth remain unknown. Three additional attempts encountered stale Windows pairing before fresh pairing succeeded.
+
+### Defaults and diagnostics
+
+Regular Direct sends use `--direct-stream` with the existing pinned TLS subnet guard. The sender consumes validated ACKs individually at the 16-frame limit and drains all outstanding ACKs before finishing. Both ends leave socket buffer sizing to the operating system. Ordinary LAN, USB and hotspot sends retain their previous defaults. The physical comparison used the test controls; the subsequent default wiring was checked by automated tests.
+
+For a diagnostic run, enable **Log local transfer timings** on Android and set `FASTSHARE_MEASURE_SEND=1` for the Windows process. Android logs the usable group-owner frequencies and, when available, client standard, width and spatial streams. Windows adds a local `*.tcp.csv` beside the JSON Lines measurement, sampling the transfer socket every 200 ms. For the fixed-buffer control, clear **Use system TCP buffers for this test** and set `FASTSHARE_OS_BUFFERS=0` on Windows. Set `FTX_ROLLING_ACK=0` for the batch control. Avoid persistent environment changes.
+
+The strict channel option checks the current 5 GHz group-owner list first. An unavailable channel stops setup. If the list cannot be queried, Android decides whether it can honor the exact request. No router change or automatic band switch is performed.
+
 ## Wi-Fi 7 adapter setting and Direct bottleneck test — 23 December 2026
 
 Windows 11, Intel BE201 and OnePlus 12, Android 17. Both runs used the regular applications, one identical decimal 1 GB file under distinct names, pinned TLS, a fresh destination, automatic 5 GHz channel selection and the same concurrent internet connections. The second run enabled stage instrumentation. Each destination passed an independent SHA-256 comparison and both receipt signatures verified. The Windows setting is an adapter capability preference; it does not force the Direct peer to negotiate that standard.

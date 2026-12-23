@@ -60,12 +60,13 @@ final class DirectReceive implements AutoCloseable {
     int frequency;
 
     private final boolean sameChannel;
-    final boolean timing;
+    final boolean timing, osBuffers;
     private int requestedFrequency;
 
-    DirectReceive(Context context) { this(context, false, false, false); }
+    DirectReceive(Context context) { this(context, false, false, false, false); }
 
-    DirectReceive(Context context, boolean fiveOnly, boolean sameChannel, boolean timing) {
+    DirectReceive(Context context, boolean fiveOnly, boolean sameChannel, boolean timing, boolean osBuffers) {
+        this.osBuffers = !timing || osBuffers;
         this.sameChannel = fiveOnly && sameChannel;
         this.timing = timing;
         app = context.getApplicationContext();
@@ -170,6 +171,62 @@ final class DirectReceive implements AutoCloseable {
         return group.getInterface() + ":" + group.getNetworkName();
     }
 
+    static String widthLabel(int code) {
+        switch (code) {
+            case android.net.wifi.ScanResult.CHANNEL_WIDTH_20MHZ: return "20";
+            case android.net.wifi.ScanResult.CHANNEL_WIDTH_40MHZ: return "40";
+            case android.net.wifi.ScanResult.CHANNEL_WIDTH_80MHZ: return "80";
+            case android.net.wifi.ScanResult.CHANNEL_WIDTH_160MHZ: return "160";
+            case android.net.wifi.ScanResult.CHANNEL_WIDTH_80MHZ_PLUS_MHZ: return "80+80";
+            case android.net.wifi.ScanResult.CHANNEL_WIDTH_320MHZ: return "320";
+            default: return "unknown";
+        }
+    }
+
+    private ArrayList<Integer> ownerChannels;
+
+    private void inspectChannels() {
+        if ((!timing && !sameChannel) || Build.VERSION.SDK_INT < 34) return;
+        android.net.wifi.WifiManager wifi = app.getSystemService(android.net.wifi.WifiManager.class);
+        // WifiManager.getUsableChannels documents 6 = 5 GHz including DFS, 8 = 6 GHz.
+        // WifiScanner constants aren't exported in the public SDK.
+        for (int band : new int[]{6, 8}) {
+            if (!timing && band != 6) continue;
+            String name = band == 6 ? "5GHz" : "6GHz";
+            try {
+                ArrayList<Integer> available = new ArrayList<>();
+                for (android.net.wifi.WifiAvailableChannel c : wifi.getUsableChannels(
+                        band, android.net.wifi.WifiAvailableChannel.OP_MODE_WIFI_DIRECT_GO))
+                    available.add(c.getFrequencyMhz());
+                Collections.sort(available);
+                if (band == 6) ownerChannels = available;
+                if (timing) android.util.Log.i("FastShareTiming", "stationMHz=" + stationFrequency()
+                        + " owner" + name + "=" + available);
+            } catch (RuntimeException unavailable) {
+                if (timing) android.util.Log.i("FastShareTiming", "owner" + name + " unavailable: "
+                        + unavailable.getClass().getSimpleName());
+            }
+        }
+    }
+
+    private String lastRadio;
+    private void logRadio(android.net.wifi.p2p.WifiP2pDevice client, WifiP2pGroup group) {
+        if (!timing || Build.VERSION.SDK_INT < 37) return;
+        String snapshot;
+        try {
+            android.net.wifi.p2p.WifiP2pConnectionInfo info = client.getWifiP2pConnectionInfo();
+            snapshot = "directMHz=" + group.getFrequency() + " stationMHz=" + stationFrequency();
+            if (info == null) snapshot += " clientInfo=unavailable";
+            else snapshot += " standard=" + info.getWifiStandard()
+                    + " widthMHz=" + widthLabel(info.getChannelWidth())
+                    + " txNss=" + info.getTxNss() + " rxNss=" + info.getRxNss();
+        } catch (RuntimeException unavailable) {
+            snapshot = "clientInfo unavailable: " + unavailable.getClass().getSimpleName();
+        }
+        if (!snapshot.equals(lastRadio)) android.util.Log.i("FastShareTiming", snapshot);
+        lastRadio = snapshot;
+    }
+
     private int stationFrequency() {
         NetworkCapabilities caps = connectivity.getNetworkCapabilities(station);
         if (Build.VERSION.SDK_INT < 29 || caps == null ||
@@ -196,6 +253,9 @@ final class DirectReceive implements AutoCloseable {
             if (sameChannel) {
                 requestedFrequency = stationFrequency();
                 require(isFiveGHz(requestedFrequency), "Current 5 GHz Wi-Fi channel unavailable");
+                require(ownerChannels == null || ownerChannels.contains(requestedFrequency),
+                        "Android cannot host Wi-Fi Direct on " + requestedFrequency
+                                + " MHz now. Uncheck the current channel option to try another 5 GHz channel.");
                 builder.setGroupOperatingFrequency(requestedFrequency);
             } else builder.setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ);
             if (Build.VERSION.SDK_INT >= 36 && manager.isPccModeSupported()) {
@@ -204,7 +264,7 @@ final class DirectReceive implements AutoCloseable {
             manager.createGroup(channel, builder.build(), callback);
         } else throw new IOException("5 GHz Direct unavailable");
         int reason = result.get(8, TimeUnit.SECONDS);
-        require(reason == -1, "Wi-Fi Direct " + (create ? "creation" : "cleanup") + " failed (" + reason + ")");
+        require(reason == -1, "Wi-Fi Direct " + (create ? "creation" + (requestedFrequency > 0 ? " at " + requestedFrequency + " MHz" : "") : "cleanup") + " failed (" + reason + ")");
     }
 
     void removeEmptyOwnerGroup() throws Exception {
@@ -239,6 +299,7 @@ final class DirectReceive implements AutoCloseable {
         require(channel != null, "Wi-Fi Direct unavailable");
         WifiP2pInfo prior = info();
         require(prior != null && !prior.groupFormed && group() == null, "An existing Direct group is active");
+        inspectChannels();
         guard();
         groupAction(true);
         created = true;
@@ -315,6 +376,7 @@ final class DirectReceive implements AutoCloseable {
                     require(client.deviceAddress != null && !client.deviceAddress.isEmpty()
                             && (member == null || member.equals(client.deviceAddress)), "Direct member changed");
                     member = client.deviceAddress;
+                    logRadio(client, g);
                     java.net.InetAddress ip = client.getIpAddress();
                     String socketIp = authenticatedAddress;
                     if (socketIp != null) {

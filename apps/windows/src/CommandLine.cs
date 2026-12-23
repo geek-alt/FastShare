@@ -113,6 +113,7 @@ namespace FastShare.Windows
             arguments.Add(paths.IdentityDirectory);
             arguments.Add("--journal");
             arguments.Add(paths.SendJournal);
+            if (normalized.Offline && normalized.DirectStream) arguments.Add("--direct-stream");
             if (normalized.Offline && Environment.GetEnvironmentVariable("FASTSHARE_MEASURE_SEND") == "1")
             {
                 arguments.Add("--measure-route");

@@ -676,11 +676,17 @@ fn connect_tls_offline_interruptible(
 
 thread_local! {
     // Only the calling receiver worker can arm or retrieve this measurement.
+    static OS_BUFFERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DIRECT_RCVBUF: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DIRECT_TIMING: std::cell::RefCell<Option<Arc<ftx_core::Measure>>> = Default::default();
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_fastshare_app_NativeBridge_beginDirectTiming(_: JNIEnv, _: JClass) {
+pub extern "system" fn Java_com_fastshare_app_NativeBridge_beginDirectTransfer(_: JNIEnv, _: JClass, os_buffers: jni::sys::jboolean, timing: jni::sys::jboolean) {
+    OS_BUFFERS.with(|v| v.set(os_buffers != 0));
+    DIRECT_RCVBUF.with(|v| v.set(0));
+    DIRECT_TIMING.with(|slot| slot.take());
+    if timing == 0 { return; }
     let meta = ftx_core::MeasureMeta {
         direction: "receive".into(),
         route: "wifi-direct".into(),
@@ -694,9 +700,11 @@ pub extern "system" fn Java_com_fastshare_app_NativeBridge_beginDirectTiming(_: 
 
 #[no_mangle]
 pub extern "system" fn Java_com_fastshare_app_NativeBridge_endDirectTiming(mut env: JNIEnv, _: JClass) -> jstring {
+    OS_BUFFERS.with(|v| v.set(false));
+    let rcvbuf = DIRECT_RCVBUF.with(|v| v.replace(0));
     let text = DIRECT_TIMING.with(|slot| slot.take()).map(|m| {
         let c = m.snapshot();
-        format!("ns read={} blake3={} sha256={} write={} flush={} journal={} queue_wait={} decode={} verify={} flush_count={} peak_depth={} bytes={}",
+        format!("rcvbuf={rcvbuf} ns read={} blake3={} sha256={} write={} flush={} journal={} queue_wait={} decode={} verify={} flush_count={} peak_depth={} bytes={}",
             c.socket_read_ns, c.receiver_blake3_ns, c.receiver_sha256_ns, c.file_write_ns,
             c.file_flush_ns, c.journal_commit_ns, c.writer_queue_wait_ns, c.decode_ns,
             c.verify_ns, c.file_flush_count, c.writer_depth_max, c.file_write_bytes)
@@ -765,7 +773,14 @@ fn receive_on(
     stream
         .set_nonblocking(false)
         .map_err(|error| BridgeError(format!("restoring blocking mode: {error}")))?;
-    tune_socket(&stream);
+    let profiling = offline.is_some() && consent.is_some() && DIRECT_TIMING.with(|slot| slot.borrow().is_some());
+    if offline.is_none() || consent.is_none() || !OS_BUFFERS.with(|v| v.get()) {
+        tune_socket(&stream);
+    }
+    if profiling {
+        let size = socket2::SockRef::from(&stream).recv_buffer_size().unwrap_or_default();
+        DIRECT_RCVBUF.with(|v| v.set(size));
+    }
     // Register the accepted socket before any blocking TLS work so the
     // matching stop call can interrupt a silent handshake. Normal and offline
     // calls use separate scoped registries.

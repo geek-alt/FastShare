@@ -3,6 +3,15 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class DirectReceiveTest {
+    @Test public void radioWidthsPreserveSplitAndUnknownValues() {
+        assertEquals("20", DirectReceive.widthLabel(0));
+        assertEquals("80", DirectReceive.widthLabel(2));
+        assertEquals("160", DirectReceive.widthLabel(3));
+        assertEquals("80+80", DirectReceive.widthLabel(4));
+        assertEquals("320", DirectReceive.widthLabel(5));
+        assertEquals("unknown", DirectReceive.widthLabel(-1));
+    }
+
     @Test public void fiveGHzRequiresActualBandEvidence() {
         for (int mhz : new int[]{0, 2412, 2484, 4900, 5900, 5955, 6115})
             assertFalse(DirectReceive.isFiveGHz(mhz));

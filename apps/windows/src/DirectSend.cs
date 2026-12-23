@@ -285,7 +285,7 @@ namespace FastShare.Windows
             return new TransferRequest { Kind = OperationKind.Send, Transport = TransportKind.Wifi,
                 PeerPin = pin, FilePath = path, LocalIp = local, PeerIp = peer, Port = Port,
                 // Reuse the CLI's strict source/subnet guard. No hotspot is created.
-                Offline = true, OfflinePrefix = prefix };
+                Offline = true, OfflinePrefix = prefix, DirectStream = true };
         }
 
         internal static int RemainingDelay(long workMs)

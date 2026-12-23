@@ -8250,6 +8250,16 @@ public class MainActivity extends Activity {
         options.addView(fiveOnly);
         options.addView(sameChannel);
         options.addView(timing);
+        android.widget.CheckBox osBuffers = new android.widget.CheckBox(this);
+        osBuffers.setText("Use system TCP buffers for this test");
+        osBuffers.setMinHeight(dp(48));
+        osBuffers.setChecked(true);
+        osBuffers.setVisibility(View.GONE);
+        timing.setOnCheckedChangeListener((button, checked) -> {
+            osBuffers.setVisibility(checked ? View.VISIBLE : View.GONE);
+            if (!checked) osBuffers.setChecked(true);
+        });
+        options.addView(osBuffers);
         new AlertDialog.Builder(this).setTitle("Receive via Wi-Fi Direct?")
                 .setView(options)
                 .setMessage("Allow one file from " + selectedPeer.name + ". On the PC, choose Send via Wi-Fi Direct and select this phone within two minutes. Confirm only that PC if asked to pair.\n\nFastShare checks Wi-Fi, default routes and mobile usage locally for up to one hour. Phone-wide mobile traffic is logged as a warning. A cellular route stops the transfer. No external probes or hotspot. You can stop at any time.")
@@ -8274,7 +8284,7 @@ public class MainActivity extends Activity {
                     if (!isModeSwitchBlocked() && currentMode == MODE_RECEIVE && connectionMode == ConnectionMode.LAN
                             && selectedPeer != null && pin.equals(selectedPeer.pin) && pin.equals(effectivePin())) {
                         startReceivingInternal(true, false, new DirectReceive(this, fiveOnly.isChecked(),
-                                sameChannel.isChecked(), timing.isChecked()));
+                                sameChannel.isChecked(), timing.isChecked(), osBuffers.isChecked()));
                     }
                 }).show();
     }
@@ -8494,7 +8504,7 @@ public class MainActivity extends Activity {
                         if (direct.stopped()) throw new IOException("Direct receive stopped");
                         // The regular guarded JNI listener binds the exact local address,
                         // checks the peer subnet and requires a pinned, approved offer.
-                        if (direct.timing) NativeBridge.beginDirectTiming();
+                        NativeBridge.beginDirectTransfer(direct.osBuffers, direct.timing);
                         try {
                             output = NativeBridge.receiveOffline(direct.address, direct.prefix, receivePort,
                                     outDir.getAbsolutePath(), identityDir, journalPath, senderPin,
@@ -8502,7 +8512,8 @@ public class MainActivity extends Activity {
                                             && requestOfferConfirmation(offerGen, senderPin, firstName, count, bytes)
                                             && direct.canAccept(count, bytes));
                         } finally {
-                            if (direct.timing) android.util.Log.i("FastShareTiming", NativeBridge.endDirectTiming());
+                            String stats = NativeBridge.endDirectTiming();
+                            if (direct.timing) android.util.Log.i("FastShareTiming", stats);
                         }
                     } else if (offline) {
                         // Offline Wi-Fi host receive: explicit hotspot local IP/prefix via

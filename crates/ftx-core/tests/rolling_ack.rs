@@ -581,7 +581,7 @@ fn rolling_ack_surfaces_peer_error_without_finishing() {
 
 #[test]
 fn rolling_ack_end_to_end_commits_verified_file() {
-    let _env = RollingEnv::set(Some("1"));
+    let _env = RollingEnv::set(None);
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source.bin");
     let chunks = 18u64;
@@ -606,7 +606,7 @@ fn rolling_ack_end_to_end_commits_verified_file() {
     let sent = send_files_with_journal(
         &mut stream,
         std::slice::from_ref(&source),
-        &SendConfig::default(),
+        &SendConfig { rolling_ack: true, ..Default::default() },
         &sender_journal,
     )
     .unwrap();

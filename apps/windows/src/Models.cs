@@ -38,6 +38,7 @@ namespace FastShare.Windows
         public bool Offline { get; set; }
         /// <summary>Offline Wi-Fi subnet prefix length (1..32) sent as --offline-prefix; zero outside offline mode.</summary>
         public int OfflinePrefix { get; set; }
+        internal bool DirectStream { get; set; }
         public string PeerPin { get; set; }
         public string FilePath { get; set; }
         public string[] TrustedPins { get; set; }
@@ -62,6 +63,7 @@ namespace FastShare.Windows
                 Advertise = Advertise,
                 Offline = Offline,
                 OfflinePrefix = OfflinePrefix,
+                DirectStream = DirectStream,
                 PeerPin = PeerPin,
                 FilePath = FilePath,
                 TrustedPins = TrustedPins == null ? null : (string[])TrustedPins.Clone(),

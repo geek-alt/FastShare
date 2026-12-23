@@ -78,7 +78,13 @@ namespace FastShare.Windows.Tests
                             Offline = true, OfflinePrefix = 24, FilePath = file };
                         var engine = RequireEngine();
                         Environment.SetEnvironmentVariable("FASTSHARE_MEASURE_SEND", null);
-                        Check.False(FtxCommandBuilder.BuildSend(req, paths, engine).Arguments.Contains("--measure"), "default");
+                        var ordinary = FtxCommandBuilder.BuildSend(req, paths, engine).Arguments;
+                        Check.False(ordinary.Contains("--measure"), "default");
+                        Check.False(ordinary.Contains("--direct-stream"), "ordinary offline send");
+                        req.DirectStream = true;
+                        var direct = FtxCommandBuilder.BuildSend(req.Clone(), paths, engine).Arguments;
+                        Check.True(direct.Contains("--direct-stream") && direct.Contains("--tls") &&
+                            direct.Contains("--offline-prefix") && !direct.Contains("--measure"), "Direct defaults");
                         Environment.SetEnvironmentVariable("FASTSHARE_MEASURE_SEND", "1");
                         var args = FtxCommandBuilder.BuildSend(req, paths, engine).Arguments.ToList();
                         Check.True(args.Contains("--measure") && args.Contains("--require-local-ip") &&
@@ -87,7 +93,8 @@ namespace FastShare.Windows.Tests
                             Path.GetDirectoryName(args[args.IndexOf("--measure") + 1]), "local log");
                         req.Offline = false;
                         req.OfflinePrefix = 0;
-                        Check.False(FtxCommandBuilder.BuildSend(req, paths, engine).Arguments.Contains("--measure"), "LAN");
+                        var lan = FtxCommandBuilder.BuildSend(req, paths, engine).Arguments;
+                        Check.False(lan.Contains("--measure") || lan.Contains("--direct-stream"), "LAN");
                     }
                 } finally { Environment.SetEnvironmentVariable("FASTSHARE_MEASURE_SEND", previous); }
             });

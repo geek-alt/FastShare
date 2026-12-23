@@ -23,6 +23,9 @@ use ftx_transport::Identity;
 
 use watch::NetworkWatch;
 
+#[cfg(windows)]
+mod tcp_info;
+
 #[derive(Debug, Parser)]
 #[command(name = "ftx", version, about = "FastShare FTX v1 Phase 1 CLI")]
 struct Cli {
@@ -108,6 +111,9 @@ enum Command {
         /// Restrict this pinned TLS TCP send to a different RFC1918 host in the same private IPv4 subnet (8..30); requires --require-local-ip, matching --bind, and explicit --tls/--peer.
         #[arg(long, value_name = "PREFIX")]
         offline_prefix: Option<u8>,
+        /// Use rolling ACKs and OS-managed TCP buffers for the guarded Direct sender.
+        #[arg(long, requires = "offline_prefix")]
+        direct_stream: bool,
         /// Bind to the first detected VPN interface address (enables TLS and requires a pin).
         #[arg(long)]
         vpn_only: bool,
@@ -450,6 +456,7 @@ fn execute(cli: Cli) -> Result<()> {
             bind,
             require_local_ip,
             offline_prefix,
+            direct_stream,
             vpn_only,
             timeout,
             resume,
@@ -670,6 +677,7 @@ fn execute(cli: Cli) -> Result<()> {
                             resume,
                             journal.as_deref(),
                             handle.as_ref(),
+                            false,
                         )?;
                         stream.finish().context("finishing QUIC stream")?;
                         report_watch(watcher);
@@ -695,7 +703,17 @@ fn execute(cli: Cli) -> Result<()> {
                             }
                         }
                         stream.set_nodelay(true)?;
-                        tune_socket(&stream);
+                        let profile = offline_prefix.is_some() && use_tls && measure_args.path.is_some();
+                        let os_buffers = if profile {
+                            match std::env::var("FASTSHARE_OS_BUFFERS").as_deref() {
+                                Ok("0") => false,
+                                Ok("1") => true,
+                                _ => direct_stream,
+                            }
+                        } else { direct_stream };
+                        if !os_buffers {
+                            tune_socket(&stream);
+                        }
                         let watcher = if let Some(required) = require_local_ip {
                             let handle = stream.try_clone().context("cloning the socket")?;
                             Some(local_ip::spawn_route_watch(required, peer_addr, move || {
@@ -709,6 +727,9 @@ fn execute(cli: Cli) -> Result<()> {
                         } else {
                             None
                         };
+                        #[cfg(windows)]
+                        let monitor = measure_args.path.as_deref().filter(|_| profile)
+                            .and_then(|path| tcp_info::Monitor::start(&stream, path));
                         let transfer: Result<TransferOutcome> = (|| {
                             let mut plain = Some(stream);
                             let mut signer = None;
@@ -757,6 +778,7 @@ fn execute(cli: Cli) -> Result<()> {
                                     resume,
                                     journal.as_deref(),
                                     handle.as_ref(),
+                                    direct_stream && !(profile && std::env::var("FTX_ROLLING_ACK").as_deref() == Ok("0")),
                                 )?;
                                 save_proof(tls_stream, signer.as_ref().unwrap(), &result, &identity);
                                 Ok(result)
@@ -768,9 +790,12 @@ fn execute(cli: Cli) -> Result<()> {
                                     resume,
                                     journal.as_deref(),
                                     handle.as_ref(),
+                                    false,
                                 )
                             }
                         })();
+                        #[cfg(windows)]
+                        if let Some(monitor) = monitor { monitor.finish(); }
                         report_watch(watcher);
                         transfer?
                     };
@@ -1417,8 +1442,10 @@ fn send_outcome<S: Read + Write>(
     resume: bool,
     journal_path: Option<&Path>,
     measure: Option<&(PathBuf, Arc<Measure>)>,
+    rolling_ack: bool,
 ) -> Result<TransferOutcome> {
     let config = SendConfig {
+        rolling_ack,
         relative_names: relative_names.map(|names| names.to_vec()),
         resume,
         measure: measure.map(|(_, handle)| Arc::clone(handle)),

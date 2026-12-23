@@ -423,6 +423,7 @@ namespace FastShare.Windows
                 }
                 result.Offline = true;
                 result.OfflinePrefix = input.OfflinePrefix;
+                result.DirectStream = send && input.DirectStream;
             }
             else
             {

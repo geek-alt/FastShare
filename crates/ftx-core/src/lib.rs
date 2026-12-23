@@ -446,6 +446,8 @@ pub struct SendConfig {
     pub resume: bool,
     /// Test hook: corrupt the first DATA payload of attempt 0.
     pub corrupt_first_attempt: bool,
+    /// Refill the bounded ACK window after each validated acknowledgement.
+    pub rolling_ack: bool,
     /// Opt-in stage measurement. `None` keeps the default path uninstrumented.
     pub measure: Option<Arc<Measure>>,
 }
@@ -459,6 +461,7 @@ impl Default for SendConfig {
             sender_label: None,
             resume: false,
             corrupt_first_attempt: false,
+            rolling_ack: false,
             measure: None,
         }
     }
@@ -649,7 +652,7 @@ fn send_files_inner<R: Read + Write>(
         )));
     }
     let measure = config.measure.as_deref();
-    let rolling_ack = rolling_ack_enabled();
+    let rolling_ack = config.rolling_ack || rolling_ack_enabled();
     let prepare_start = Instant::now();
     let names = match &config.relative_names {
         Some(names) if names.len() == files.len() => names.clone(),
