@@ -60,6 +60,12 @@ namespace FastShare.Windows.Tests
                 Check.Equal(10, DirectSend.RemainingDelay(110), "busy");
                 Check.Equal(0, DirectSend.RemainingDelay(420), "no added delay");
             });
+            suite.Add("Direct sample budget follows setup cost and stays bounded", delegate {
+                Check.Equal(360L, DirectSend.SampleBudget(0), "three cadences");
+                Check.Equal(660L, DirectSend.SampleBudget(100), "measured cost");
+                Check.Equal(2000L, DirectSend.SampleBudget(700), "slow association");
+                Check.Equal(2000L, DirectSend.SampleBudget(long.MaxValue), "bounded");
+            });
             RegisterProgress(suite);
             RegisterPairing(suite);
             RegisterDevices(suite);

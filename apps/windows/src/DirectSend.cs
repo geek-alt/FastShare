@@ -62,13 +62,17 @@ namespace FastShare.Windows
                 throw new IOException("Pairing changed. Select the phone again.");
             if (!alreadyPaired) {
                 parameters.PreferenceOrderedConfigurationMethods.Add(WiFiDirectConfigurationMethod.PushButton);
+                long pairing = clock.ElapsedMilliseconds;
                 var result = await selected.Pairing.PairAsync(DevicePairingProtectionLevel.Default, parameters)
                     .AsTask(token);
+                pairMs = clock.ElapsedMilliseconds - pairing;
                 if (result.Status != DevicePairingResultStatus.Paired && result.Status != DevicePairingResultStatus.AlreadyPaired)
                     throw new IOException("Windows could not pair with the phone (" + result.Status + "). No file sent.");
             }
             token.ThrowIfCancellationRequested();
+            long opening = clock.ElapsedMilliseconds;
             var connected = await WiFiDirectDevice.FromIdAsync(selected.Id, parameters).AsTask(token);
+            openMs = clock.ElapsedMilliseconds - opening;
             if (connected == null) throw new IOException("Windows could not open a Direct link to the selected phone.");
             return connected;
         }
@@ -135,17 +139,61 @@ namespace FastShare.Windows
             return -1;
         }
 
-        private void Preserve()
+        private long pairMs = -1, openMs = -1, setupMs = -1;
+        private long capturePeak, associationPeak, internetPeak, matchPeak, samplePeak, gapPeak;
+        private long deadline, setupPeak;
+        private int samples;
+
+        // Only successful pre-transfer samples train the budget. A slow
+        // transfer check can never extend its own deadline.
+        internal static long SampleBudget(long peakMs)
+        {
+            if (peakMs < 0) throw new ArgumentOutOfRangeException(nameof(peakMs));
+            return Math.Min(2000L, 3 * (120L + Math.Min(peakMs, 2000L)));
+        }
+
+        private bool Sample(bool checkPath, bool initial)
         {
             long now = clock.ElapsedMilliseconds;
-            if (previous >= 0 && now - previous >= 500) throw new IOException("Network monitor stalled.");
+            long gap = previous < 0 ? 0 : now - previous;
+            gapPeak = Math.Max(gapPeak, gap);
+            if (deadline > 0 && gap >= deadline) throw new IOException("Network monitor stalled (" + gap + " ms).");
             previous = now;
             var raw = network.Capture();
+            long captured = clock.ElapsedMilliseconds;
+            capturePeak = Math.Max(capturePeak, captured - now);
             if (raw.Wifi != true || association.Observe() != true) throw new IOException("Original Wi-Fi access point unavailable.");
+            long associated = clock.ElapsedMilliseconds;
+            associationPeak = Math.Max(associationPeak, associated - captured);
             if (!vpn.HasValue) vpn = raw.Vpn;
             if (raw.Routes != true || !vpn.HasValue || vpn != raw.Vpn) throw new IOException("Default route or VPN changed.");
             CheckInternet(raw.Tcp);
-            if (clock.ElapsedMilliseconds - now >= 500) throw new IOException("Network sample expired.");
+            long checkedAt = clock.ElapsedMilliseconds;
+            internetPeak = Math.Max(internetPeak, checkedAt - associated);
+            bool valid = !checkPath || Match(initial);
+            long end = clock.ElapsedMilliseconds;
+            matchPeak = Math.Max(matchPeak, end - checkedAt);
+            long elapsed = end - now;
+            samplePeak = Math.Max(samplePeak, elapsed);
+            samples++;
+            if (deadline > 0 && elapsed >= deadline) throw new IOException("Network sample expired (" + elapsed + " ms).");
+            if (deadline == 0 && valid) setupPeak = Math.Max(setupPeak, elapsed);
+            return valid;
+        }
+
+        private void LogChecks()
+        {
+            try {
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FastShare");
+                Directory.CreateDirectory(dir);
+                string file = Path.Combine(dir, "direct-monitor.log");
+                if (File.Exists(file) && (new FileInfo(file).Length >= 262144 ||
+                        (File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)) return;
+                File.AppendAllText(file, string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "{0:O} pair={1} open={2} ready={3} samples={4} setupPeak={5} deadline={6} captureMax={7} associationMax={8} internetMax={9} pathMax={10} sampleMax={11} gapMax={12}\r\n",
+                    DateTime.UtcNow, pairMs, openMs, setupMs, samples, setupPeak, deadline,
+                    capturePeak, associationPeak, internetPeak, matchPeak, samplePeak, gapPeak));
+            } catch (Exception) { /* Local timing diagnostics are optional. */ }
         }
 
         private bool Match(bool initial)
@@ -185,7 +233,7 @@ namespace FastShare.Windows
                 if (i > 0) await Task.Delay(250, token).ConfigureAwait(false);
                 if (!network.SelectPersistentControls(i == 8)) throw new IOException("No stable TCP connections to monitor.");
             }
-            Preserve();
+            Sample(false, false);
             token.ThrowIfCancellationRequested();
             using (var limit = CancellationTokenSource.CreateLinkedTokenSource(token)) {
                 limit.CancelAfter(TimeSpan.FromSeconds(45));
@@ -195,15 +243,21 @@ namespace FastShare.Windows
                     while (!pending.IsCompleted) {
                         await Task.WhenAny(pending, Task.Delay(NextDelay(), limit.Token)).ConfigureAwait(false);
                         limit.Token.ThrowIfCancellationRequested();
-                        Preserve();
+                        Sample(false, false);
                     }
                     device = await pending.ConfigureAwait(false);
-                    for (;;) {
+                    int fresh = 0;
+                    while (fresh < 3) {
                         limit.Token.ThrowIfCancellationRequested();
-                        Preserve();
-                        if (Match(true)) break;
-                        await Task.Delay(NextDelay(), limit.Token).ConfigureAwait(false);
+                        bool valid = Sample(true, fresh == 0);
+                        limit.Token.ThrowIfCancellationRequested();
+                        if (!valid && fresh > 0) throw new IOException("Direct path changed during setup.");
+                        if (valid && clock.ElapsedMilliseconds - previous < SampleBudget(setupPeak)) fresh++;
+                        else fresh = 0;
+                        if (fresh < 3) await Task.Delay(NextDelay(), limit.Token).ConfigureAwait(false);
                     }
+                    deadline = SampleBudget(setupPeak);
+                    setupMs = clock.ElapsedMilliseconds;
                 } catch (Exception failure) {
                     limit.Cancel();
                     if (device == null) {
@@ -245,8 +299,7 @@ namespace FastShare.Windows
         {
             try {
                 while (!token.IsCancellationRequested) {
-                    Preserve();
-                    if (!Match(false)) throw new IOException("Wi-Fi Direct connection or route lost.");
+                    if (!Sample(true, false)) throw new IOException("Wi-Fi Direct connection or route lost.");
                     if (token.WaitHandle.WaitOne(NextDelay())) return;
                 }
             } catch (Exception e) {
@@ -296,6 +349,7 @@ namespace FastShare.Windows
 
         public void Dispose()
         {
+            LogChecks();
             try { device?.Dispose(); }
             finally { evidence.Dispose(); network.Dispose(); association.Dispose(); }
         }

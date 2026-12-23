@@ -42,6 +42,14 @@ Five regular-app Windows → Android attempts used the 100,000,000-byte file. No
 
 The saved Windows association survived. The later successful tests used a policy that routed the Direct peer over the Direct interface. The app does not change policy or retry on another network.
 
+## Windows connection monitoring
+
+Windows WLAN events for the 5805 MHz run showed a failed association after 4,199 ms, then success in 481 ms. These are OS association times. They do not measure FastShare's network checks. In a separate 25-check passive desktop run without a Direct peer, the slowest check took 70 ms.
+
+The Windows app keeps the 45-second pairing and link setup timeout. During setup it checks the original Wi-Fi, VPN, routes and internet profile and requires three consecutive fresh Direct path checks before returning the send request. The transfer monitor freezes its deadline at three times (120 ms cadence + longest successful setup check), capped at 2 seconds. This margin and cap are engineering choices. A slow transfer sample cannot increase the deadline. Elapsed checks detect delays when calls return; they cannot interrupt a blocked OS call.
+
+After disposal, %LOCALAPPDATA%\\FastShare\\direct-monitor.log records milliseconds for completed pairing (pair), opening the device (open), time from creation to readiness (ready), component maxima and the selected deadline. A -1 marks an absent or incomplete phase; deadline=0 means no transfer budget was activated. The log stops growing at approximately 256 KiB.
+
 ## Timing
 
 After successful sends with a signed receipt, Windows appends diagnostic rows to `%LOCALAPPDATA%\FastShare\direct-send-times.csv` (best effort). Columns: UTC completion, file bytes, engine seconds, logical MB/s, observed preparation seconds, first progress to engine completion seconds, starting offset, sampled bytes, sampled seconds, sampled MB/s. Missing phase times use -1. Zero sampled rate means insufficient data. Engine time includes hashing, approval and receipt processing, excluding group setup. The progress interval excludes the final commit event; it approximates payload speed. Exclude resumed, skipped and incomplete samples from benchmarks. Independently compare received file hashes and check receipts before reporting delivery.
