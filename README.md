@@ -22,9 +22,11 @@
 
 ## In the current source build
 
+**23 December 2026 · [Source 13df011](https://github.com/geek-alt/FastShare/commit/13df011e85d3e6d311e575aa48c897fecd9c140c)** — Wi-Fi Direct is now beside Wi-Fi and USB on both devices. A Windows 11 PC and a OnePlus 12 running Android 17 [sent and received verified files in both directions](#latest-device-checks). [See the 5 GHz results](#5-ghz-host-comparison).
+
 On Android, tap **Ready for files · 10 min** once. Drop files on Windows, click **Send to [phone name]**, then tap **Accept** on the phone. Keep both devices on the same Wi-Fi and FastShare open on Android. [Set up a saved device](#quick-start).
 
-The [source build](#build-from-source) includes [Wi-Fi Direct in both directions](#wi-fi-direct-in-both-directions), repeat receiving, route estimates for both Direct hosts and [two files on one Direct connection](#send-two-files-over-one-direct-connection-development-builds). The downloadable 0.6.1 preview predates these changes.
+The [source build](#build-from-source) also includes [Wi-Fi Direct setup instructions](#wi-fi-direct-in-both-directions), route estimates for both Direct hosts and [two files on one Direct connection](#send-two-files-over-one-direct-connection-development-builds). **The 0.6.1 preview downloads below predate these changes.**
 
 ## 0.6.1 development preview
 
@@ -206,6 +208,21 @@ On local Wi-Fi, the router forwards encrypted data between the devices. Wi-Fi Di
 
 ### Wi-Fi Direct results
 
+#### 5 GHz host comparison
+
+Windows sent a **1 GB file to Android** in each successful run. The host order was Windows, Android, Android, Windows, Windows, Android. All six groups formed on channel 149 (5745 MHz). Four connections reached the transfer stage, and all four files passed SHA-256 and signed receipt checks.
+
+| Group host | Verified / attempts | Setup | Payload speed | Verified speed |
+|:--|--:|--:|--:|--:|
+| Android (default) | 1 / 3 | 17.912 s | 53.061 MB/s | 39.693 MB/s |
+| Windows (optional) | 3 / 3 | 30.937 s | 37.217 MB/s | 29.777 MB/s |
+
+Times and speeds are medians of successful runs. Android has just one successful sample. Its other two attempts failed during connection setup, before any file data moved. Six attempts are too few to estimate long-term reliability.
+
+**Payload speed** covers the interval between progress reports. **Verified speed** divides the full file size by transfer time, including preparation, approval and verification. Setup is measured separately. These measurements used the earlier diagnostic workflow.
+
+#### 1 GB channel and buffer tests
+
 Windows 11 sent the same 1 GB file to a OnePlus 12 running Android 17. Each run used a fresh filename, pinned TLS and a separate Direct connection while both internet routes stayed on their VPNs. The destination SHA-256 and both receipt signatures verified in every run.
 
 | Sender acknowledgements | TCP buffers | Direct channel | Payload speed | Engine time |
@@ -245,11 +262,36 @@ These are the measured numbers on the development pair: **OnePlus 12** and a **W
 | **Target** | **80.00 MB/s** | **80.00 MB/s** | **Not reached yet** |
 
 > [!IMPORTANT]
-> **The sustained 80 MB/s target remains open.** The fastest verified single transfer measured 61.15 MB/s. In a separate [concurrency experiment](docs/DEVELOPMENT-0.6.md#scope-of-verification), three simultaneous sends reached 65.34 MB/s combined, including preparation. Android-to-Android throughput has not been benchmarked.
+> **80 MB/s is the next sustained-speed milestone.** The longer-term encrypted payload target is 120–125 MB/s. The fastest verified single transfer measured 61.15 MB/s. In a separate [concurrency experiment](docs/DEVELOPMENT-0.6.md#scope-of-verification), three simultaneous sends reached 65.34 MB/s combined, including preparation. Android-to-Android throughput has not been benchmarked.
 
 Standard Wi-Fi sends data through the router, which can add a second wireless hop. Direct uses a separate device-to-device link. The [network research](docs/NETWORK.md) and [validation record](docs/VALIDATION.md) cover the earlier Wi-Fi tests.
 
 ## Verified and not yet
+
+### Latest device checks
+
+On 23 December 2026, the regular Windows and Android apps used the new **Wi-Fi Direct** selector. Android hosted both sessions. Each receiver showed an approval prompt before saving the file.
+
+| Sender → receiver | File size | Destination SHA-256 | Dual-signed receipt |
+|:--|--:|:--|:--|
+| OnePlus 12 → Windows 11 | 1 KiB | Matched | Verified independently |
+| Windows 11 → OnePlus 12 | 1 KiB | Matched | Verified independently |
+
+These small files checked the workflow and integrity. **Android → Windows Direct throughput remains unmeasured.** Both devices retained their Wi-Fi and VPN addresses, and the temporary Direct group and listener closed after testing.
+
+On shared Wi-Fi, one **Ready for files** session on Android handled two separate 1 KB sends from Windows. Each required approval and produced a matching hash and a distinct verified receipt.
+
+### Automated checks
+
+| Suite | Passed | Failed | Skipped |
+|:--|--:|--:|--:|
+| Windows desktop | 177 | 0 | 0 |
+| Android unit tests | 438 | 0 | 3 |
+| Rust CLI, library and offline subnet checks | 53 | 0 | 0 |
+
+Android release lint reported 0 errors and 39 warnings. The physical checks covered one PC and one phone.
+
+### Earlier verification
 
 | Verified in 0.4.0 | Details |
 |:--|:--|
@@ -258,13 +300,14 @@ Standard Wi-Fi sends data through the router, which can add a second wireless ho
 | **Android-to-Android installed app** | Two emulator apps paired via host QR and manual invitation, confirmed matching codes, explicitly accepted a file, and saved a copy whose SHA-256 matched the original. |
 | **Remembered devices** | Saved devices survive app restarts and are selected again automatically. |
 | **Interface checks** | Wi-Fi band readout and warnings, four color modes, QR host/scanner logic and discoverability behavior have automated tests. |
-| **Repeat receiving** | On physical Windows and Android devices, one tap enabled two separate 1 KB sends with a fresh approval, matching SHA-256 and verified signed receipt for each. |
 
-| Not there yet | Details |
+### Open checks
+
+| Remaining work | Details |
 |:--|:--|
 | **80 MB/s sustained speed** | The best verified single-stream result is 61.15 MB/s. |
 | **Two physical Android phones** | Camera scanning and real-world Android-to-Android Wi-Fi behavior have only been verified with emulators and a desktop JVM peer so far. |
-| **Wi-Fi Direct coverage** | A Windows PC and OnePlus 12 exchanged a 1 KiB sample in each direction over Wi-Fi Direct. Both files matched their source SHA-256 and both dual-signed receipts verified independently. The 2.499 GB reuse test was Windows → Android only. |
+| **Wi-Fi Direct coverage** | Test a 1 GB Android → Windows file and sustained 5 GB and 10 GB transfers in both directions. The 2.499 GB reuse result covers Windows → Android only. |
 | **Emulator discovery** | Find nearby returned no Android peer over the emulator virtual network's mDNS/NSD. The UI transfer used the saved port-9440 address. Physical Android-to-Android discovery needs a device test. |
 | **Production signing** | Android uses a development certificate; Windows binaries are unsigned. |
 
@@ -274,12 +317,12 @@ A result counts as verified only after the destination bytes and receipt have be
 
 | Priority | Feature | Acceptance criterion | Status |
 |:--|:--|:--|:--|
-| P0 | Reverse Wi-Fi Direct | Verify a 1 GB Android → Windows transfer. | Large-file verification pending |
-| P0 | Updated binaries | Download an APK and Windows package containing Direct. | [0.6.1-dev preview](https://github.com/geek-alt/FastShare/releases/tag/v0.6.1-dev) |
+| P0 | Reverse Wi-Fi Direct | Verify a 1 GB Android → Windows transfer. | 1 KiB verified; 1 GB pending |
+| P0 | Updated binaries | Publish matching Windows and Android packages with two-way Direct. | Source available; [0.6.1-dev preview](https://github.com/geek-alt/FastShare/releases/tag/v0.6.1-dev) supports Windows → Android Direct only |
 | P0 | Reusable Direct sessions | Revalidate an idle authenticated connection in under 1 s. | Two preselected files in development; idle reuse open |
 | P0 | Nearby discovery | Show the intended peer in under 2 s. | Open |
-| P0 | Connection setup | Median setup below 5 s for previously associated devices. | Open |
-| P0 | First-attempt reliability | At least 99% across a sufficiently large validation set. Report failed setups separately. | Open |
+| P0 | Connection setup | Median setup below 5 s for previously associated devices. | No paired-only result yet; [5 GHz comparison](#5-ghz-host-comparison) includes pairing time |
+| P0 | First-attempt reliability | At least 99% across a sufficiently large validation set. | 4 of 6 setups succeeded in the matched 5 GHz comparison; no payload failures |
 | P0 | Integrity | Verify every completed file and signature and surface failures explicitly. | Four of four deliveries verified in the matched 5 GHz test |
 | P1 | Remembered devices | Two or three user interactions with explicit approval. | Shared Wi-Fi: one setup tap per session, then Send and Accept after selection |
 | P1 | Direct folders | Verify 1,000 files without a temporary ZIP. | Regular Wi-Fi supports folders |
