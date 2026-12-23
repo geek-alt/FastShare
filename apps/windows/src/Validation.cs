@@ -387,15 +387,16 @@ namespace FastShare.Windows
                 error = "Unknown operation.";
                 return false;
             }
-            if (input.Transport != TransportKind.Wifi && input.Transport != TransportKind.Usb)
+            bool direct = input.Transport == TransportKind.Direct;
+            if (input.Transport != TransportKind.Wifi && input.Transport != TransportKind.Usb && !direct)
             {
                 error = "Unknown connection type.";
                 return false;
             }
-            if (input.Offline && input.Transport != TransportKind.Wifi)
+            if (input.Offline && input.Transport == TransportKind.Usb)
             {
-                // Explicit Offline Wi-Fi is Wi-Fi only; reject before USB port fields are considered.
-                error = "Offline Wi-Fi: Offline mode is only available over Wi-Fi, never USB.";
+                // Offline mode is Wi-Fi only; reject before USB port fields are considered.
+                error = "Offline Wi-Fi: Offline mode is only available over Wi-Fi or Wi-Fi Direct, never USB.";
                 return false;
             }
 
@@ -414,16 +415,19 @@ namespace FastShare.Windows
                 Transport = input.Transport,
                 PeerPin = pin
             };
-            if (input.Offline)
+            if (input.Offline || direct)
             {
                 if (input.OfflinePrefix < 8 || input.OfflinePrefix > 30)
                 {
-                    error = "Offline prefix: The offline Wi-Fi subnet prefix must be from 8 to 30.";
+                    error = (direct ? "Wi-Fi Direct prefix: The Direct subnet prefix must be from 8 to 30." : "Offline prefix: The offline Wi-Fi subnet prefix must be from 8 to 30.");
                     return false;
                 }
                 result.Offline = true;
                 result.OfflinePrefix = input.OfflinePrefix;
-                result.DirectStream = send && input.DirectStream;
+                // First-class Direct always uses the guarded Direct stream (rolling ACKs/OS buffers) for both roles.
+                result.DirectStream = direct || (send && input.DirectStream);
+                result.DirectReuse = send && input.DirectReuse;
+                result.RequirePeerIp = direct && !send;
             }
             else
             {
@@ -431,9 +435,17 @@ namespace FastShare.Windows
                 result.OfflinePrefix = 0;
             }
 
-            if (input.Transport == TransportKind.Wifi)
+            if (input.Transport == TransportKind.Wifi || direct)
             {
-                if (input.Port < 1 || input.Port > 65535)
+                if (direct)
+                {
+                    if (input.Port != DirectSend.Port)
+                    {
+                        error = "Port: Wi-Fi Direct always uses port " + DirectSend.Port.ToString(CultureInfo.InvariantCulture) + ".";
+                        return false;
+                    }
+                }
+                else if (input.Port < 1 || input.Port > 65535)
                 {
                     error = "Port: Port must be a whole number from 1 to 65535.";
                     return false;
@@ -449,7 +461,9 @@ namespace FastShare.Windows
                 result.LocalIp = localIp;
                 if (result.Offline && !IsPrivateIPv4(localIp))
                 {
-                    error = "Local IPv4: Offline Wi-Fi needs a private Wi-Fi IPv4 address on the phone's network.";
+                    error = direct
+                        ? "Local IPv4: Wi-Fi Direct needs the private IPv4 address assigned when this PC joins the phone's Direct group."
+                        : "Local IPv4: Offline Wi-Fi needs a private Wi-Fi IPv4 address on the phone's network.";
                     return false;
                 }
 
@@ -463,11 +477,52 @@ namespace FastShare.Windows
                         return false;
                     }
                     result.PeerIp = peerIp;
+                    if (direct)
+                    {
+                        if (!IsPrivateIPv4(peerIp))
+                        {
+                            error = "Receiver IPv4: Wi-Fi Direct needs the phone's private IPv4 address in the Direct group.";
+                            return false;
+                        }
+                        if (string.Equals(peerIp, result.LocalIp, StringComparison.Ordinal))
+                        {
+                            error = "Receiver IPv4: The phone's Wi-Fi Direct address must be different from this PC's address.";
+                            return false;
+                        }
+                    }
                     if (result.Offline && !IsInSubnet(peerIp, result.LocalIp, result.OfflinePrefix))
                     {
-                        error = "Receiver IPv4: The phone address is outside this PC\u2019s offline Wi-Fi subnet (/" + result.OfflinePrefix.ToString(CultureInfo.InvariantCulture) + "). Use Find nearby or Pair phone on this network.";
+                        error = direct
+                            ? "Receiver IPv4: The phone address is outside this PC\u2019s Wi-Fi Direct subnet (/" + result.OfflinePrefix.ToString(CultureInfo.InvariantCulture) + ")."
+                            : "Receiver IPv4: The phone address is outside this PC\u2019s offline Wi-Fi subnet (/" + result.OfflinePrefix.ToString(CultureInfo.InvariantCulture) + "). Use Find nearby or Pair phone on this network.";
                         return false;
                     }
+                }
+                else if (direct)
+                {
+                    string peerIp;
+                    string peerError;
+                    if (!TryNormalizeIPv4(input.PeerIp, out peerIp, out peerError))
+                    {
+                        error = "Sender IPv4: " + peerError;
+                        return false;
+                    }
+                    if (!IsPrivateIPv4(peerIp))
+                    {
+                        error = "Sender IPv4: Wi-Fi Direct needs the phone's private IPv4 address in the Direct group.";
+                        return false;
+                    }
+                    if (string.Equals(peerIp, result.LocalIp, StringComparison.Ordinal))
+                    {
+                        error = "Sender IPv4: The phone's Wi-Fi Direct address must be different from this PC's address.";
+                        return false;
+                    }
+                    if (!IsInSubnet(peerIp, result.LocalIp, result.OfflinePrefix))
+                    {
+                        error = "Sender IPv4: The phone address is outside this PC\u2019s Wi-Fi Direct subnet (/" + result.OfflinePrefix.ToString(CultureInfo.InvariantCulture) + ").";
+                        return false;
+                    }
+                    result.PeerIp = peerIp;
                 }
             }
             else
@@ -503,7 +558,7 @@ namespace FastShare.Windows
                 }
             }
 
-            // LAN visibility is a receive-only, Wi-Fi-LAN-only choice. USB and Offline Wi-Fi never advertise.
+            // LAN visibility is a receive-only, Wi-Fi-LAN-only choice. USB, Offline Wi-Fi and Wi-Fi Direct never advertise.
             result.Advertise = !send && input.Transport == TransportKind.Wifi && input.Advertise && !result.Offline;
             if (input.TrustedPins != null) {
                 if (!result.Advertise || input.TrustedPins.Length < 1 || input.TrustedPins.Length > 256)
@@ -584,7 +639,34 @@ namespace FastShare.Windows
             }
             bool send = normalized.Kind == OperationKind.Send;
             bool usb = normalized.Transport == TransportKind.Usb;
+            bool directMode = normalized.Transport == TransportKind.Direct;
             string approve = send ? "Send file" : "Start listening";
+
+            if (directMode)
+            {
+                string directGuard = string.Format(CultureInfo.InvariantCulture,
+                    " (Wi-Fi Direct \u00b7 /{0} subnet enforced by ftx.exe with --require-local-ip {1} --offline-prefix {0}{2})",
+                    normalized.OfflinePrefix, normalized.LocalIp, send ? string.Empty : " --require-peer-ip " + normalized.PeerIp);
+                return new ConfirmationSummary
+                {
+                    Headline = send ? (normalized.SendFolder || normalized.ExtraFiles != null ? "Send this selection over Wi-Fi Direct?" : "Send this file over Wi-Fi Direct?") : "Start listening over Wi-Fi Direct?",
+                    Intro = "ftx.exe will run over the phone-hosted Wi-Fi Direct connection with pinned TLS, the exact peer below, and the strict local-address/subnet guard. No LAN fallback is used.",
+                    Mode = send
+                        ? (normalized.SendFolder || normalized.ExtraFiles != null ? normalized.SelectionLabel + " over Wi-Fi Direct" : "Send one file over Wi-Fi Direct (Android-hosted group)")
+                        : "Receive one file over Wi-Fi Direct (Android-hosted group)",
+                    Address = send
+                        ? string.Format(CultureInfo.InvariantCulture, "Connect to {0}:{1}, binding this PC to {2}{3}", normalized.PeerIp, normalized.Port, normalized.LocalIp, directGuard)
+                        : string.Format(CultureInfo.InvariantCulture, "Listen on {0}:{1} for the exact phone {2} and accept one sender{3}", normalized.LocalIp, normalized.Port, normalized.PeerIp, directGuard),
+                    Behavior = send
+                        ? "One outbound pinned TLS connection on port 45000. Wi-Fi Direct only: ftx.exe requires this PC\u2019s local address and rejects any peer outside this /" + normalized.OfflinePrefix.ToString(CultureInfo.InvariantCulture) + " subnet. No LAN fallback."
+                        : "One pinned TLS listener on port 45000. Wi-Fi Direct only: ftx.exe requires this PC\u2019s local address, rejects any sender outside this /" + normalized.OfflinePrefix.ToString(CultureInfo.InvariantCulture) + " subnet, and accepts only the exact phone " + normalized.PeerIp + ". Files are renamed, never overwritten. Incoming offers wait for your explicit Accept or Decline; nothing is saved unless you accept and verification succeeds.",
+                    PinDisplay = FormatPinRows(normalized.PeerPin),
+                    PathLabel = send ? normalized.SelectionLabel : "Save folder",
+                    Path = send ? normalized.SelectionPaths : normalized.DestinationDirectory,
+                    Notice = "Approve only if you obtained this fingerprint directly from the other device. FastShare does not open firewall rules or save the pin. Wi-Fi Direct changes no Wi-Fi profile, VPN, route, or firewall setting.",
+                    ApproveLabel = approve
+                };
+            }
 
             if (!usb)
             {

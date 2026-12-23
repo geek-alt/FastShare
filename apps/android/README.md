@@ -13,7 +13,9 @@ Android front end for FastShare 0.6.1-dev (versionCode 12, minSdk 26, targetSdk 
 - Offers persistent Default, Red–green, Blue–yellow and High contrast color modes from the contrast icon beside **My key**.
 - Optional **No router?** local-only hotspot mode for Android 13+; 5 GHz hosting is requested on Android 16.1+ when supported and when no other network is active.
 
-Normal sharing uses the existing local Wi-Fi network. The separate debug lab supports [supervised Wi-Fi Direct file selection](../../docs/DIRECT-CONTROL.md#send-a-selected-file-between-windows-and-android) and a generated control.
+In the regular app, select **Wi-Fi Direct** next to **Wi-Fi** and **USB** on each device. Android hosts the group for both sending and receiving. [Share files in either direction](../../README.md#wi-fi-direct-in-both-directions).
+
+The separate debug lab supports [supervised Wi-Fi Direct file selection](../../docs/DIRECT-CONTROL.md#send-a-selected-file-between-windows-and-android) and a generated control.
 
 ## Debug direct-file test (debug builds only)
 

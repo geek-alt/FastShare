@@ -375,6 +375,28 @@ final class Glyphs {
         }
     }
 
+    /** Two linked devices for the Direct (Wi-Fi Direct) selector. */
+    static final class DirectGlyph extends TintGlyph {
+        DirectGlyph(Context context) {
+            super(context, FastShareUi.MUTED, FastShareUi.PRIMARY_PRESSED, FastShareUi.DISABLED_STROKE);
+            paint.setStrokeWidth(1.9f);
+        }
+
+        @Override
+        void drawGlyph(Canvas canvas, Paint paint) {
+            path.reset();
+            canvas.drawRoundRect(2.8f, 5.2f, 10.2f, 11.2f, 2f, 2f, paint);
+            canvas.drawRoundRect(13.8f, 12.8f, 21.2f, 18.8f, 2f, 2f, paint);
+            path.moveTo(10.6f, 10.2f);
+            path.cubicTo(14.6f, 9.2f, 16.8f, 10.6f, 15.4f, 12.6f);
+            canvas.drawPath(path, paint);
+            paint.setStyle(Paint.Style.FILL);
+            canvas.drawCircle(6.5f, 8.2f, 1.1f, paint);
+            canvas.drawCircle(17.5f, 15.8f, 1.1f, paint);
+            paint.setStyle(Paint.Style.STROKE);
+        }
+    }
+
     /** Warning triangle with exclamation for failure text in color-blind mode. */
     static final class WarningGlyph extends TintGlyph {
         WarningGlyph(Context context) {

@@ -205,6 +205,9 @@ enum Command {
         /// Restrict this pinned TLS TCP receiver to different RFC1918 hosts in the same private IPv4 subnet (8..30); requires --require-local-ip, matching --listen, and explicit --tls/--peer; rejects --advertise.
         #[arg(long, value_name = "PREFIX")]
         offline_prefix: Option<u8>,
+        /// Only accept the expected Wi-Fi Direct peer IP on a pinned, approval-gated offline link.
+        #[arg(long, value_name = "IP", requires_all = ["offline_prefix", "confirm_offer"])]
+        require_peer_ip: Option<IpAddr>,
         /// Bind the listener to the first detected VPN interface address (enables TLS and requires --peer).
         #[arg(long)]
         vpn_only: bool,
@@ -874,6 +877,7 @@ fn execute(cli: Cli) -> Result<()> {
             advertise,
             require_local_ip,
             offline_prefix,
+            require_peer_ip,
             vpn_only,
             name,
             tls,
@@ -910,6 +914,9 @@ fn execute(cli: Cli) -> Result<()> {
                     peer_pin.is_some(),
                     advertise,
                 )?;
+                if let Some(expected) = require_peer_ip {
+                    local_ip::validate_offline_peer(required, prefix, expected)?;
+                }
             }
             if let Some(required) = require_local_ip {
                 local_ip::preflight_receive(required, requested, vpn_only, quic)?;
@@ -1079,7 +1086,11 @@ fn execute(cli: Cli) -> Result<()> {
                 } else {
                     None
                 };
-                let (stream, peer_addr) = accept_sender(&listener).context("accepting a sender")?;
+                let (stream, peer_addr) = match require_peer_ip {
+                    Some(ip) => accept_direct_sender(&listener, SocketAddr::new(ip, address.port()))?,
+                    None => accept_sender(&listener).context("accepting a sender")?,
+                };
+                verify_expected_sender(require_peer_ip, peer_addr.ip())?;
                 register_socket(&stream)?;
                 stream.set_nodelay(true)?;
                 tune_socket(&stream);
@@ -1399,6 +1410,42 @@ fn with_cli_preparation<T>(f: impl FnOnce() -> T) -> T {
 /// Exact stdin decision: only "accept" terminated by a newline consents.
 fn offer_decision_accepts(line: &str) -> bool {
     line == "accept\n" || line == "accept\r\n"
+}
+
+// Some Android group owners omit the client DHCP address. Send only a fixed
+// readiness hint to the selected owner, never a filename, pin or credential.
+// The hint is not authentication: TCP still requires exact endpoints, pinned
+// mutual TLS and an explicit offer decision.
+fn accept_direct_sender(listener: &TcpListener, owner: SocketAddr) -> Result<(TcpStream, SocketAddr)> {
+    let local = listener.local_addr()?.ip();
+    local_ip::verify_route_to_peer(local, owner)?;
+    let udp = std::net::UdpSocket::bind(SocketAddr::new(local, 0))?;
+    udp.set_nonblocking(true)?;
+    std::thread::scope(|scope| {
+        let (stop, done) = std::sync::mpsc::channel::<()>();
+        scope.spawn(move || {
+            for delay in [0, 300, 600] {
+                if !matches!(
+                    done.recv_timeout(Duration::from_millis(delay)),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                ) || local_ip::verify_route_to_peer(local, owner).is_err() {
+                    break;
+                }
+                // Best effort: Android may already know the client address.
+                let _ = udp.send_to(b"FTX-DIRECT-READY/1", owner);
+            }
+        });
+        let accepted = accept_sender(listener).context("accepting the Wi-Fi Direct sender");
+        drop(stop);
+        accepted
+    })
+}
+
+fn verify_expected_sender(expected: Option<IpAddr>, actual: IpAddr) -> Result<()> {
+    if expected.is_some_and(|ip| ip != actual) {
+        anyhow::bail!("Incoming connection did not match the selected Wi-Fi Direct peer");
+    }
+    Ok(())
 }
 
 fn confirm_offer_on_stdin(first_name: &str, count: u64, total: u64) -> bool {
@@ -2183,6 +2230,29 @@ fn connect_bound(address: SocketAddr, bind_ip: IpAddr) -> Result<TcpStream> {
 mod tests {
     use super::*;
     use ftx_core::{FileRecord, TransferRecord};
+
+    #[test]
+    fn direct_receive_requires_exact_peer_before_tls() {
+        let expected = "192.168.49.1".parse().unwrap();
+        let other = "192.168.49.3".parse().unwrap();
+        assert!(verify_expected_sender(Some(expected), expected).is_ok());
+        assert!(verify_expected_sender(Some(expected), other).is_err());
+        assert!(verify_expected_sender(None, other).is_ok());
+    }
+
+    #[test]
+    fn direct_receive_requires_offline_consent_and_same_subnet() {
+        let args = ["ftx", "receive", "--out", "inbox", "--require-peer-ip", "192.168.50.1"];
+        for extra in [vec![], vec!["--confirm-offer"], vec!["--offline-prefix", "24"]] {
+            assert!(Cli::try_parse_from(args.into_iter().chain(extra)).is_err());
+        }
+        let cli = Cli::try_parse_from(args.into_iter().chain([
+            "--offline-prefix", "24", "--confirm-offer", "--tls", "--peer", &"ab".repeat(32),
+            "--listen", "192.168.49.2:45000", "--require-local-ip", "192.168.49.2",
+        ])).unwrap();
+        let error = execute(cli).unwrap_err().to_string();
+        assert!(error.contains("subnet"), "{error}");
+    }
 
     fn seed_send_journal(path: &Path, file_name: &str, committed: bool) {
         let journal = Journal::open(path).unwrap();

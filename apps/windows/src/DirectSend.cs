@@ -485,6 +485,46 @@ namespace FastShare.Windows
             return true;
         }
 
+        /// <summary>
+        /// Validates one first-class Direct send selection (regular files, multiple files or a
+        /// local folder) exactly like the normal send manifest rules. totalBytes stays 0 for a
+        /// folder because its size is only known while streaming.
+        /// </summary>
+        internal static bool TryValidateDirectSelection(string firstPath, string[] extraFiles, bool folder,
+            out long totalBytes, out string error)
+        {
+            totalBytes = 0;
+            error = null;
+            TransferRequest probe = new TransferRequest
+            {
+                Kind = OperationKind.Send, Transport = TransportKind.Direct,
+                LocalIp = "192.168.49.2", PeerIp = "192.168.49.1", Port = Port, OfflinePrefix = 24,
+                PeerPin = new string('0', 64), FilePath = firstPath, SendFolder = folder, ExtraFiles = extraFiles
+            };
+            TransferRequest normalized;
+            string normalizeError;
+            if (!FastShareValidation.TryNormalizeRequest(probe, out normalized, out normalizeError))
+            {
+                error = normalizeError;
+                return false;
+            }
+            if (!folder)
+            {
+                try
+                {
+                    long sum = new FileInfo(normalized.FilePath).Length;
+                    if (normalized.ExtraFiles != null)
+                        foreach (string file in normalized.ExtraFiles) sum += new FileInfo(file).Length;
+                    totalBytes = sum;
+                }
+                catch (Exception)
+                {
+                    totalBytes = 0;
+                }
+            }
+            return true;
+        }
+
         internal static bool ValidPair(string source, string destination, int bits)
         {
             return bits >= 8 && bits <= 30 && source != destination
@@ -803,8 +843,59 @@ namespace FastShare.Windows
         {
             try
             {
-                return await ConnectCore(selected, alreadyPaired, dispatcher, pin, path, asGroupOwner,
-                    allowDiagnosticRepair, progress, token, extraFiles).ConfigureAwait(false);
+                // Legacy advanced flow: Windows may advertise as group owner, and the request keeps
+                // its historical Wi-Fi+Offline shape for the existing two-file reuse role path.
+                TransferRequest request = await ConnectCore(selected, alreadyPaired, dispatcher, pin, asGroupOwner,
+                    allowDiagnosticRepair, progress, token, OperationKind.Send, null, false).ConfigureAwait(false);
+                request.Transport = TransportKind.Wifi;
+                request.FilePath = path;
+                request.ExtraFiles = extraFiles == null ? null : (string[])extraFiles.Clone();
+                return request;
+            }
+            catch (Exception failure)
+            {
+                NoteTermination(token.IsCancellationRequested
+                    ? "cancelled"
+                    : string.IsNullOrWhiteSpace(failure.Message) ? failure.GetType().Name : failure.Message);
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// First-class Wi-Fi Direct send: Windows joins the Android-hosted group as client and
+        /// returns the validated link (local/peer IP, prefix, port 45000) without touching files.
+        /// </summary>
+        internal async Task<TransferRequest> ConnectDirectSendAsync(DeviceInformation selected, bool alreadyPaired,
+            System.Windows.Threading.Dispatcher dispatcher, string pin, Action<string> progress, CancellationToken token,
+            bool pairedRecordVerified = false)
+        {
+            try
+            {
+                return await ConnectCore(selected, alreadyPaired, dispatcher, pin, false, false, progress, token,
+                    OperationKind.Send, null, pairedRecordVerified).ConfigureAwait(false);
+            }
+            catch (Exception failure)
+            {
+                NoteTermination(token.IsCancellationRequested
+                    ? "cancelled"
+                    : string.IsNullOrWhiteSpace(failure.Message) ? failure.GetType().Name : failure.Message);
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// First-class Wi-Fi Direct receive: identical client join and link validation, with no
+        /// send files required. Returns a guarded Direct receive request needing only the exact
+        /// approved peer, local Direct address, subnet prefix and destination.
+        /// </summary>
+        internal async Task<TransferRequest> ConnectDirectReceiveAsync(DeviceInformation selected, bool alreadyPaired,
+            System.Windows.Threading.Dispatcher dispatcher, string pin, string destinationDirectory,
+            Action<string> progress, CancellationToken token, bool pairedRecordVerified = false)
+        {
+            try
+            {
+                return await ConnectCore(selected, alreadyPaired, dispatcher, pin, false, false, progress, token,
+                    OperationKind.Receive, destinationDirectory, pairedRecordVerified).ConfigureAwait(false);
             }
             catch (Exception failure)
             {
@@ -816,8 +907,9 @@ namespace FastShare.Windows
         }
 
         private async Task<TransferRequest> ConnectCore(DeviceInformation selected, bool alreadyPaired,
-            System.Windows.Threading.Dispatcher dispatcher, string pin, string path, bool asGroupOwner,
-            bool allowDiagnosticRepair, Action<string> progress, CancellationToken token, string[] extraFiles)
+            System.Windows.Threading.Dispatcher dispatcher, string pin, bool asGroupOwner,
+            bool allowDiagnosticRepair, Action<string> progress, CancellationToken token,
+            OperationKind kind, string destinationDirectory, bool pairedRecordVerified)
         {
             windowsGroupOwner = asGroupOwner;
             routeFailure = asGroupOwner ? "waiting for the selected paired phone to join the Windows Direct group" : "waiting for Direct endpoints";
@@ -828,7 +920,7 @@ namespace FastShare.Windows
                 if (!(await Paired(token).ConfigureAwait(false)).Any(p => p.Id == id))
                     throw new IOException("The selected phone's Wi-Fi Direct pairing is no longer saved. Nothing was sent.");
             }
-            else if (alreadyPaired && !(await Paired(token).ConfigureAwait(false)).Any(p => p.Id == id))
+            else if (alreadyPaired && !pairedRecordVerified && !(await Paired(token).ConfigureAwait(false)).Any(p => p.Id == id))
                 throw new IOException("The selected Wi-Fi Direct pairing is no longer saved.");
             foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces()) {
                 if (adapter.OperationalStatus != OperationalStatus.Up || !adapter.Supports(NetworkInterfaceComponent.IPv4)) continue;
@@ -879,10 +971,13 @@ namespace FastShare.Windows
                     // a previously paired association after a failed connection.
                     if (device != null) { device.Dispose(); device = null; }
                     bool? saved = null;
-                    using (var lookup = CancellationTokenSource.CreateLinkedTokenSource(token)) {
-                        lookup.CancelAfter(TimeSpan.FromSeconds(5));
-                        try { saved = (await Paired(lookup.Token).ConfigureAwait(false)).Any(p => p.Id == id); }
-                        catch (Exception) { }
+                    if (!pairedRecordVerified)
+                    {
+                        using (var lookup = CancellationTokenSource.CreateLinkedTokenSource(token)) {
+                            lookup.CancelAfter(TimeSpan.FromSeconds(5));
+                            try { saved = (await Paired(lookup.Token).ConfigureAwait(false)).Any(p => p.Id == id); }
+                            catch (Exception) { }
+                        }
                     }
                     token.ThrowIfCancellationRequested();
                     string reason = saved == false
@@ -894,9 +989,17 @@ namespace FastShare.Windows
                 }
             }
             if (progress != null) progress("Direct link and route verified. Starting the pinned TLS transfer...");
-            return new TransferRequest { Kind = OperationKind.Send, Transport = TransportKind.Wifi,
-                PeerPin = pin, FilePath = path, ExtraFiles = extraFiles == null ? null : (string[])extraFiles.Clone(),
-                LocalIp = local, PeerIp = peer, Port = Port,
+            if (kind == OperationKind.Receive)
+            {
+                return new TransferRequest { Kind = OperationKind.Receive, Transport = TransportKind.Direct,
+                    PeerPin = pin, DestinationDirectory = destinationDirectory,
+                    LocalIp = local, PeerIp = peer, Port = Port,
+                    // The guarded offline receiver enforces this PC's exact local Direct IP,
+                    // the Direct subnet prefix and the exact phone peer IP (--require-peer-ip).
+                    Offline = true, OfflinePrefix = prefix, DirectStream = true, RequirePeerIp = true };
+            }
+            return new TransferRequest { Kind = OperationKind.Send, Transport = TransportKind.Direct,
+                PeerPin = pin, LocalIp = local, PeerIp = peer, Port = Port,
                 // Reuse the CLI's strict source/subnet guard. No hotspot is created.
                 Offline = true, OfflinePrefix = prefix, DirectStream = true };
         }
@@ -995,8 +1098,10 @@ namespace FastShare.Windows
             } catch (Exception) { /* Timing is diagnostic only. */ }
         }
 
+        private int disposed;
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref disposed, 1) != 0) return;
             LogChecks();
             try { groupOwner?.Dispose(); }
             finally {

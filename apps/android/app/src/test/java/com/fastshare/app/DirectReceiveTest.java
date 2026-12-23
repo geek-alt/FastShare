@@ -66,6 +66,92 @@ public class DirectReceiveTest {
         assertFalse(DirectReceive.accepts(1, 100000000001L, true));
     }
 
+    @Test public void simpleManifestAcceptsBoundedMultiFileSingleOfferOnlyWhenJoined() {
+        assertFalse(DirectReceive.acceptsManifest(1, 123, false));
+        assertTrue(DirectReceive.acceptsManifest(1, 123, true));
+        assertTrue(DirectReceive.acceptsManifest(2, 123, true));
+        assertTrue(DirectReceive.acceptsManifest(250, 100000000000L, true));
+        assertTrue(DirectReceive.acceptsManifest(DirectReceive.MAX_SIMPLE_MANIFEST_FILES, 1, true));
+        assertFalse(DirectReceive.acceptsManifest(0, 123, true));
+        assertFalse(DirectReceive.acceptsManifest(-1, 123, true));
+        assertFalse(DirectReceive.acceptsManifest(DirectReceive.MAX_SIMPLE_MANIFEST_FILES + 1, 123, true));
+        assertFalse(DirectReceive.acceptsManifest(2, 0, true));
+        assertFalse(DirectReceive.acceptsManifest(2, DirectReceive.FILE_LIMIT + 1, true));
+        // The advanced single-file / two-transfer contract keeps one file per transfer.
+        assertTrue(DirectReceive.accepts(1, 123, true));
+        assertFalse(DirectReceive.accepts(2, 123, true));
+    }
+
+    @Test public void readinessHintIsExactAsciiAndSamePrivateSubnetHostOnly() {
+        byte[] hint = "FTX-DIRECT-READY/1".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        assertEquals(18, hint.length);
+        assertEquals(18, DirectReceive.READINESS_HINT.length);
+        assertArrayEquals(hint, DirectReceive.READINESS_HINT);
+        assertEquals(45000, DirectReceive.PORT);
+        assertEquals(DirectReceive.PORT, DirectReceive.READINESS_HINT_PORT);
+        assertTrue(DirectReceive.validReadinessHint(hint, 0, hint.length, "192.168.49.20", "192.168.49.1", 24));
+
+        // Offset/length are honored without reading outside the datagram payload.
+        byte[] padded = new byte[hint.length + 6];
+        System.arraycopy(hint, 0, padded, 3, hint.length);
+        assertTrue(DirectReceive.validReadinessHint(padded, 3, hint.length, "192.168.49.20", "192.168.49.1", 24));
+        assertFalse(DirectReceive.validReadinessHint(padded, 3, hint.length - 1, "192.168.49.20", "192.168.49.1", 24));
+
+        // Wrong / trailing / near-miss payloads are never accepted.
+        byte[] newline = "FTX-DIRECT-READY/1\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        byte[] version2 = "FTX-DIRECT-READY/2".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        byte[] lower = "ftx-direct-ready/1".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        byte[] empty = new byte[0];
+        assertFalse(DirectReceive.validReadinessHint(newline, 0, newline.length, "192.168.49.20", "192.168.49.1", 24));
+        assertFalse(DirectReceive.validReadinessHint(version2, 0, version2.length, "192.168.49.20", "192.168.49.1", 24));
+        assertFalse(DirectReceive.validReadinessHint(lower, 0, lower.length, "192.168.49.20", "192.168.49.1", 24));
+        assertFalse(DirectReceive.validReadinessHint(empty, 0, 0, "192.168.49.20", "192.168.49.1", 24));
+        assertFalse(DirectReceive.validReadinessHint(null, 0, hint.length, "192.168.49.20", "192.168.49.1", 24));
+        assertFalse(DirectReceive.validReadinessHint(hint, -1, hint.length, "192.168.49.20", "192.168.49.1", 24));
+        assertFalse(DirectReceive.validReadinessHint(hint, 0, hint.length + 1, "192.168.49.20", "192.168.49.1", 24));
+
+        // Source must be a valid host on the owner's private same-subnet Direct subnet.
+        assertFalse("local owner address is not a peer", DirectReceive.validReadinessHint(hint, 0, hint.length, "192.168.49.1", "192.168.49.1", 24));
+        assertFalse("network address", DirectReceive.validReadinessHint(hint, 0, hint.length, "192.168.49.0", "192.168.49.1", 24));
+        assertFalse("broadcast address", DirectReceive.validReadinessHint(hint, 0, hint.length, "192.168.49.255", "192.168.49.1", 24));
+        assertFalse("off-subnet host", DirectReceive.validReadinessHint(hint, 0, hint.length, "192.168.50.20", "192.168.49.1", 24));
+        assertFalse("public address", DirectReceive.validReadinessHint(hint, 0, hint.length, "8.8.8.8", "192.168.49.1", 24));
+        assertFalse("non-private 172 range", DirectReceive.validReadinessHint(hint, 0, hint.length, "172.15.1.20", "192.168.49.1", 24));
+        assertFalse("missing source", DirectReceive.validReadinessHint(hint, 0, hint.length, null, "192.168.49.1", 24));
+        assertFalse("invalid prefix", DirectReceive.validReadinessHint(hint, 0, hint.length, "192.168.49.20", "192.168.49.1", 31));
+        assertFalse("leading zero not canonical", DirectReceive.validReadinessHint(hint, 0, hint.length, "192.168.49.020", "192.168.49.1", 24));
+        assertTrue("other private subnet layout", DirectReceive.validReadinessHint(hint, 0, hint.length, "10.1.2.9", "10.1.2.1", 8));
+    }
+
+    @Test public void ownerPeerPrefersOsIpUsesHintOnlyWhenOmittedAndStableAndFailsOnConflict() throws Exception {
+        assertEquals("192.168.49.20",
+                DirectReceive.resolveOwnerPeerAddress("192.168.49.20", null, false));
+        assertEquals("192.168.49.20",
+                DirectReceive.resolveOwnerPeerAddress("192.168.49.20", null, true));
+        assertEquals("192.168.49.20",
+                DirectReceive.resolveOwnerPeerAddress("192.168.49.20", "192.168.49.20", false));
+        assertEquals("192.168.49.20",
+                DirectReceive.resolveOwnerPeerAddress(null, "192.168.49.20", true));
+        assertNull("hint waits for one stable joined member",
+                DirectReceive.resolveOwnerPeerAddress(null, "192.168.49.20", false));
+        assertNull(DirectReceive.resolveOwnerPeerAddress(null, null, true));
+        assertNull(DirectReceive.resolveOwnerPeerAddress(null, null, false));
+
+        try {
+            DirectReceive.resolveOwnerPeerAddress("192.168.49.20", "192.168.49.21", true);
+            fail("conflicting OS address and readiness hint must fail closed");
+        } catch (java.io.IOException expected) {
+            assertTrue(expected.getMessage().contains("disagrees"));
+            assertTrue(expected.getMessage().endsWith("No file sent."));
+        }
+        try {
+            DirectReceive.resolveOwnerPeerAddress("192.168.49.20", "192.168.49.21", false);
+            fail("conflict fails closed even before a hint could be trusted");
+        } catch (java.io.IOException expected) {
+            assertTrue(expected.getMessage().contains("disagrees"));
+        }
+    }
+
     @Test public void diagnosticOwnerFrequencyIsFixedAndLabelMatchesConstant() {
         assertEquals(5745, DirectReceive.DIAGNOSTIC_OWNER_FREQUENCY_MHZ);
         assertTrue(DirectReceive.isFiveGHz(DirectReceive.DIAGNOSTIC_OWNER_FREQUENCY_MHZ));

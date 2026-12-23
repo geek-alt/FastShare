@@ -19,6 +19,10 @@ The default quick-receive folder is `%USERPROFILE%\Downloads\FastShare`; existin
 
 Folders and multi-file selections stream directly by default, with ZIP as an option. [Signed receipt instructions](../../docs/DEVELOPMENT-0.6.md#independent-receipt-verification). Text travels as a UTF-8 note. After success, **Copy receipt** copies the displayed result, key exchange, peer fingerprint, timestamp and SHA-256.
 
+### Wi-Fi Direct
+
+In the regular app, select **Wi-Fi Direct** next to **Wi-Fi** and **USB** on each device. Android hosts the group for both sending and receiving. [Share files in either direction](../../README.md#wi-fi-direct-in-both-directions). Build the matching Rust CLI and native DLL before compiling the Windows app. An older engine cannot enforce the Direct receiver's `--require-peer-ip` check.
+
 ### Direct lab (supervised selected file or generated control)
 
 **Advanced -> Direct lab (debug)** sits beside **Check Wi-Fi Direct**. It is disarmed at startup and does nothing until the user clicks **Arm Direct lab** (the choice is not persisted). Arming clears any old request, creates `%LOCALAPPDATA%\FastShare\direct-bridge\`, starts one background worker and lets a trusted local supervisor exchange:

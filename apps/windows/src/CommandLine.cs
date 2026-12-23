@@ -115,12 +115,20 @@ namespace FastShare.Windows
             arguments.Add(paths.SendJournal);
             if (normalized.Offline && normalized.DirectStream)
             {
-                // Exactly two preselected Direct files share one authenticated session:
-                // the CLI runs two transfers and emits FTX_REUSED only after the first is verified.
-                if (normalized.ExtraFiles != null && (normalized.SendFolder || normalized.ExtraFiles.Length != 1))
-                    throw new ArgumentException("Wi-Fi Direct sends one file or exactly two preselected files.", "request");
-                arguments.Add("--direct-stream");
-                if (normalized.ExtraFiles != null) arguments.Add("--direct-reuse");
+                // First-class Wi-Fi Direct always uses the guarded Direct stream. A multi-file
+                // selection is one normal manifest; only the explicit advanced legacy two-file
+                // reuse flow emits --direct-reuse (exactly two preselected files on one session).
+                if (normalized.DirectReuse)
+                {
+                    if (normalized.ExtraFiles == null || normalized.SendFolder || normalized.ExtraFiles.Length != 1)
+                        throw new ArgumentException("Wi-Fi Direct two-file reuse requires exactly two preselected files.", "request");
+                    arguments.Add("--direct-stream");
+                    arguments.Add("--direct-reuse");
+                }
+                else
+                {
+                    arguments.Add("--direct-stream");
+                }
             }
             if (normalized.Offline && Environment.GetEnvironmentVariable("FASTSHARE_MEASURE_SEND") == "1")
             {
@@ -172,6 +180,15 @@ namespace FastShare.Windows
             // Every GUI receive waits for an explicit Accept/Decline of the incoming file offer (stdin: accept).
             arguments.Add("--confirm-offer");
             AddOfflineGuard(arguments, normalized);
+            if (normalized.Transport == TransportKind.Direct)
+            {
+                // Simple Direct receive is an offline-guarded listener that accepts only the exact
+                // approved phone IP on the Direct link. No LAN, VPN, wildcard or advertisement path.
+                if (!normalized.RequirePeerIp || string.IsNullOrEmpty(normalized.PeerIp))
+                    throw new ArgumentException("Wi-Fi Direct receive needs the exact approved phone IPv4 address (--require-peer-ip).", "request");
+                arguments.Add("--require-peer-ip");
+                arguments.Add(normalized.PeerIp);
+            }
             arguments.Add("--peer");
             arguments.Add(normalized.TrustedPins == null ? normalized.PeerPin : string.Join(",", normalized.TrustedPins));
             arguments.Add("--tls");

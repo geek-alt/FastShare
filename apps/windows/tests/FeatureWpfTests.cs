@@ -104,8 +104,9 @@ namespace FastShare.Windows.Tests
                         ToggleButton more = Ui<ToggleButton>(window, "MoreOptionsToggleButton");
                         Check.False(Ui<Button>(window, "AdvancedToggleButton").IsVisible || Ui<Button>(window, "NoRouterButton").IsVisible || Ui<CheckBox>(window, "UseZip").IsVisible || Ui<Button>(window, "FindNearbyButton").IsVisible, "advanced, offline, route and ZIP options start folded");
                         OpenMoreOptions(window);
+                        Check.False(Ui<Button>(window, "DirectSendButton").IsVisible, "legacy two-file/diagnostic Direct dialog stays Advanced-only");
                         Check.Equal("Hide options", more.Content as string, "open label");
-                        foreach (string name in new string[] { "AdvancedToggleButton", "NoRouterButton", "FindNearbyButton", "ChooseFastestButton", "DirectSendButton", "UseZip" })
+                        foreach (string name in new string[] { "AdvancedToggleButton", "NoRouterButton", "FindNearbyButton", "ChooseFastestButton", "UseZip" })
                         {
                             Check.True(Ui<FrameworkElement>(window, name).IsVisible, name + " is available under More options before choosing a file");
                         }
@@ -276,7 +277,8 @@ namespace FastShare.Windows.Tests
 
                         // Route comparison stays behind More options and still opens explicit review only.
                         OpenMoreOptions(window);
-                        Check.True(Ui<Button>(window, "ChooseFastestButton").IsVisible && Ui<Button>(window, "FindNearbyButton").IsVisible && Ui<Button>(window, "DirectSendButton").IsVisible, "More options reveals route and discovery actions");
+                        Check.True(Ui<Button>(window, "ChooseFastestButton").IsVisible && Ui<Button>(window, "FindNearbyButton").IsVisible, "More options reveals route and discovery actions");
+                        Check.False(Ui<Button>(window, "DirectSendButton").IsVisible, "diagnostic Direct dialog stays hidden outside Advanced");
                         window.DirectPairedAvailableOverride = delegate { return Task.FromResult(false); };
                         bool reviewedLan = false;
                         window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(delegate {
@@ -526,7 +528,9 @@ namespace FastShare.Windows.Tests
                         window.ApplyStartupArguments(new string[] { first, empty });
                         Pump(window);
                         OpenMoreOptions(window);
-                        Check.True(Ui<Button>(window, "DirectSendButton").IsVisible, "manual Wi-Fi Direct is reachable under More options");
+                        window.SetAdvancedExpanded(true);
+                        Pump(window);
+                        Check.True(Ui<Button>(window, "DirectSendButton").IsVisible, "legacy two-file / group-owner Direct dialog is reachable in Advanced");
                         Click(Ui<Button>(window, "DirectSendButton"));
                         Pump(window);
                         Check.Equal("Check the selected files", Ui<TextBlock>(window, "StatusTitle").Text, "empty second rejected before connection");
@@ -602,7 +606,7 @@ namespace FastShare.Windows.Tests
                         {
                             var request = new TransferRequest { Kind = OperationKind.Send, Transport = TransportKind.Wifi,
                                 LocalIp = "192.168.49.6", PeerIp = "192.168.49.1", Port = 45000, PeerPin = Pin,
-                                Offline = true, OfflinePrefix = 24, DirectStream = true, FilePath = first, ExtraFiles = new string[] { second } };
+                                Offline = true, OfflinePrefix = 24, DirectStream = true, DirectReuse = true, FilePath = first, ExtraFiles = new string[] { second } };
                             using (new EnvScope("FAKEFTX_SCENARIO", "send-direct-pair"))
                             {
                                 RunFakeDirectTransfer(window, request, 4096, 2048, true);
@@ -1916,7 +1920,7 @@ namespace FastShare.Windows.Tests
                         Pump(window);
                         Check.Equal(TransportKind.Wifi, window.CurrentTransport, "USB selection refused while Offline Wi-Fi is active");
                         Check.Equal("Offline Wi-Fi", Ui<TextBlock>(window, "StatusTitle").Text, "status explains why USB was refused");
-                        Check.Contains("USB is not used while Offline Wi-Fi is active", Ui<TextBlock>(window, "StatusDetail").Text, "USB refusal detail");
+                        Check.Contains("are not used while Offline Wi-Fi is active", Ui<TextBlock>(window, "StatusDetail").Text, "USB/Direct refusal detail");
                         window.SetAdvancedExpanded(false);
                         Pump(window);
 

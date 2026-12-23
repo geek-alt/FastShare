@@ -65,6 +65,10 @@ namespace FastShare.Windows.Tests
                     return SendGap();
                 case "send-spam":
                     return SendSpam();
+                case "send-direct-single":
+                    return SendDirectSingle();
+                case "send-direct-multi":
+                    return SendDirectMulti();
                 case "send-direct-pair":
                     return SendDirectPair("success");
                 case "send-direct-pair-fail-second":
@@ -102,7 +106,9 @@ namespace FastShare.Windows.Tests
                     Thread.Sleep(60000);
                     return 0;
                 case "receive-full-states":
-                    return ReceiveFullStates();
+                    return ReceiveFullStates(false);
+                case "receive-direct-full":
+                    return ReceiveFullStates(true);
                 case "receive-hang-listening":
                     return ReceiveHangListening();
                 case "receive-multi-offer":
@@ -266,6 +272,50 @@ namespace FastShare.Windows.Tests
             return 0;
         }
 
+        private static int SendDirectSingle()
+        {
+            Out("binding outgoing connection to 192.168.49.6");
+            Out("connected to 192.168.49.1:45000");
+            Out("FTX_AUTHENTICATED");
+            Out("FTX_PREPARING 0 4096");
+            Out("FTX_PREPARING 4096 4096");
+            Out("FTX_WAITING");
+            Thread.Sleep(20);
+            Out("FTX_PROGRESS 0 4096");
+            Thread.Sleep(15);
+            Out("FTX_PROGRESS 4096 4096");
+            Out("FTX_RECEIPT " + new string('d', 64) + ".fsreceipt");
+            Out("transfer " + new string('e', 32) + " complete");
+            Out("file-sha256 " + new string('f', 64));
+            Out("C:\\in\\holiday photo.jpg -> C:\\out\\holiday photo.jpg (4096 bytes, saved)");
+            Thread.Sleep(30);
+            return 0;
+        }
+
+        private static int SendDirectMulti()
+        {
+            Out("binding outgoing connection to 192.168.49.6");
+            Out("connected to 192.168.49.1:45000");
+            Out("FTX_AUTHENTICATED");
+            Out("FTX_PREPARING 0 6144");
+            Out("FTX_PREPARING 6144 6144");
+            Out("FTX_WAITING");
+            Thread.Sleep(20);
+            Out("FTX_PROGRESS 0 6144");
+            Thread.Sleep(15);
+            Out("FTX_PROGRESS 6144 6144");
+            Out("FTX_RECEIPT " + new string('d', 64) + ".fsreceipt");
+            Out("transfer " + new string('e', 32) + " complete");
+            Out("file-sha256 " + new string('1', 64));
+            Out("file-sha256 " + new string('2', 64));
+            Out("file-sha256 " + new string('3', 64));
+            Out("C:\\in\\one.bin -> C:\\out\\one.bin (1024 bytes, saved)");
+            Out("C:\\in\\two.bin -> C:\\out\\two.bin (2048 bytes, saved)");
+            Out("C:\\in\\three.bin -> C:\\out\\three.bin (3072 bytes, saved)");
+            Thread.Sleep(30);
+            return 0;
+        }
+
         private static int SendDirectPair(string mode)
         {
             string r1 = new string('1', 64) + ".fsreceipt";
@@ -325,13 +375,14 @@ namespace FastShare.Windows.Tests
             return 0;
         }
 
-        private static int ReceiveFullStates()
+        private static int ReceiveFullStates(bool directReceipt)
         {
             Out("listening on 192.168.1.10:9440");
             Thread.Sleep(90);
             Out("accepted 192.168.1.77:51000");
             Thread.Sleep(90);
             Out("identity fingerprint " + new string('a', 64));
+            if (directReceipt) Out("key-exchange X25519MLKEM768");
             Out("FTX_AUTHENTICATED");
             Thread.Sleep(200);
             // Tests may supply one long fake offer path; default stays the short baseline.
@@ -352,7 +403,9 @@ namespace FastShare.Windows.Tests
             Out("FTX_PROGRESS 8388608 8388608");
             Thread.Sleep(80);
             Out("FTX_PROGRESS 8388608 8388608");
+            if (directReceipt) Out("FTX_RECEIPT " + new string('d', 64) + ".fsreceipt");
             Out("transfer " + new string('f', 32) + " complete");
+            if (directReceipt) Out("file-sha256 " + new string('f', 64));
             Thread.Sleep(340);
             Out("C:\\in\\movie.bin -> C:\\out\\movie.bin (8388608 bytes, saved)");
             Thread.Sleep(280);

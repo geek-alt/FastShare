@@ -203,6 +203,7 @@ namespace FastShare.Windows
         private readonly WrapPanel _deviceChipsPanel;
         private readonly Border _transportPanel;
         private readonly RadioButton _wifiTransportButton;
+        private readonly RadioButton _directTransportButton;
         private readonly RadioButton _usbTransportButton;
         private readonly StackPanel _savedDevicePanel;
         private readonly TextBlock _savedDeviceNameText;
@@ -213,8 +214,11 @@ namespace FastShare.Windows
         private readonly StackPanel _receiverIpField;
         private readonly StackPanel _sendUsbPanel;
         private readonly TextBox _usbSendPhonePortBox;
+        private readonly StackPanel _sendDirectPanel;
         private readonly StackPanel _receiveWifiPanel;
         private readonly StackPanel _receiveUsbPanel;
+        private readonly StackPanel _receiveDirectPanel;
+        private readonly StackPanel _savedDeviceAddressPanel;
         private readonly TextBox _usbReceivePcPortBox;
         private readonly TextBox _usbReceivePhonePortBox;
         private readonly StackPanel _manualPinPanel;
@@ -665,7 +669,9 @@ namespace FastShare.Windows
             _deviceChipsPanel = Find<WrapPanel>("DeviceChipsPanel");
             _transportPanel = Find<Border>("TransportPanel");
             _wifiTransportButton = Find<RadioButton>("WifiTransportButton");
+            _directTransportButton = Find<RadioButton>("DirectTransportButton");
             _usbTransportButton = Find<RadioButton>("UsbTransportButton");
+            _savedDeviceAddressPanel = Find<StackPanel>("SavedDeviceAddressPanel");
             _savedDevicePanel = Find<StackPanel>("SavedDevicePanel");
             _savedDeviceNameText = Find<TextBlock>("SavedDeviceNameText");
             _savedDeviceMetaText = Find<TextBlock>("SavedDeviceMetaText");
@@ -674,9 +680,11 @@ namespace FastShare.Windows
             _sendWifiPanel = Find<StackPanel>("SendWifiPanel");
             _receiverIpField = Find<StackPanel>("ReceiverIpField");
             _sendUsbPanel = Find<StackPanel>("SendUsbPanel");
+            _sendDirectPanel = Find<StackPanel>("SendDirectPanel");
             _usbSendPhonePortBox = Find<TextBox>("UsbSendPhonePortBox");
             _receiveWifiPanel = Find<StackPanel>("ReceiveWifiPanel");
             _receiveUsbPanel = Find<StackPanel>("ReceiveUsbPanel");
+            _receiveDirectPanel = Find<StackPanel>("ReceiveDirectPanel");
             _usbReceivePcPortBox = Find<TextBox>("UsbReceivePcPortBox");
             _usbReceivePhonePortBox = Find<TextBox>("UsbReceivePhonePortBox");
             _manualPinPanel = Find<StackPanel>("ManualPinPanel");
@@ -823,6 +831,7 @@ namespace FastShare.Windows
             _confirmDetailsToggle.Checked += OnConfirmDetailsChanged;
             _confirmDetailsToggle.Unchecked += OnConfirmDetailsChanged;
             _wifiTransportButton.Checked += OnTransportChecked;
+            _directTransportButton.Checked += OnTransportChecked;
             _usbTransportButton.Checked += OnTransportChecked;
             _savedDeviceAddressBox.TextChanged += OnSavedDeviceAddressChanged;
             _forgetDeviceButton.Click += OnForgetDeviceClick;
@@ -899,6 +908,7 @@ namespace FastShare.Windows
             AttachPressResponse(_rememberSaveButton);
             AttachPressResponse(_rememberNotNowButton);
             AttachPressResponse(_wifiTransportButton);
+            AttachPressResponse(_directTransportButton);
             AttachPressResponse(_usbTransportButton);
             AttachPressResponse(_advancedToggleButton);
             AttachPressResponse(_moreOptionsToggleButton);
@@ -1270,6 +1280,11 @@ namespace FastShare.Windows
                 Motion.SetFinal(_formContentTransform, TranslateTransform.YProperty, 0.0);
             }
             UpdateInteractionState();
+            if (changed && initialized && fromUser && _transport == TransportKind.Direct && _mode == OperationKind.Receive)
+            {
+                // Explicitly switching to Receive with Wi-Fi Direct already chosen follows the same safe auto-start rule.
+                _ = TryAutoStartDirectReceiveAsync();
+            }
         }
 
         // ---- Devices, connection choice, address edits, remember prompt ----------------
@@ -1472,7 +1487,7 @@ namespace FastShare.Windows
             DeviceProfile device = _deviceStore.Find(_selectedDeviceId);
             if (_selectedDeviceId != null && device == null) _selectedDeviceId = null;
             bool saved = device != null;
-            _manualPinPanel.Visibility = saved ? Visibility.Collapsed : Visibility.Visible;
+            _manualPinPanel.Visibility = (_transport == TransportKind.Direct || saved) ? Visibility.Collapsed : Visibility.Visible;
             _savedDevicePanel.Visibility = saved ? Visibility.Visible : Visibility.Collapsed;
             _suppressAddressChange = true;
             try
@@ -1512,19 +1527,26 @@ namespace FastShare.Windows
                 ApplyTransportUi(false);
                 return;
             }
-            TransportKind next = ReferenceEquals(sender, _usbTransportButton) ? TransportKind.Usb : TransportKind.Wifi;
+            TransportKind next = ReferenceEquals(sender, _usbTransportButton) ? TransportKind.Usb
+                : ReferenceEquals(sender, _directTransportButton) ? TransportKind.Direct : TransportKind.Wifi;
             if (next == _transport) return;
-            if (_offlineMode && next == TransportKind.Usb)
+            if (_offlineMode && next != TransportKind.Wifi)
             {
                 // Offline Wi-Fi is Wi-Fi only; never auto-switch. Put the radio back and explain.
                 ApplyTransportUi(false);
-                SetStatus(StatusKind.Idle, "Offline Wi-Fi", "USB is not used while Offline Wi-Fi is active. Choose Exit above to leave offline mode first.");
+                SetStatus(StatusKind.Idle, "Offline Wi-Fi", "USB and Wi-Fi Direct are not used while Offline Wi-Fi is active. Choose Exit above to leave offline mode first.");
                 return;
             }
             _transport = next;
-            // Choosing USB is only a mode choice. adb is not run until a USB transfer is explicitly confirmed.
+            // Choosing a transport is only a mode choice. adb / Wi-Fi Direct only run on an explicit send or receive.
             ApplyTransportUi(true);
             SetStatus(StatusKind.Idle, "Ready", "");
+            if (next == TransportKind.Direct && _mode == OperationKind.Receive)
+            {
+                // Explicit Direct receive selection with one saved phone: auto-start only when the
+                // paired OS peer is unambiguous and safe; otherwise the named Receive button waits.
+                _ = TryAutoStartDirectReceiveAsync();
+            }
         }
 
         private void ApplyTransportUi(bool fromUser)
@@ -1538,22 +1560,34 @@ namespace FastShare.Windows
             _suppressTransportEvents = true;
             try
             {
-                bool usb = _transport == TransportKind.Usb;
-                _wifiTransportButton.IsChecked = !usb;
-                _usbTransportButton.IsChecked = usb;
+                _wifiTransportButton.IsChecked = _transport == TransportKind.Wifi;
+                _directTransportButton.IsChecked = _transport == TransportKind.Direct;
+                _usbTransportButton.IsChecked = _transport == TransportKind.Usb;
             }
             finally
             {
                 _suppressTransportEvents = false;
             }
             bool usbSelected = _transport == TransportKind.Usb;
+            bool directSelected = _transport == TransportKind.Direct;
+            bool wifiSelected = _transport == TransportKind.Wifi;
             bool send = _mode == OperationKind.Send;
             bool saved = _deviceStore.Find(_selectedDeviceId) != null;
-            _sendWifiPanel.Visibility = usbSelected ? Visibility.Collapsed : Visibility.Visible;
+            _sendWifiPanel.Visibility = wifiSelected ? Visibility.Visible : Visibility.Collapsed;
             _sendUsbPanel.Visibility = usbSelected ? Visibility.Visible : Visibility.Collapsed;
-            _receiveWifiPanel.Visibility = usbSelected ? Visibility.Collapsed : Visibility.Visible;
+            _sendDirectPanel.Visibility = directSelected ? Visibility.Visible : Visibility.Collapsed;
+            _receiveWifiPanel.Visibility = wifiSelected ? Visibility.Visible : Visibility.Collapsed;
             _receiveUsbPanel.Visibility = usbSelected ? Visibility.Visible : Visibility.Collapsed;
-            _receiverIpField.Visibility = (send && !usbSelected && !saved) ? Visibility.Visible : Visibility.Collapsed;
+            _receiveDirectPanel.Visibility = directSelected ? Visibility.Visible : Visibility.Collapsed;
+            _receiverIpField.Visibility = (send && wifiSelected && !saved) ? Visibility.Visible : Visibility.Collapsed;
+            if (_savedDeviceAddressPanel != null) _savedDeviceAddressPanel.Visibility = directSelected ? Visibility.Collapsed : Visibility.Visible;
+            if (_manualPinPanel != null) _manualPinPanel.Visibility = directSelected ? Visibility.Collapsed : (saved ? Visibility.Collapsed : Visibility.Visible);
+            if (directSelected && !send && string.IsNullOrWhiteSpace(_folderPath))
+            {
+                // Direct Receive saves to Downloads\FastShare by default; no folder prompt is required.
+                _folderPath = ResolveDefaultReceiveDestination();
+                UpdateChooserState();
+            }
             _chooserPrivacyNote.Text = send
                 ? "Nothing leaves this PC until you press Send."
                 : "Nothing is saved until you accept.";
@@ -1998,6 +2032,7 @@ namespace FastShare.Windows
             if (_simplePanel == null) return;
             bool send = _mode == OperationKind.Send;
             bool usb = _transport == TransportKind.Usb;
+            bool direct = _transport == TransportKind.Direct;
             _simplePanel.Visibility = _advancedOpen ? Visibility.Collapsed : Visibility.Visible;
             _advancedPanel.Visibility = _advancedOpen ? Visibility.Visible : Visibility.Collapsed;
             // In Advanced the tall technical form must not stretch the drop panel (or pull its trust note away); keep it compact and top-aligned.
@@ -2006,10 +2041,10 @@ namespace FastShare.Windows
             // The saved-phone label row is shown whenever a phone exists; the empty state uses the Pair phone panel alone.
             _simpleSendExtras.Visibility = _deviceStore.Devices.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             if (_emptyPairPanel != null) _emptyPairPanel.MinHeight = (_deviceStore.Devices.Count == 0 && send) ? 256 : 0;
-            _receiveNearbyPanel.Visibility = (!send && !usb && !_offlineMode) ? Visibility.Visible : Visibility.Collapsed;
-            _visibilityPanel.Visibility = (!send && !usb && !_offlineMode) ? Visibility.Visible : Visibility.Collapsed;
+            _receiveNearbyPanel.Visibility = (!send && !usb && !direct && !_offlineMode) ? Visibility.Visible : Visibility.Collapsed;
+            _visibilityPanel.Visibility = (!send && !usb && !direct && !_offlineMode) ? Visibility.Visible : Visibility.Collapsed;
             _visibleCheckBox.IsEnabled = !_offlineMode;
-            _nearbyLabel.Text = (_offlineMode ? "Offline Wi-Fi" : "Saved phones") + (_nearbyHints.Count > 0 ? " \u00b7 ready nearby" : "");
+            _nearbyLabel.Text = (_offlineMode ? "Offline Wi-Fi" : direct ? "Saved phone" : "Saved phones") + (_nearbyHints.Count > 0 && !direct ? " \u00b7 ready nearby" : "");
             UpdatePhoneTipVisibility();
             // Compact pairing tip below the saved phone; the empty state uses the Pair phone panel instead of a second hint.
             if (_phoneTipTitle != null && _simpleHintText != null)
@@ -2020,6 +2055,13 @@ namespace FastShare.Windows
                     _simpleHintText.Text = send
                         ? "On the phone\u2019s hotspot, tap Ready for files, then accept the offer."
                         : "Pick who may send on this network, then start listening. Every file still needs your Accept.";
+                }
+                else if (direct)
+                {
+                    _phoneTipTitle.Text = "Wi-Fi Direct";
+                    _simpleHintText.Text = send
+                        ? "On your phone, open Wi-Fi Direct receive, then accept the offer."
+                        : "On your phone, choose Wi-Fi Direct send to this PC. Every file still waits for your Accept.";
                 }
                 else if (send)
                 {
@@ -2134,7 +2176,10 @@ namespace FastShare.Windows
             bool send = _mode == OperationKind.Send;
             string text;
             string help = null;
-            if (_advancedOpen || _busy || _discovering)
+            bool directMode = _transport == TransportKind.Direct;
+            // First-class Wi-Fi Direct stays one-click even while Advanced is open (the transport
+            // selector lives there); the legacy two-file/group-owner dialog has its own Advanced button.
+            if ((_advancedOpen && !directMode) || _busy || _discovering)
             {
                 text = send ? "Review send" : "Review receive";
             }
@@ -2148,7 +2193,11 @@ namespace FastShare.Windows
                     else
                     {
                         text = "Send to " + selected.Name;
-                        if (IsSimpleDirectSendContext(selected))
+                        if (directMode)
+                        {
+                            help = "Joins " + selected.Name + "'s Wi-Fi Direct connection and sends the selection now. On " + selected.Name + ", accept the offer. No extra review, IP address or LAN fallback.";
+                        }
+                        else if (IsSimpleDirectSendContext(selected))
                         {
                             help = "Sends the selection to " + selected.Name + " now. On " + selected.Name + ", tap Ready for files, then accept. No extra review.";
                         }
@@ -2164,7 +2213,16 @@ namespace FastShare.Windows
                 }
                 else
                 {
-                    if (string.IsNullOrEmpty(_folderPath)) text = "Choose a folder";
+                    if (directMode)
+                    {
+                        if (selected == null) text = "Choose a sender";
+                        else
+                        {
+                            text = "Receive from " + selected.Name;
+                            help = "Joins " + selected.Name + "'s Wi-Fi Direct connection and waits for its offer. Saves to " + EffectiveReceiveDestination() + ". Every file still needs your Accept. No IP address or LAN fallback.";
+                        }
+                    }
+                    else if (string.IsNullOrEmpty(_folderPath)) text = "Choose a folder";
                     else if (selected == null) text = "Choose a sender";
                     else text = "Receive from " + selected.Name;
                 }
@@ -2191,7 +2249,7 @@ namespace FastShare.Windows
         private void UpdatePhoneTipVisibility()
         {
             if (_phoneTipPanel == null) return;
-            bool show = _deviceStore.Devices.Count > 0 && (_mode == OperationKind.Send || _transport == TransportKind.Usb || _offlineMode);
+            bool show = _deviceStore.Devices.Count > 0 && (_mode == OperationKind.Send || _transport == TransportKind.Usb || _transport == TransportKind.Direct || _offlineMode);
             _phoneTipPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             if (_pairAnotherPhoneButton != null) _pairAnotherPhoneButton.Visibility = (show && _mode == OperationKind.Send) ? Visibility.Visible : Visibility.Collapsed;
         }
@@ -2208,11 +2266,12 @@ namespace FastShare.Windows
             _moreOptionsToggleButton.Content = _moreOptionsOpen ? "Hide options" : "More options";
             _moreOptionsToggleButton.IsEnabled = !_busy && !_identityBusy && !_confirmOpen && !_keyOpen && !_pairOpen && !_discovering && !_offerPending && !_offlineDialogOpen && !_closing;
 
-            // Offline entry and route extras only appear where they apply; they stay folded away in Receive, USB and offline mode.
+            // Offline entry and LAN route extras only appear where they apply. The old two-file /
+            // group-owner diagnostic Direct dialog stays available in Advanced only.
             _noRouterButton.Visibility = (wifi && !_offlineMode) ? Visibility.Visible : Visibility.Collapsed;
             _findNearbyButton.Visibility = sendWifi ? Visibility.Visible : Visibility.Collapsed;
             Find<Button>("ChooseFastestButton").Visibility = sendWifi ? Visibility.Visible : Visibility.Collapsed;
-            Find<Button>("DirectSendButton").Visibility = sendWifi ? Visibility.Visible : Visibility.Collapsed;
+            Find<Button>("DirectSendButton").Visibility = (send && _advancedOpen && _transport != TransportKind.Usb && !_offlineMode) ? Visibility.Visible : Visibility.Collapsed;
             UpdateZipUi();
         }
 
@@ -2846,6 +2905,7 @@ namespace FastShare.Windows
                 }
 
                 string removedName = device.Name;
+                _directPeerCache.Remove(DirectPeerResolver.CacheKey(device));
                 _deviceStore.Remove(device.Id);
                 try
                 {
@@ -3612,6 +3672,25 @@ namespace FastShare.Windows
         {
             if (!CanInteractWithForm()) return;
             DeviceProfile selected = _deviceStore.Find(_selectedDeviceId);
+            if (_transport == TransportKind.Direct)
+            {
+                if (_mode == OperationKind.Send)
+                {
+                    if (string.IsNullOrEmpty(_filePath)) { BrowseForFile(); return; }
+                    if (selected == null)
+                    {
+                        SetStatus(StatusKind.Idle, "Choose a phone", _deviceStore.Devices.Count == 0
+                            ? "Tap Pair phone to save your phone first, or choose Wi-Fi Direct after pairing. Nothing connects automatically."
+                            : "Tap a saved phone card above, then choose Send. Nothing connects automatically.");
+                        return;
+                    }
+                    DirectModePick pick = CaptureDirectModePick(selected);
+                    if (pick != null) await StartDirectSimpleSendAsync(pick, selected);
+                    return;
+                }
+                await StartDirectReceiveAsync(false, null);
+                return;
+            }
             if (_mode == OperationKind.Send && selected != null && IsSimpleDirectSendContext(selected))
             {
                 SimpleDirectSendPick pick = CaptureSimpleDirectPick(selected);
@@ -5310,6 +5389,534 @@ namespace FastShare.Windows
             }
         }
 
+        // ---- First-class Wi-Fi Direct (Send and Receive) ---------------------------------
+        // Android always hosts the P2P group in simple mode; this PC joins as client on
+        // DirectSend.Port (45000), validates the link and watches it for the whole guarded
+        // pinned-TLS send or receiver. No LAN address, port or fallback is ever used.
+
+        internal sealed class DirectModePick
+        {
+            internal string FilePath;
+            internal string[] ExtraFiles;
+            internal bool SendFolder;
+            internal string DeviceId;
+            internal string Pin;
+            internal string Name;
+        }
+
+        private DirectModePick CaptureDirectModePick(DeviceProfile device)
+        {
+            if (device == null || _closing || _offlineMode) return null;
+            if (_mode != OperationKind.Send || _transport != TransportKind.Direct) return null;
+            if (string.IsNullOrEmpty(_filePath)) return null;
+            if (_extraFiles != null && _extraFiles.Length == 0) return null;
+            DeviceProfile current = _deviceStore.Find(device.Id);
+            if (current == null || !string.Equals(current.Name, device.Name, StringComparison.Ordinal) ||
+                !string.Equals(current.Pin, device.Pin, StringComparison.OrdinalIgnoreCase)) return null;
+            return new DirectModePick
+            {
+                FilePath = _filePath,
+                ExtraFiles = _extraFiles,
+                SendFolder = _sendFolder,
+                DeviceId = device.Id,
+                Pin = device.Pin,
+                Name = device.Name
+            };
+        }
+
+        private bool IsDirectModePickCurrent(DirectModePick pick)
+        {
+            if (pick == null || _closing || _offlineMode) return false;
+            if (_mode != OperationKind.Send || _transport != TransportKind.Direct) return false;
+            if (!string.Equals(_selectedDeviceId, pick.DeviceId, StringComparison.Ordinal)) return false;
+            if (!string.Equals(_filePath, pick.FilePath, StringComparison.Ordinal)) return false;
+            if (!ReferenceEquals(_extraFiles, pick.ExtraFiles) || _sendFolder != pick.SendFolder) return false;
+            DeviceProfile current = _deviceStore.Find(pick.DeviceId);
+            return current != null && string.Equals(current.Name, pick.Name, StringComparison.Ordinal) &&
+                string.Equals(current.Pin, pick.Pin, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private DirectReviewPeer CachedDirectPeer(DeviceProfile saved)
+        {
+            if (saved == null) return null;
+            DirectReviewPeer peer;
+            return _directPeerCache.TryGetValue(DirectPeerResolver.CacheKey(saved), out peer) ? peer : null;
+        }
+
+        private void RememberDirectPeer(DeviceProfile saved, DirectReviewPeer peer)
+        {
+            if (saved == null || peer == null || string.IsNullOrWhiteSpace(peer.Id)) return;
+            _directPeerCache[DirectPeerResolver.CacheKey(saved)] = peer;
+        }
+
+        private async Task<DirectPeerScan> ScanDirectPeersAsync(bool pairedOnly, CancellationToken token)
+        {
+            if (DirectPeerScanOverride != null)
+            {
+                DirectPeerScan custom = await DirectPeerScanOverride(pairedOnly, token).ConfigureAwait(true);
+                return custom ?? new DirectPeerScan();
+            }
+            if (pairedOnly)
+            {
+                var paired = await DirectSend.Paired(token).ConfigureAwait(true);
+                return new DirectPeerScan { Paired = paired.Select(DirectReviewPeer.FromDevice).ToArray() };
+            }
+            Task<global::Windows.Devices.Enumeration.DeviceInformation[]> nearbyTask = DirectSend.Nearby(token);
+            Task<global::Windows.Devices.Enumeration.DeviceInformation[]> pairedTask = DirectSend.Paired(token);
+            await Task.WhenAll(nearbyTask, pairedTask).ConfigureAwait(true);
+            return new DirectPeerScan
+            {
+                Nearby = nearbyTask.Result.Select(DirectReviewPeer.FromDevice).ToArray(),
+                Paired = pairedTask.Result.Select(DirectReviewPeer.FromDevice).ToArray()
+            };
+        }
+
+        private static async Task<bool> DelayDirectRetryAsync(int milliseconds, CancellationToken token)
+        {
+            try
+            {
+                await Task.Delay(Math.Max(1, milliseconds), token).ConfigureAwait(true);
+                return true;
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+        }
+
+        private Action<string> DirectLinkProgress()
+        {
+            return delegate(string message)
+            {
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    if (!_closing && _busy && _directSendCancel != null)
+                        SetStatus(StatusKind.Working, "Wi-Fi Direct", message);
+                }));
+            };
+        }
+
+        /// <summary>
+        /// Explicit, compact phone picker for first-class Direct when no single exact OS peer
+        /// matches the saved phone (or when several share its name). It never guesses and has
+        /// no two-file or group-owner diagnostic controls (those stay in Advanced).
+        /// </summary>
+        internal DirectReviewPeer ShowDirectPeerPicker(string savedName, OperationKind kind, DirectReviewPeer[] records)
+        {
+            if (records == null || records.Length == 0) return null;
+            bool send = kind == OperationKind.Send;
+            var panel = new StackPanel { Margin = new Thickness(22) };
+            var dialog = new Window
+            {
+                Owner = this, Title = "Choose Wi-Fi Direct phone", Content = panel,
+                Width = 480, SizeToContent = SizeToContent.Height,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize
+            };
+            panel.Children.Add(new TextBlock
+            {
+                Text = (send ? "Send to " : "Receive from ") + savedName + "?", FontSize = 20,
+                TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold
+            });
+            panel.Children.Add(new TextBlock
+            {
+                Text = "Choose the exact phone to use. FastShare found no single exact match for the saved phone, so it never guesses. No LAN fallback is used.",
+                Margin = new Thickness(0, 10, 0, 10), TextWrapping = TextWrapping.Wrap
+            });
+            var picker = new ListBox { MinHeight = 42, MaxHeight = 190, FontSize = 15, SelectedIndex = -1 };
+            AutomationProperties.SetAutomationId(picker, "DirectPickerList");
+            picker.ItemsSource = records.Select(d => d.Name + (d.IsPaired ? "  -  Paired" : "  -  Nearby")).ToArray();
+            panel.Children.Add(picker);
+            panel.Children.Add(new TextBlock
+            {
+                Text = "Only the phone you select is used. Windows can still ask to pair an unpaired phone. FastShare checks the access point, VPN, routes and TCP connections locally; no router or network setting is changed.",
+                Margin = new Thickness(0, 12, 0, 14), TextWrapping = TextWrapping.Wrap
+            });
+            var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            var cancel = new Button { Content = "Cancel", IsCancel = true, Padding = new Thickness(16, 7, 16, 7) };
+            AutomationProperties.SetAutomationId(cancel, "DirectPickerCancelButton");
+            cancel.Click += delegate { dialog.DialogResult = false; };
+            var approve = new Button
+            {
+                Content = send ? "Send" : "Receive", IsEnabled = false, Margin = new Thickness(10, 0, 0, 0),
+                Padding = new Thickness(16, 7, 16, 7)
+            };
+            AutomationProperties.SetAutomationId(approve, "DirectPickerApproveButton");
+            picker.SelectionChanged += delegate
+            {
+                approve.IsEnabled = picker.SelectedIndex >= 0 && picker.SelectedIndex < records.Length;
+            };
+            approve.Click += delegate { dialog.DialogResult = true; };
+            row.Children.Add(cancel); row.Children.Add(approve); panel.Children.Add(row);
+            if (dialog.ShowDialog() != true || picker.SelectedIndex < 0 || picker.SelectedIndex >= records.Length) return null;
+            return records[picker.SelectedIndex];
+        }
+
+        /// <summary>Joins the intended phone through WinRT (or the test seam) and returns the validated link request.</summary>
+        private async Task<TransferRequest> ConnectDirectPeerAsync(DirectReviewPeer peer, bool alreadyPaired, OperationKind kind,
+            string pin, string destination, DirectSend link, Action<string> progress, CancellationToken token, bool pairedRecordVerified)
+        {
+            if (peer == null || string.IsNullOrWhiteSpace(peer.Id))
+                throw new IOException("The selected phone is no longer available.");
+            if (DirectConnectOverride != null)
+                return await DirectConnectOverride(peer, alreadyPaired, kind, pin, destination, token).ConfigureAwait(true);
+            if (peer.Device == null) throw new IOException("The selected phone is no longer available.");
+            return await Task.Run(delegate
+            {
+                return kind == OperationKind.Send
+                    ? link.ConnectDirectSendAsync(peer.Device, alreadyPaired, Dispatcher, pin, progress, token, pairedRecordVerified)
+                    : link.ConnectDirectReceiveAsync(peer.Device, alreadyPaired, Dispatcher, pin, destination, progress, token, pairedRecordVerified);
+            }).ConfigureAwait(true);
+        }
+
+        private async Task TryAutoStartDirectReceiveAsync()
+        {
+            if (!CanInteractWithForm()) return;
+            if (_mode != OperationKind.Receive || _transport != TransportKind.Direct || _offlineMode || _closing) return;
+            if (_directLab != null || _directSendCancel != null) return;
+            if (_deviceStore.Devices.Count != 1) return;
+            DeviceProfile only = _deviceStore.Devices[0];
+            if (only == null || !string.Equals(_selectedDeviceId, only.Id, StringComparison.Ordinal)) return;
+            await StartDirectReceiveAsync(true, null);
+        }
+
+        /// <summary>
+        /// First-class Direct send: selection, saved phone, then one click. A unique exact OS
+        /// peer (or the peer already approved for this saved phone in this session) is used
+        /// directly; otherwise the compact explicit picker is shown. Android hosts the group;
+        /// Windows joins via DirectSend, validates and watches the link, then runs the guarded
+        /// pinned TLS send. Never asks for an IP address, port or diagnostic choice.
+        /// </summary>
+        private async Task StartDirectSimpleSendAsync(DirectModePick pick, DeviceProfile device)
+        {
+            if (!IsDirectModePickCurrent(pick)) return;
+            string filePath = pick.FilePath;
+            string[] extraFiles = pick.ExtraFiles == null ? null : (string[])pick.ExtraFiles.Clone();
+            bool folder = pick.SendFolder;
+            long totalBytes;
+            string selectionError;
+            if (!DirectSend.TryValidateDirectSelection(filePath, extraFiles, folder, out totalBytes, out selectionError))
+            {
+                SetStatus(StatusKind.Warning, "Check the selected files", selectionError + " Nothing was sent.");
+                return;
+            }
+            _busy = true;
+            _cancelRequested = false;
+            _attemptUserCancelled = false;
+            _directStopReason = null;
+            _directSetupSeconds = 0;
+            _directSendRoute = ShareRoute.AndroidDirect;
+            _directLength = totalBytes;
+            _directSecondLength = 0;
+            CancellationTokenSource cancellation = new CancellationTokenSource();
+            _directSendCancel = cancellation;
+            CancellationToken token = cancellation.Token;
+            UpdateInteractionState();
+            Stopwatch setup = new Stopwatch();
+            DirectSend link = null;
+            bool usedCachedPeer = false;
+            try
+            {
+                SetStatus(StatusKind.Working, "Wi-Fi Direct", "Looking for " + device.Name + "...");
+                // A peer already resolved or explicitly chosen for this saved phone in this session
+                // is reused directly: no repeated 8-15 s OS listing or phone-selection prompt.
+                DirectReviewPeer cachedPeer = CachedDirectPeer(device);
+                DirectReviewPeer peer = cachedPeer;
+                usedCachedPeer = cachedPeer != null;
+                if (peer == null)
+                {
+                    DirectPeerScan scan;
+                    using (CancellationTokenSource scanLimit = CancellationTokenSource.CreateLinkedTokenSource(token))
+                    {
+                        scanLimit.CancelAfter(TimeSpan.FromSeconds(30));
+                        try { scan = await ScanDirectPeersAsync(false, scanLimit.Token).ConfigureAwait(true); }
+                        catch (OperationCanceledException) { if (token.IsCancellationRequested) throw; scan = new DirectPeerScan(); }
+                        catch (Exception) { if (token.IsCancellationRequested) throw; scan = new DirectPeerScan(); }
+                    }
+                    token.ThrowIfCancellationRequested();
+                    peer = DirectPeerResolver.Resolve(scan, null, device.Name);
+                    if (peer == null)
+                    {
+                        List<DirectReviewPeer> listed = DirectPeerResolver.All(scan);
+                        if (listed.Count == 0)
+                            throw new IOException("No phone found. On " + device.Name + ", open FastShare, choose Wi-Fi Direct, then try again. No LAN fallback was attempted.");
+                        peer = ShowDirectPeerPicker(device.Name, OperationKind.Send, listed.ToArray());
+                        if (peer == null)
+                        {
+                            SetStatus(StatusKind.Idle, "Cancelled", "No file was sent.");
+                            return;
+                        }
+                    }
+                }
+                RememberDirectPeer(device, peer);
+                if (!IsDirectModePickCurrent(pick))
+                {
+                    SetStatus(StatusKind.Idle, "Cancelled", "The selection changed before Wi-Fi Direct started. Nothing was sent.");
+                    return;
+                }
+                if (!DirectSend.TryValidateDirectSelection(filePath, extraFiles, folder, out totalBytes, out selectionError))
+                    throw new IOException(selectionError + " Nothing was sent.");
+                _directLength = totalBytes;
+                link = DirectConnectOverride != null ? new DirectSend(false) : new DirectSend();
+                setup.Start();
+                SetStatus(StatusKind.Working, "Connecting via Wi-Fi Direct", "Joining " + device.Name + "'s Wi-Fi Direct connection. Accept the connection on your phone if asked. Checking the Direct adapter and route...");
+                // The paired peer came from the fresh OS listing (or the session choice); WinRT still verifies
+                // the device's pairing state when joining, without repeating the slow paired FindAllAsync lookup.
+                TransferRequest request = await ConnectDirectPeerAsync(peer, peer.IsPaired, OperationKind.Send, device.Pin, null, link,
+                    DirectConnectOverride == null ? DirectLinkProgress() : null, token, peer.IsPaired).ConfigureAwait(true);
+                setup.Stop();
+                token.ThrowIfCancellationRequested();
+                if (_closing || _cancelRequested) return;
+                request.Kind = OperationKind.Send;
+                request.Transport = TransportKind.Direct;
+                request.PeerPin = device.Pin;
+                request.FilePath = filePath;
+                request.SendFolder = folder;
+                request.ExtraFiles = extraFiles;
+                request.DirectReuse = false;
+                TransferRequest normalized;
+                string normalizeError;
+                if (!FastShareValidation.TryNormalizeRequest(request, out normalized, out normalizeError))
+                    throw new IOException(normalizeError + " Nothing was sent.");
+                SetStatus(StatusKind.Working, "Wi-Fi Direct ready", "Direct link and OS route verified. Starting the pinned TLS send; accept the offer on " + device.Name + ".");
+                _directSetupSeconds = setup.Elapsed.TotalSeconds;
+                _directSend = link;
+                DirectSend owned = link;
+                link = null;
+                try { await RunTransferAsync(normalized); }
+                finally
+                {
+                    if (ReferenceEquals(_directSend, owned)) _directSend = null;
+                    owned.Dispose();
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                if (!_closing) SetStatus(StatusKind.Warning, "Cancelled", "Wi-Fi Direct send was stopped before it finished. No LAN fallback was attempted.");
+            }
+            catch (Exception failure)
+            {
+                if (usedCachedPeer && !_closing && !_cancelRequested)
+                    _directPeerCache.Remove(DirectPeerResolver.CacheKey(device));
+                if (!_closing) SetStatus(StatusKind.Warning, _cancelRequested ? "Cancelled" : "Wi-Fi Direct stopped",
+                    failure is IOException ? failure.Message : "Windows could not complete Wi-Fi Direct send. No LAN fallback was attempted.");
+            }
+            finally
+            {
+                if (link != null) { try { link.Dispose(); } catch (Exception) { } }
+                if (ReferenceEquals(_directSendCancel, cancellation)) _directSendCancel = null;
+                _directSend = null;
+                _directSendRoute = null;
+                _directSetupSeconds = 0;
+                if (!_closing && _busy) FinishRun();
+            }
+        }
+
+        /// <summary>
+        /// First-class Direct receive: joins the Android-hosted group on port 45000 and runs the
+        /// regular guarded offline receiver bound to this PC's exact Direct IP, prefix and exact
+        /// phone peer IP. If the phone has not started hosting yet (Windows started Receive
+        /// before the phone tapped Send), the PC waits boundedly and cancellably for the intended
+        /// phone to be ready, then joins. Every offer still needs Accept/Decline.
+        /// </summary>
+        private async Task StartDirectReceiveAsync(bool autoStart, DirectReviewPeer initialPeer)
+        {
+            if (!CanInteractWithForm() || _mode != OperationKind.Receive || _transport != TransportKind.Direct || _offlineMode ||
+                _directLab != null || _directSendCancel != null) return;
+            DeviceProfile saved = _deviceStore.Find(_selectedDeviceId);
+            if (saved == null)
+            {
+                if (!autoStart)
+                {
+                    SetStatus(StatusKind.Idle, "Choose a sender", _deviceStore.Devices.Count == 0
+                        ? "Tap Pair phone to save your phone first, then choose Wi-Fi Direct. Nothing starts automatically."
+                        : "Tap a saved phone card above, then choose Receive. Nothing starts automatically.");
+                }
+                return;
+            }
+            string destination = EffectiveReceiveDestination();
+            try { Directory.CreateDirectory(destination); }
+            catch (Exception)
+            {
+                if (!autoStart)
+                    SetStatus(StatusKind.Error, "Could not prepare the save folder", "FastShare could not create " + destination + ". Choose a folder with the folder picker or check access, then try again. Nothing was started.");
+                return;
+            }
+            if (!autoStart && string.IsNullOrWhiteSpace(_folderPath))
+            {
+                _folderPath = destination;
+                UpdateChooserState();
+            }
+            _busy = true;
+            _cancelRequested = false;
+            _attemptUserCancelled = false;
+            _directStopReason = null;
+            _directSetupSeconds = 0;
+            _directSendRoute = ShareRoute.AndroidDirect;
+            CancellationTokenSource cancellation = new CancellationTokenSource();
+            _directSendCancel = cancellation;
+            _activePeerPin = saved.Pin;
+            UpdateInteractionState();
+            Stopwatch clock = Stopwatch.StartNew();
+            double readySeconds = Math.Max(0.05, DirectReadyTimeoutSecondsOverride ?? DirectReadyWaitSeconds);
+            int retryDelayMs = Math.Max(1, DirectReadyRetryDelayMsOverride ?? 750);
+            int attemptSeconds = Math.Max(1, DirectConnectAttemptSecondsOverride ?? DirectConnectAttemptSecondsDefault);
+            DirectSend link = null;
+            bool autoQuiet = false;
+            try
+            {
+                SetStatus(StatusKind.Working, "Wi-Fi Direct", "Looking for " + saved.Name + "...");
+                DirectReviewPeer peer = initialPeer ?? CachedDirectPeer(saved);
+                if (autoStart && peer != null && !peer.IsPaired) { autoQuiet = true; return; }
+                DirectPeerScan scan = new DirectPeerScan();
+                if (peer == null)
+                {
+                    using (CancellationTokenSource scanLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token))
+                    {
+                        // OS paired listings can take 8-15 seconds; keep the listing bounded and cancellable.
+                        scanLimit.CancelAfter(TimeSpan.FromSeconds(Math.Max(0.05, Math.Min(readySeconds, 45.0))));
+                        try { scan = await ScanDirectPeersAsync(autoStart, scanLimit.Token).ConfigureAwait(true); }
+                        catch (OperationCanceledException) { if (cancellation.Token.IsCancellationRequested) throw; scan = new DirectPeerScan(); }
+                        catch (Exception) { if (cancellation.Token.IsCancellationRequested) throw; scan = new DirectPeerScan(); }
+                    }
+                    DirectReviewPeer resolved = DirectPeerResolver.Resolve(scan, null, saved.Name);
+                    if (resolved != null)
+                    {
+                        if (autoStart && !resolved.IsPaired) { autoQuiet = true; return; }
+                        peer = resolved;
+                        RememberDirectPeer(saved, peer);
+                    }
+                }
+                if (peer == null && autoStart) { autoQuiet = true; return; }
+                // Explicit receive waits for the phone to appear, or shows the compact picker when
+                // candidates are present but none is an unambiguous exact match.
+                while (peer == null)
+                {
+                    cancellation.Token.ThrowIfCancellationRequested();
+                    if (clock.Elapsed.TotalSeconds >= readySeconds)
+                        throw new IOException("Timed out waiting for " + saved.Name + " to be ready for Wi-Fi Direct. On " + saved.Name + ", open FastShare and choose Wi-Fi Direct send to this PC, then try again. No LAN fallback was attempted.");
+                    List<DirectReviewPeer> listed = DirectPeerResolver.All(scan);
+                    if (listed.Count > 0)
+                    {
+                        DirectReviewPeer picked = ShowDirectPeerPicker(saved.Name, OperationKind.Receive, listed.ToArray());
+                        if (picked == null)
+                        {
+                            SetStatus(StatusKind.Idle, "Cancelled", "No phone was selected. Nothing was started.");
+                            return;
+                        }
+                        peer = picked;
+                        RememberDirectPeer(saved, peer);
+                        break;
+                    }
+                    SetStatus(StatusKind.Working, "Wi-Fi Direct", "Waiting for " + saved.Name + " to be ready. On " + saved.Name + ", open FastShare and choose Wi-Fi Direct send to this PC. This PC keeps waiting and will join automatically.");
+                    int rescanDelayMs = (int)Math.Max(1.0, Math.Min(1000.0, (readySeconds - clock.Elapsed.TotalSeconds) * 1000.0));
+                    if (!await DelayDirectRetryAsync(rescanDelayMs, cancellation.Token).ConfigureAwait(true))
+                        throw new OperationCanceledException(cancellation.Token);
+                    using (CancellationTokenSource scanLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token))
+                    {
+                        scanLimit.CancelAfter(TimeSpan.FromSeconds(Math.Max(0.05, Math.Min(20.0, readySeconds - clock.Elapsed.TotalSeconds))));
+                        try { scan = await ScanDirectPeersAsync(false, scanLimit.Token).ConfigureAwait(true); }
+                        catch (OperationCanceledException) { if (cancellation.Token.IsCancellationRequested) throw; scan = new DirectPeerScan(); }
+                        catch (Exception) { if (cancellation.Token.IsCancellationRequested) throw; scan = new DirectPeerScan(); }
+                    }
+                    DirectReviewPeer next = DirectPeerResolver.Resolve(scan, CachedDirectPeer(saved), saved.Name);
+                    if (next != null)
+                    {
+                        peer = next;
+                        RememberDirectPeer(saved, peer);
+                    }
+                }
+                // Bounded, cancellable wait for the intended phone to become ready, then join.
+                TransferRequest request = null;
+                int attempt = 0;
+                string lastFailure = null;
+                while (request == null)
+                {
+                    cancellation.Token.ThrowIfCancellationRequested();
+                    if (clock.Elapsed.TotalSeconds >= readySeconds)
+                    {
+                        throw new IOException(lastFailure != null
+                            ? "Timed out waiting for " + saved.Name + " to be ready for Wi-Fi Direct (" + lastFailure + "). On " + saved.Name + ", open FastShare and choose Wi-Fi Direct send to this PC, then try again. No LAN fallback was attempted."
+                            : "Timed out waiting for " + saved.Name + " to be ready for Wi-Fi Direct. On " + saved.Name + ", open FastShare and choose Wi-Fi Direct send to this PC, then try again. No LAN fallback was attempted.");
+                    }
+                    if (link != null) { try { link.Dispose(); } catch (Exception) { } link = null; }
+                    link = DirectConnectOverride != null ? new DirectSend(false) : new DirectSend();
+                    // A paired peer came from the fresh OS listing (or the session choice); the WinRT
+                    // join still checks Pairing.IsPaired, and skipping the repeated list lookup avoids
+                    // 8-15 s FindAllAsync delays and false "pairing gone" failures while the phone boots its group.
+                    bool verifiedRecord = peer.IsPaired;
+                    double remainingMs = (readySeconds - clock.Elapsed.TotalSeconds) * 1000.0;
+                    int attemptLimitMs = (int)Math.Max(1.0, Math.Min(attemptSeconds * 1000.0, remainingMs));
+                    using (CancellationTokenSource attemptLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token))
+                    {
+                        attemptLimit.CancelAfter(TimeSpan.FromMilliseconds(attemptLimitMs));
+                        try
+                        {
+                            request = await ConnectDirectPeerAsync(peer, peer.IsPaired, OperationKind.Receive, saved.Pin, destination, link,
+                                DirectConnectOverride == null ? DirectLinkProgress() : null, attemptLimit.Token, verifiedRecord).ConfigureAwait(true);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            if (cancellation.Token.IsCancellationRequested) throw;
+                            lastFailure = "the phone is not ready yet";
+                        }
+                        catch (IOException failure)
+                        {
+                            if (cancellation.Token.IsCancellationRequested) throw;
+                            // Only an already-paired phone that is not hosting yet is retried;
+                            // pairing failures or a lost pairing fail closed without another prompt.
+                            if (!peer.IsPaired || !DirectPeerResolver.IsRetryableReceiveFailure(failure.Message)) throw;
+                            lastFailure = failure.Message;
+                        }
+                    }
+                    attempt++;
+                    if (request != null) break;
+                    SetStatus(StatusKind.Working, "Wi-Fi Direct", "Waiting for " + saved.Name + " to be ready. On " + saved.Name + ", open FastShare and choose Wi-Fi Direct send to this PC. This PC keeps waiting and will join automatically.");
+                    if (!await DelayDirectRetryAsync(retryDelayMs, cancellation.Token).ConfigureAwait(true))
+                        throw new OperationCanceledException(cancellation.Token);
+                }
+                cancellation.Token.ThrowIfCancellationRequested();
+                if (_closing || _cancelRequested) return;
+                request.Kind = OperationKind.Receive;
+                request.Transport = TransportKind.Direct;
+                request.PeerPin = saved.Pin;
+                request.DestinationDirectory = destination;
+                request.RequirePeerIp = true;
+                TransferRequest normalized;
+                string normalizeError;
+                if (!FastShareValidation.TryNormalizeRequest(request, out normalized, out normalizeError))
+                    throw new IOException(normalizeError + " Nothing was started.");
+                _directSetupSeconds = clock.Elapsed.TotalSeconds;
+                _directSend = link;
+                DirectSend owned = link;
+                link = null;
+                try { await RunTransferAsync(normalized); }
+                finally
+                {
+                    if (ReferenceEquals(_directSend, owned)) _directSend = null;
+                    owned.Dispose();
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                if (!_closing) SetStatus(StatusKind.Warning, "Cancelled", "Wi-Fi Direct receive was stopped before it finished. No LAN fallback was attempted.");
+            }
+            catch (Exception failure)
+            {
+                if (!_closing) SetStatus(StatusKind.Warning, _cancelRequested ? "Cancelled" : "Wi-Fi Direct stopped",
+                    failure is IOException ? failure.Message : "Windows could not complete Wi-Fi Direct receive. No LAN fallback was attempted.");
+            }
+            finally
+            {
+                if (link != null) { try { link.Dispose(); } catch (Exception) { } }
+                if (ReferenceEquals(_directSendCancel, cancellation)) _directSendCancel = null;
+                _directSend = null;
+                _directSendRoute = null;
+                _directSetupSeconds = 0;
+                if (!_closing && _busy) FinishRun();
+                if (autoQuiet && !_closing) SetStatus(StatusKind.Idle, "Ready", "");
+            }
+        }
+
         private CancellationTokenSource _directSendCancel;
         private DirectSend _directSend;
         private long _directLength;
@@ -5317,6 +5924,20 @@ namespace FastShare.Windows
         private DirectSend.Timing _directTiming;
         private Stopwatch _directClock;
         private string _directStopReason;
+        private readonly Dictionary<string, DirectReviewPeer> _directPeerCache = new Dictionary<string, DirectReviewPeer>(StringComparer.Ordinal);
+        private const double DirectReadyWaitSeconds = 120.0;
+        private const int DirectConnectAttemptSecondsDefault = 75;
+
+        /// <summary>Test seam: replace the OS Wi-Fi Direct endpoint listing (pairedOnly for auto-start).</summary>
+        internal Func<bool, CancellationToken, Task<DirectPeerScan>> DirectPeerScanOverride { get; set; }
+        /// <summary>Test seam: replace the WinRT link join for first-class Direct send/receive.</summary>
+        internal Func<DirectReviewPeer, bool, OperationKind, string, string, CancellationToken, Task<TransferRequest>> DirectConnectOverride { get; set; }
+        /// <summary>Test seam: shorten the bounded wait for a not-yet-ready Android host.</summary>
+        internal double? DirectReadyTimeoutSecondsOverride { get; set; }
+        internal int? DirectReadyRetryDelayMsOverride { get; set; }
+        internal int? DirectConnectAttemptSecondsOverride { get; set; }
+        internal TransportKind CurrentTransportValue { get { return _transport; } }
+        internal int DirectPeerCacheCount { get { return _directPeerCache.Count; } }
 
         private async void OnDirectSend(object sender, RoutedEventArgs e)
         {
@@ -5501,7 +6122,8 @@ namespace FastShare.Windows
         {
             if (!CanInteractWithForm() || _directSendCancel != null || _directCheck != null) return;
             var saved = _deviceStore.Find(_selectedDeviceId);
-            if (!IsNormalWiFi || _mode != OperationKind.Send || saved == null || _directLab != null) {
+            if (!(!_offlineMode && (_transport == TransportKind.Wifi || _transport == TransportKind.Direct)) ||
+                _mode != OperationKind.Send || saved == null || _directLab != null) {
                 SetStatus(StatusKind.Warning, "Choose a saved phone", "Use Send over Wi-Fi, select a saved FastShare phone and close any Direct diagnostic session.");
                 return;
             }
@@ -5510,7 +6132,8 @@ namespace FastShare.Windows
                 string selectedPin = saved.Pin;
                 string chosen = PickSingleFileForDirectSend();
                 if (string.IsNullOrEmpty(chosen)) return;
-                if (!CanInteractWithForm() || _closing || _cancelRequested || !IsNormalWiFi || _mode != OperationKind.Send ||
+                if (!CanInteractWithForm() || _closing || _cancelRequested || _offlineMode ||
+                    (_transport != TransportKind.Wifi && _transport != TransportKind.Direct) || _mode != OperationKind.Send ||
                     _directLab != null || _directSendCancel != null || _directCheck != null) {
                     if (!_closing && !_cancelRequested)
                         SetStatus(StatusKind.Idle, "Cancelled", "No file selected. Nothing was sent.");
@@ -5623,6 +6246,8 @@ namespace FastShare.Windows
                     using (var link = new DirectSend()) {
                         var request = await Task.Run(() => link.Connect(selected.Device, paired, dispatcher, pin, path, groupOwnerMode,
                             progress, cancellation.Token, allowDiagnosticRepair, pair ? new string[] { secondPath } : null));
+                        // Only this explicit Advanced diagnostic flow may request the legacy two-file reuse.
+                        request.DirectReuse = pair;
                         linkAttemptStarted = false;
                         cancellation.Token.ThrowIfCancellationRequested();
                         if (_closing || _cancelRequested) return;
@@ -5655,7 +6280,7 @@ namespace FastShare.Windows
         {
             var link = _directSend;
             var consent = _directSendCancel.Token;
-            bool pair = request.Kind == OperationKind.Send && request.DirectStream &&
+            bool pair = request.Kind == OperationKind.Send && request.DirectReuse &&
                 request.ExtraFiles != null && request.ExtraFiles.Length == 1;
             if (pair)
             {
@@ -5713,7 +6338,7 @@ namespace FastShare.Windows
                             if (timing.Rate > 0) result.Detail += string.Format(CultureInfo.InvariantCulture,
                                 " Second-file data progress: {0:F2} MB/s.", timing.Rate);
                             DirectSend.Record(_directSecondLength, secondSeconds, timing);
-                        } else {
+                        } else if (request.Kind == OperationKind.Send) {
                             double seconds = elapsed.Elapsed.TotalSeconds;
                             result.Detail += string.Format(CultureInfo.InvariantCulture,
                                 "\nWi-Fi Direct: {0:N0} bytes in {1:F3} s · {2:F2} MB/s including preparation, approval and verification.",
@@ -5797,7 +6422,7 @@ namespace FastShare.Windows
                     bool singleFileSend = request.Kind == OperationKind.Send && !request.SendFolder &&
                         (request.ExtraFiles == null || request.ExtraFiles.Length == 0);
                     ShareRoute? attemptRoute = null;
-                    if (singleFileSend && request.Transport == TransportKind.Wifi &&
+                    if (singleFileSend && (request.Transport == TransportKind.Wifi || request.Transport == TransportKind.Direct) &&
                         (!request.Offline || request.DirectStream) &&
                         _deviceStore.Find(_selectedDeviceId)?.Pin == request.PeerPin)
                     {
@@ -6156,7 +6781,7 @@ namespace FastShare.Windows
 
                 session = start.Session;
                 ProcessOutcome outcome = await session.ReadAsync(parser, OnEngineEventFromPump);
-                bool directPair = request.Kind == OperationKind.Send && request.DirectStream &&
+                bool directPair = request.Kind == OperationKind.Send && request.DirectReuse &&
                     request.ExtraFiles != null && request.ExtraFiles.Length == 1;
                 if (directPair) {
                     long firstBytes = _directLength;
@@ -6384,6 +7009,12 @@ namespace FastShare.Windows
                 case EngineEventKind.Listening:
                     if (_stage >= TransferStage.Authenticated) return;
                     _stage = TransferStage.Listening;
+                    if (_transport == TransportKind.Direct)
+                    {
+                        SetWorkingFrame("Wi-Fi Direct connected", "Waiting for the phone to send files. You can accept or decline the offer here.", 0.0, false);
+                        UpdateReceiveNearbyUi();
+                        break;
+                    }
                     string listeningDetail;
                     if (_activeAdvertise)
                     {
@@ -6493,7 +7124,6 @@ namespace FastShare.Windows
             }
             if (!_busy || _cancelRequested) return;
             _attemptUserCancelled = true;
-            if (_directSendCancel != null) _directSendCancel.Cancel();
             if (_transferScene != null) _transferScene.Hide();
             if (_transferPercentBig != null) _transferPercentBig.Visibility = Visibility.Collapsed;
             if (_offerPending)
@@ -6513,7 +7143,12 @@ namespace FastShare.Windows
                 session = _session;
             }
             UpdateInteractionState();
-            SetStatus(StatusKind.Working, "Cancelling...", "Stopping ftx.exe and waiting for it to exit. Any owned USB mapping is removed next.");
+            SetStatus(StatusKind.Working, "Cancelling...", _transport == TransportKind.Direct
+                ? "Stopping the Wi-Fi Direct receive and closing the link. No LAN fallback is attempted."
+                : "Stopping ftx.exe and waiting for it to exit. Any owned USB mapping is removed next.");
+            // Cancel the Direct wait/link after the status is set: cancellation can complete the
+            // flow (and set its final Cancelled/Cleanup status) before Cancel returns.
+            if (_directSendCancel != null) _directSendCancel.Cancel();
             if (session != null)
             {
                 session.Cancel();

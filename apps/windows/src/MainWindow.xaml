@@ -364,7 +364,7 @@
     <Style x:Key="TransportSegment" TargetType="RadioButton">
       <Setter Property="Foreground" Value="{DynamicResource C_536380}"/>
       <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="FontSize" Value="12.5"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
       <Setter Property="MinHeight" Value="34"/>
       <Setter Property="Cursor" Value="Hand"/>
@@ -372,7 +372,7 @@
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="RadioButton">
-            <Border x:Name="Chrome" Background="{TemplateBinding Background}" CornerRadius="8" Padding="10,6" SnapsToDevicePixels="True">
+            <Border x:Name="Chrome" Background="{TemplateBinding Background}" CornerRadius="8" Padding="8,5" SnapsToDevicePixels="True">
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
             </Border>
             <ControlTemplate.Triggers>
@@ -979,7 +979,13 @@
       </Grid.RowDefinitions>
 
       <!-- Shared mode switch: one calm control above the two steps -->
-      <Border x:Name="ModePanel" Grid.Row="0" HorizontalAlignment="Left" Width="304" Background="{DynamicResource C_E9EEF9}" CornerRadius="14" Padding="4">
+      <Grid Grid.Row="0" x:Name="SharingControls">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+      <Grid HorizontalAlignment="Stretch">
+      <Border x:Name="ModePanel" MaxWidth="304" HorizontalAlignment="Left" Width="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=Grid}}" Background="{DynamicResource C_E9EEF9}" CornerRadius="14" Padding="4">
         <Grid x:Name="ModeTrackGrid">
           <Border x:Name="ModePill" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1.2" CornerRadius="12" HorizontalAlignment="Left" VerticalAlignment="Stretch" Width="0" IsHitTestVisible="False" Panel.ZIndex="0">
             <Border.RenderTransform>
@@ -1010,6 +1016,42 @@
           </Grid>
         </Grid>
       </Border>
+
+      </Grid>
+          <Border x:Name="TransportPanel" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="12,0,0,0" Background="{DynamicResource C_E9EEF9}" CornerRadius="11" Padding="3">
+            <Grid x:Name="TransportTrackGrid">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <RadioButton Grid.Column="0" x:Name="WifiTransportButton" GroupName="TransportChoice" Style="{StaticResource TransportSegment}" IsChecked="True" AutomationProperties.Name="Wi-Fi connection" AutomationProperties.HelpText="Send or receive over the trusted Wi-Fi LAN using explicit IPv4 addresses." ToolTip="Send or receive over the trusted Wi-Fi LAN.">
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                <Canvas Width="15" Height="14" Margin="0,0,5,0" VerticalAlignment="Center">
+                  <Path Data="M1.5,5 C5,2 10,2 13.5,5 M4,8 C6.2,6.1 8.8,6.1 11,8 M6.5,10.8 C7.1,10.3 7.9,10.3 8.5,10.8" Stroke="{DynamicResource C_2656E8}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                </Canvas>
+                <TextBlock Text="Wi-Fi" VerticalAlignment="Center"/>
+              </StackPanel>
+            </RadioButton>
+            <RadioButton Grid.Column="1" x:Name="DirectTransportButton" GroupName="TransportChoice" Style="{StaticResource TransportSegment}" AutomationProperties.Name="Wi-Fi Direct connection" AutomationProperties.HelpText="Send or receive over a direct Wi-Fi connection to one saved phone. The phone hosts Wi-Fi Direct; this PC joins on port 45000. No router, IP address or LAN fallback." ToolTip="Send or receive over Wi-Fi Direct to one saved phone. The phone hosts the connection.">
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                <Canvas Width="15" Height="14" Margin="0,0,5,0" VerticalAlignment="Center">
+                  <Path Data="M1.5,5 C5,2 10,2 13.5,5 M4,8 C6.2,6.1 8.8,6.1 11,8 M7.5,10.8 A1,1 0 1 1 6.6,10.8 M8.5,10.8 A1,1 0 1 1 9.4,10.8 M6.2,11.5 L9.8,11.5" Stroke="{DynamicResource C_2656E8}" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                </Canvas>
+                <TextBlock Text="Wi-Fi Direct" VerticalAlignment="Center"/>
+              </StackPanel>
+            </RadioButton>
+            <RadioButton Grid.Column="2" x:Name="UsbTransportButton" GroupName="TransportChoice" Style="{StaticResource TransportSegment}" AutomationProperties.Name="USB cable connection" AutomationProperties.HelpText="Send or receive over one authorized USB ADB phone on loopback. No Wi-Fi is used." ToolTip="Send or receive over one authorized USB phone. No Wi-Fi is used.">
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                <Canvas Width="15" Height="14" Margin="0,0,5,0" VerticalAlignment="Center">
+                  <Path Data="M3,1.5 L3,8.5 C3,10 4.2,11 5.8,11 L10.5,11 M7.5,3 L10.5,3 L10.5,6 L7.5,6 Z M10.5,7.5 L12.8,7.5 L12.8,9.8 L10.5,9.8 Z" Stroke="{DynamicResource C_2656E8}" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                </Canvas>
+                <TextBlock Text="USB" VerticalAlignment="Center"/>
+              </StackPanel>
+            </RadioButton>
+            </Grid>
+          </Border>
+      </Grid>
 
       <!-- Two clearly numbered steps side by side; both cards share one row so their tops and bottoms align -->
       <Grid x:Name="WizardGrid" Grid.Row="1" Margin="0,12,0,0">
@@ -1319,38 +1361,6 @@
           </Grid>
           <WrapPanel x:Name="DeviceChipsPanel" Margin="0,6,0,0" Orientation="Horizontal"/>
         </StackPanel>
-          <Border Height="1" Background="{DynamicResource C_E6ECF5}" Margin="0,8,0,0"/>
-          <Grid Margin="0,8,0,0">
-            <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="*"/>
-              <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <TextBlock Grid.Column="0" Text="Connection" Style="{StaticResource FieldLabel}" Margin="0,8,0,0" VerticalAlignment="Center"/>
-          <Border x:Name="TransportPanel" Grid.Column="1" Background="{DynamicResource C_E9EEF9}" CornerRadius="11" Padding="3">
-            <Grid x:Name="TransportTrackGrid">
-            <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="*"/>
-              <ColumnDefinition Width="*"/>
-            </Grid.ColumnDefinitions>
-            <RadioButton Grid.Column="0" x:Name="WifiTransportButton" GroupName="TransportChoice" Style="{StaticResource TransportSegment}" IsChecked="True" AutomationProperties.Name="Wi-Fi connection" AutomationProperties.HelpText="Send or receive over the trusted Wi-Fi LAN using explicit IPv4 addresses." ToolTip="Send or receive over the trusted Wi-Fi LAN.">
-              <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                <Canvas Width="15" Height="14" Margin="0,0,6,0" VerticalAlignment="Center">
-                  <Path Data="M1.5,5 C5,2 10,2 13.5,5 M4,8 C6.2,6.1 8.8,6.1 11,8 M6.5,10.8 C7.1,10.3 7.9,10.3 8.5,10.8" Stroke="{DynamicResource C_2656E8}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                </Canvas>
-                <TextBlock Text="Wi-Fi" VerticalAlignment="Center"/>
-              </StackPanel>
-            </RadioButton>
-            <RadioButton Grid.Column="1" x:Name="UsbTransportButton" GroupName="TransportChoice" Style="{StaticResource TransportSegment}" AutomationProperties.Name="USB cable connection" AutomationProperties.HelpText="Send or receive over one authorized USB ADB phone on loopback. No Wi-Fi is used." ToolTip="Send or receive over one authorized USB phone. No Wi-Fi is used.">
-              <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                <Canvas Width="15" Height="14" Margin="0,0,6,0" VerticalAlignment="Center">
-                  <Path Data="M3,1.5 L3,8.5 C3,10 4.2,11 5.8,11 L10.5,11 M7.5,3 L10.5,3 L10.5,6 L7.5,6 Z M10.5,7.5 L12.8,7.5 L12.8,9.8 L10.5,9.8 Z" Stroke="{DynamicResource C_2656E8}" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
-                </Canvas>
-                <TextBlock Text="USB cable" VerticalAlignment="Center"/>
-              </StackPanel>
-            </RadioButton>
-            </Grid>
-          </Border>
-          </Grid>
         <StackPanel x:Name="SavedDevicePanel" Visibility="Collapsed" Margin="0,14,0,0">
           <Grid>
             <Grid.ColumnDefinitions>
@@ -1363,7 +1373,7 @@
             </StackPanel>
             <Button Grid.Column="1" x:Name="ForgetDeviceButton" Content="Forget" Style="{StaticResource DangerOutlineButton}" Padding="12,8" MinHeight="38" VerticalAlignment="Center" IsDefault="False" AutomationProperties.Name="Forget saved device" ToolTip="Remove this device and its trusted fingerprint from this PC."/>
           </Grid>
-          <StackPanel Margin="0,12,0,0">
+          <StackPanel x:Name="SavedDeviceAddressPanel" Margin="0,12,0,0">
             <TextBlock Text="Device address" Style="{StaticResource FieldLabel}"/>
             <TextBox x:Name="SavedDeviceAddressBox" Style="{StaticResource InputBox}" MaxLength="15" AutomationProperties.Name="Saved device IPv4 address" ToolTip="The phone's IPv4 address on the trusted LAN, used when this PC sends. Editing it never changes the saved fingerprint."/>
             <TextBlock x:Name="SavedDeviceAddressHint" Style="{StaticResource HintText}" Margin="0,6,0,0" Text="Used for Wi-Fi sends. Editing this address never changes the saved fingerprint."/>
@@ -1398,6 +1408,9 @@
               <TextBox x:Name="UsbSendPhonePortBox" Text="9440" Style="{StaticResource InputBox}" MaxLength="5" HorizontalAlignment="Left" Width="120" AutomationProperties.Name="Phone receiver port" ToolTip="The TCP port the phone's receiver listens on over USB. adb forward maps a free loopback port on this PC to it."/>
             </StackPanel>
             <TextBlock x:Name="UsbSendHintText" Style="{StaticResource HintText}" Margin="0,8,0,0" Text="USB only: adb forward maps a free 127.0.0.1 port on this PC to the phone, then ftx.exe sends over loopback TLS. No Wi-Fi fallback."/>
+          </StackPanel>
+          <StackPanel x:Name="SendDirectPanel" Visibility="Collapsed">
+            <TextBlock x:Name="SendDirectHintText" Style="{StaticResource HintText}" TextWrapping="Wrap" Text="Wi-Fi Direct: your phone hosts the connection and this PC joins it on port 45000. No router, IP address or LAN fallback. On your phone, choose Receive via Wi-Fi Direct, then accept the offer."/>
           </StackPanel>
         </StackPanel>
 
@@ -1436,6 +1449,9 @@
               </StackPanel>
             </Grid>
             <TextBlock x:Name="UsbReceiveHintText" Style="{StaticResource HintText}" Margin="0,8,0,0" Text="USB only: ftx.exe listens on 127.0.0.1, then adb reverse maps the phone&#x2019;s port to this PC. No Wi-Fi fallback."/>
+          </StackPanel>
+          <StackPanel x:Name="ReceiveDirectPanel" Visibility="Collapsed">
+            <TextBlock x:Name="ReceiveDirectHintText" Style="{StaticResource HintText}" TextWrapping="Wrap" Text="Wi-Fi Direct: this PC waits for your phone&#x2019;s connection and joins it on port 45000. No router, IP address or LAN fallback. Only the selected phone can send, and every file still needs your Accept."/>
           </StackPanel>
         </StackPanel>
 

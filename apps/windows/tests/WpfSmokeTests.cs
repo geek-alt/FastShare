@@ -143,7 +143,7 @@ namespace FastShare.Windows.Tests
                 Check.True(Ui<Button>(window, "FindNearbyButton").IsVisible, "Find nearby available under More options in send mode");
                 Check.Equal("Find nearby", Ui<Button>(window, "FindNearbyButton").Content as string, "Find nearby explicit label");
                 Check.True(Ui<Button>(window, "ChooseFastestButton").IsVisible, "Choose fastest available under More options");
-                Check.True(Ui<Button>(window, "DirectSendButton").IsVisible, "Direct send available under More options");
+                Check.False(Ui<Button>(window, "DirectSendButton").IsVisible, "legacy two-file / group-owner Direct diagnostics stay Advanced-only");
                 moreOptions.IsChecked = false;
                 Pump(window);
                 Check.False(Ui<Button>(window, "FindNearbyButton").IsVisible, "collapsing More options hides route extras");
@@ -299,11 +299,10 @@ namespace FastShare.Windows.Tests
             {
                 Check.True(Ui<Button>(window, "FindNearbyButton").IsVisible, "More options reveals Find nearby");
                 Check.True(Ui<Button>(window, "ChooseFastestButton").IsVisible, "More options reveals Choose fastest");
-                Check.True(Ui<Button>(window, "DirectSendButton").IsVisible, "More options reveals Direct send");
+                Check.False(Ui<Button>(window, "DirectSendButton").IsVisible, "legacy diagnostic Direct dialog stays Advanced-only");
                 Check.True(Ui<CheckBox>(window, "UseZip").IsVisible, "More options reveals the ZIP option before file selection");
                 EnsureReachable(window, "FindNearbyButton", root);
                 EnsureReachable(window, "ChooseFastestButton", root);
-                EnsureReachable(window, "DirectSendButton", root);
                 EnsureReachable(window, "UseZip", root);
             }
             else

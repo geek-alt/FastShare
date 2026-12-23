@@ -301,6 +301,7 @@ public class MainActivity extends Activity {
     private int connectionMode = ConnectionMode.LAN;
     private TextView wifiChip;
     private TextView usbChip;
+    private TextView directChip;
     private String lanAddressDraft = "";
     private LinearLayout deviceSection;
     private TextView deviceHeadingView;
@@ -387,6 +388,7 @@ public class MainActivity extends Activity {
     private Button manualModeButton;
     private Button manageSavedButton;
     private Button wifiDirectCheckButton;
+    private Button directOptionsButton;
     private ColorBlindTheme.Mode colorBlindMode = ColorBlindTheme.Mode.DEFAULT;
     private ImageButton colorBlindButton;
     private PopupWindow colorBlindPopup;
@@ -631,9 +633,9 @@ public class MainActivity extends Activity {
         outState.putInt(STATE_CONNECTION_MODE, connectionMode);
         outState.putInt(STATE_CURRENT_MODE, currentMode);
         outState.putString(STATE_SELECTED_PIN, selectedPeer == null ? null : selectedPeer.pin);
-        String lanAddress = connectionMode == ConnectionMode.USB
-                ? lanAddressDraft
-                : (addressField == null ? "" : addressField.getText().toString());
+        String lanAddress = connectionMode == ConnectionMode.LAN
+                ? (addressField == null ? "" : addressField.getText().toString())
+                : lanAddressDraft;
         outState.putString(STATE_LAN_ADDRESS, lanAddress);
     }
 
@@ -974,9 +976,9 @@ public class MainActivity extends Activity {
 
     /**
      * One compact header row: tappable Wi-Fi band details on the left, compact
-     * Wi-Fi (LAN) or USB cable choices on the right. USB is never a fallback.
-     * The band button wraps to two lines on narrow screens or large fonts so
-     * neither it nor the chips are ever clipped.
+     * Wi-Fi (LAN), USB cable or Direct (Wi-Fi Direct) choices on the right.
+     * None is a fallback for another. The band button wraps to two lines on
+     * narrow screens or large fonts so neither it nor the chips are clipped.
      */
     private ViewGroup buildConnectionRow() {
         LinearLayout row = new LinearLayout(this);
@@ -1003,7 +1005,9 @@ public class MainActivity extends Activity {
         bandSlot.addView(wifiBandStatusButton, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER_VERTICAL));
-        row.addView(bandSlot, new LinearLayout.LayoutParams(0,
+        android.content.res.Configuration config = getResources().getConfiguration();
+        boolean compact = config.screenWidthDp < 490 * Math.max(1f, config.fontScale);
+        if (!compact) row.addView(bandSlot, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         wifiChip = FastShareUi.connectionChip(this, "Wi-Fi");
@@ -1022,6 +1026,33 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         usbLp.leftMargin = dp(6);
         row.addView(usbChip, usbLp);
+        directChip = FastShareUi.connectionChip(this, "Wi-Fi Direct");
+        directChip.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                new Glyphs.DirectGlyph(this), null, null, null);
+        directChip.setContentDescription("Wi-Fi Direct connection");
+        directChip.setOnClickListener(v -> setConnectionMode(ConnectionMode.DIRECT, true));
+        LinearLayout.LayoutParams directLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        directLp.leftMargin = dp(6);
+        row.addView(directChip, directLp);
+        if (compact) {
+            for (TextView chip : new TextView[] {wifiChip, usbChip, directChip}) {
+                LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) chip.getLayoutParams();
+                lp.width = 0;
+                lp.weight = chip == directChip ? 1.45f : 1f;
+                chip.setSingleLine(false);
+                chip.setEllipsize(null);
+                chip.setPadding(dp(6), dp(6), dp(6), dp(6));
+                if (config.screenWidthDp < 355 || config.fontScale > 1.15f) {
+                    chip.setCompoundDrawablesRelative(null, null, null, null);
+                }
+            }
+            LinearLayout stack = new LinearLayout(this);
+            stack.setOrientation(LinearLayout.VERTICAL);
+            stack.addView(row, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            stack.addView(bandSlot, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            return stack;
+        }
         return row;
     }
 
@@ -1499,7 +1530,7 @@ public class MainActivity extends Activity {
                                 + (selectedPeer == null ? "the paired PC" : selectedPeer.name)
                                 + " to connect…";
                     } else if (directReceiver != null) {
-                        detail = "Wi-Fi Direct: waiting for " + targetName + " on port 45000";
+                        detail = "Waiting for " + targetName + " on Wi-Fi Direct…";
                     } else if (activeReceiveOffline) {
                         detail = "Listening on Offline Wi-Fi (" + activeTransferDestination
                                 + ") — waiting for "
@@ -1747,6 +1778,17 @@ public class MainActivity extends Activity {
         directReceiveButton.setVisibility(View.GONE);
         deviceSection.addView(directReceiveButton, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // Direct mode keeps the advanced diagnostic/two-file dialog separately
+        // reachable; the normal Direct receive footer starts simple mode.
+        directOptionsButton = FastShareUi.quietButton(this, "More options",
+                FastShareUi.MUTED, FastShareUi.PRIMARY);
+        directOptionsButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        directOptionsButton.setContentDescription(
+                "Wi-Fi Direct options: diagnostic roles, two-file reuse and idle group cleanup");
+        directOptionsButton.setOnClickListener(v -> reviewDirectReceive());
+        directOptionsButton.setVisibility(View.GONE);
+        headerRow.addView(directOptionsButton, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return deviceSection;
     }
 
@@ -4065,8 +4107,10 @@ public class MainActivity extends Activity {
         }
         boolean send = currentMode == MODE_SEND;
         if (send) {
-            footerActionButton.setText("Review & send");
-            footerActionButton.setContentDescription("Review and send selected file");
+            boolean direct = connectionMode == ConnectionMode.DIRECT;
+            footerActionButton.setText(direct ? "Send" : "Review & send");
+            footerActionButton.setContentDescription(direct
+                    ? "Send over Wi-Fi Direct" : "Review and send selected file");
             footerActionButton.setBackground(FastShareUi.primaryButtonBackground(this));
             footerActionButton.setTextColor(FastShareUi.primaryButtonTextColors());
             UiTheme.setButtonStyle(footerActionButton, UiTheme.Style.PRIMARY);
@@ -4100,6 +4144,17 @@ public class MainActivity extends Activity {
                             FastShareUi.PRIMARY, FastShareUi.PRIMARY_PRESSED,
                             FastShareUi.DISABLED_TEXT), null);
             footerActionButton.setEnabled(!savingReceived && !pairingActive && !offlineStarting());
+        } else if (connectionMode == ConnectionMode.DIRECT) {
+            // Simple Direct receive: one explicit action starts the owner group
+            // and the single-manifest pinned receiver; every offer still asks.
+            footerActionButton.setText("Start receiving");
+            footerActionButton.setContentDescription("Start receiving over Wi-Fi Direct");
+            footerActionButton.setBackground(FastShareUi.primaryButtonBackground(this));
+            footerActionButton.setTextColor(FastShareUi.primaryButtonTextColors());
+            UiTheme.setButtonStyle(footerActionButton, UiTheme.Style.PRIMARY);
+            footerActionButton.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                    null, null, new Glyphs.ActionArrowGlyph(this, true), null);
+            footerActionButton.setEnabled(!savingReceived && !pairingActive && !offlineStarting());
         } else {
             // USB and Offline Wi-Fi keep the original manual footer unchanged.
             footerActionButton.setText("Start receiving");
@@ -4123,9 +4178,15 @@ public class MainActivity extends Activity {
             return;
         }
         if (currentMode == MODE_SEND) {
-            reviewAndConfirm();
+            if (connectionMode == ConnectionMode.DIRECT) {
+                directSendNow();
+            } else {
+                reviewAndConfirm();
+            }
         } else if (receiving) {
             stopReceiving();
+        } else if (connectionMode == ConnectionMode.DIRECT) {
+            startSimpleDirectReceive();
         } else {
             // User-triggered action: ask for ACCESS_LOCAL_NETWORK only here, only in LAN mode.
             requestLocalNetworkFor(PERMISSION_ACTION_RECEIVE, null, null, null);
@@ -4320,26 +4381,37 @@ public class MainActivity extends Activity {
         nearbyPeers.clear();
         lastCardSignature = "";
         mainHandler.removeCallbacks(nearbyExpiryRunnable);
-        if (mode == ConnectionMode.USB) {
-            // Keep the typed LAN address so switching back restores it.
-            lanAddressDraft = addressField == null ? "" : addressField.getText().toString();
-            connectionMode = ConnectionMode.USB;
-            applyConnectionModeUi(false);
-            status("USB mode — transfers use only the USB cable.");
-        } else {
+        if (mode == ConnectionMode.LAN) {
             connectionMode = ConnectionMode.LAN;
             applyConnectionModeUi(true);
             status("Wi-Fi mode — choose a device or find one nearby.");
+        } else {
+            // Keep the typed LAN address so switching back restores it.
+            lanAddressDraft = addressField == null ? "" : addressField.getText().toString();
+            connectionMode = mode;
+            applyConnectionModeUi(false);
+            status(mode == ConnectionMode.USB
+                    ? "USB mode — transfers use only the USB cable."
+                    : currentMode == MODE_SEND ? "On the PC, choose Receive → Wi-Fi Direct."
+                    : "Tap Start receiving, then send from your PC.");
         }
+        updateFooterAction();
     }
 
     /** Reflects connectionMode in chips, address/port fields, notes and the device row. */
     private void applyConnectionModeUi(boolean restoreLanText) {
         boolean usb = connectionMode == ConnectionMode.USB;
+        boolean direct = connectionMode == ConnectionMode.DIRECT;
         syncConnectionChips();
         if (addressField != null) {
             if (usb) {
                 addressField.setText(ConnectionMode.usbAddress());
+                addressField.setEnabled(false);
+                addressField.setFocusable(false);
+                addressField.setFocusableInTouchMode(false);
+            } else if (direct) {
+                // Direct never uses a typed or saved LAN address.
+                addressField.setText("");
                 addressField.setEnabled(false);
                 addressField.setFocusable(false);
                 addressField.setFocusableInTouchMode(false);
@@ -4356,7 +4428,7 @@ public class MainActivity extends Activity {
             usbSendNote.setVisibility(usb ? View.VISIBLE : View.GONE);
         }
         if (receivePortGroup != null) {
-            receivePortGroup.setVisibility(usb ? View.GONE : View.VISIBLE);
+            receivePortGroup.setVisibility(usb || direct ? View.GONE : View.VISIBLE);
         }
         if (usbReceiveNote != null) {
             usbReceiveNote.setVisibility(usb ? View.VISIBLE : View.GONE);
@@ -4365,26 +4437,35 @@ public class MainActivity extends Activity {
     }
 
     private void syncConnectionChips() {
-        if (wifiChip == null || usbChip == null) {
+        if (wifiChip == null || usbChip == null || directChip == null) {
             return;
         }
+        boolean lan = connectionMode == ConnectionMode.LAN;
         boolean usb = connectionMode == ConnectionMode.USB;
-        if (wifiChip.isSelected() == usb) {
-            wifiChip.setSelected(!usb);
+        boolean direct = connectionMode == ConnectionMode.DIRECT;
+        if (wifiChip.isSelected() != lan) {
+            wifiChip.setSelected(lan);
         }
         if (usbChip.isSelected() != usb) {
             usbChip.setSelected(usb);
         }
-        wifiChip.setContentDescription(usb
-                ? "Wi-Fi connection, not selected. Switch to Wi-Fi."
-                : "Wi-Fi connection, selected");
+        if (directChip.isSelected() != direct) {
+            directChip.setSelected(direct);
+        }
+        wifiChip.setContentDescription(lan
+                ? "Wi-Fi connection, selected"
+                : "Wi-Fi connection, not selected. Switch to Wi-Fi.");
         usbChip.setContentDescription(usb
                 ? "USB connection, selected"
                 : "USB connection, not selected. Switch to USB cable.");
+        directChip.setContentDescription(direct
+                ? "Wi-Fi Direct connection, selected"
+                : "Wi-Fi Direct connection, not selected. Switch to Direct.");
         boolean enabled = !isModeSwitchBlocked();
         if (wifiChip.isEnabled() != enabled) {
             wifiChip.setEnabled(enabled);
             usbChip.setEnabled(enabled);
+            directChip.setEnabled(enabled);
         }
     }
 
@@ -4439,6 +4520,7 @@ public class MainActivity extends Activity {
         refreshChooserVisibility();
         boolean send = currentMode == MODE_SEND;
         boolean usb = connectionMode == ConnectionMode.USB;
+        boolean direct = connectionMode == ConnectionMode.DIRECT;
         boolean offlineActive = isOfflineActive();
         long nowElapsed = SystemClock.elapsedRealtime();
         nearbyPeers.pruneExpired(nowElapsed);
@@ -4467,7 +4549,8 @@ public class MainActivity extends Activity {
             }
         }
         if (manualPinGroup != null) {
-            int visibility = savedSelected ? View.GONE : View.VISIBLE;
+            // Direct mode never accepts a manually entered key or address.
+            int visibility = (savedSelected || direct) ? View.GONE : View.VISIBLE;
             if (manualPinGroup.getVisibility() != visibility) {
                 manualPinGroup.setVisibility(visibility);
             }
@@ -4483,6 +4566,10 @@ public class MainActivity extends Activity {
             String addressText;
             if (usb) {
                 addressText = "USB cable mode uses the bridge at 127.0.0.1:9440.";
+            } else if (direct) {
+                addressText = send
+                        ? "Wi-Fi Direct — this phone hosts the group and sends directly to this saved PC. Approve the file on the PC."
+                        : "Wi-Fi Direct — this phone hosts the group. Only this saved PC can offer a file, and you approve it here.";
             } else if (offlineActive) {
                 OfflineRoute route = offlineRoutes.get(selectedPeer.pin);
                 if (route != null && offlineHotspot != null
@@ -4507,10 +4594,17 @@ public class MainActivity extends Activity {
             boolean pcWording = pairingPcWording();
             String intro;
             if (savedSelected) {
+                if (direct) {
+                    intro = (pcWording ? "Using saved PC " : "Using saved device ") + selectedPeer.name
+                            + ". Wi-Fi Direct uses only Direct addresses assigned by Android and the saved key. No IP address or port is needed, and there is no fallback to Wi-Fi or USB.";
+                } else {
                 intro = (pcWording ? "Using saved PC " : "Using saved device ") + selectedPeer.name
                         + (offlineActive
                         ? ". Offline Wi-Fi uses only a route paired on this hotspot; old Wi-Fi addresses are ignored."
                         : ". Its details are filled automatically; manual fields are ignored while it is selected.");
+                }
+            } else if (direct) {
+                intro = "Wi-Fi Direct is simple mode only here. Pair the PC over Wi-Fi first, then choose it above. Manual addresses, ports and keys are not used; the advanced Wi-Fi Direct options stay below.";
             } else if (offlineActive) {
                 intro = "Offline Wi-Fi is active — pair the PC with its fresh QR code, or enter its Offline Wi-Fi IPv4 address and key. Old Wi-Fi addresses are never used.";
             } else if (send) {
@@ -4526,7 +4620,7 @@ public class MainActivity extends Activity {
         }
         boolean normalWifiLabels = normalWifiPairingContext();
         if (manualModeButton != null) {
-            int visibility = savedSelected && savedCount > 0 ? View.VISIBLE : View.GONE;
+            int visibility = savedSelected && savedCount > 0 && !direct ? View.VISIBLE : View.GONE;
             if (manualModeButton.getVisibility() != visibility) {
                 manualModeButton.setVisibility(visibility);
             }
@@ -4556,8 +4650,21 @@ public class MainActivity extends Activity {
                 wifiDirectCheckButton.setVisibility(visibility);
             }
         }
+        if (directOptionsButton != null) {
+            // Old advanced Direct dialog stays separately reachable in Direct receive.
+            int visibility = direct && !send && !receiving && Build.VERSION.SDK_INT >= 35
+                    ? View.VISIBLE : View.GONE;
+            if (directOptionsButton.getVisibility() != visibility) {
+                directOptionsButton.setVisibility(visibility);
+            }
+            boolean enabled = !isModeSwitchBlocked();
+            if (directOptionsButton.isEnabled() != enabled) {
+                directOptionsButton.setEnabled(enabled);
+            }
+        }
         if (sendFieldsSection != null) {
-            int visibility = (send && !savedSelected) ? View.VISIBLE : View.GONE;
+            // Direct never shows a manually entered receiver address.
+            int visibility = (send && !savedSelected && !direct) ? View.VISIBLE : View.GONE;
             if (sendFieldsSection.getVisibility() != visibility) {
                 sendFieldsSection.setVisibility(visibility);
             }
@@ -4608,7 +4715,7 @@ public class MainActivity extends Activity {
     }
 
     private List<NearbyPeers.Unknown> freshUnknownsForSubnet(LanSubnet localSubnet, long nowMs) {
-        if (isOfflineActive() || offlineSessionBusy()) {
+        if (isOfflineActive() || offlineSessionBusy() || connectionMode != ConnectionMode.LAN) {
             return new ArrayList<>();
         }
         List<NearbyPeers.Unknown> all = nearbyPeers.unknowns(nowMs, knownPinSet());
@@ -4680,7 +4787,8 @@ public class MainActivity extends Activity {
         StringBuilder signature = new StringBuilder();
         signature.append(prepareGeneration).append(preparedSource == null ? '-' : '+');
         signature.append(currentMode == MODE_SEND ? 'S' : 'R')
-                .append(connectionMode == ConnectionMode.USB ? 'U' : 'L')
+                .append(connectionMode == ConnectionMode.USB ? 'U'
+                        : (connectionMode == ConnectionMode.DIRECT ? 'D' : 'L'))
                 .append(isOfflineActive() ? 'A' : (offlineSessionBusy() ? 'B' : 'i'))
                 .append(scanning ? '1' : '0')
                 .append(busy ? '1' : '0')
@@ -4725,9 +4833,12 @@ public class MainActivity extends Activity {
                 ? new ArrayList<TrustedPeers.Peer>() : trustedPeers.all();
         List<NearbyPeers.Unknown> unknowns = freshUnknownsForSubnet(localSubnet, now);
         boolean usb = connectionMode == ConnectionMode.USB;
+        boolean direct = connectionMode == ConnectionMode.DIRECT;
+        boolean lan = connectionMode == ConnectionMode.LAN;
         boolean busy = pairingActive || transferring || receiving || preparing || offlineStarting();
         if (peers.isEmpty()) {
-            deviceCardsHost.addView(usb ? buildUsbModePanel() : buildProminentPairPanel(busy));
+            deviceCardsHost.addView(usb ? buildUsbModePanel()
+                    : (direct ? buildDirectModePanel() : buildProminentPairPanel(busy)));
         }
         if (scanning) {
             TextView searching = FastShareUi.textView(this, "Searching for nearby devices…", 13f,
@@ -4745,7 +4856,7 @@ public class MainActivity extends Activity {
         for (NearbyPeers.Unknown unknown : unknowns) {
             cards.add(buildUnknownDeviceCard(unknown, busy));
         }
-        if (!peers.isEmpty() && !usb) {
+        if (!peers.isEmpty() && lan) {
             cards.add(buildPairDeviceCard(busy));
         }
         int index = 0;
@@ -5014,6 +5125,41 @@ public class MainActivity extends Activity {
         return panel;
     }
 
+    /** First-use Direct notice: saved devices only; pairing happens over Wi-Fi. */
+    private View buildDirectModePanel() {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.HORIZONTAL);
+        panel.setGravity(Gravity.CENTER_VERTICAL);
+        panel.setBackground(FastShareUi.whiteCardBackground(this));
+        panel.setPadding(dp(16), dp(16), dp(16), dp(16));
+        panel.setMinimumHeight(dp(112));
+        ImageView avatar = deviceAvatar(new Glyphs.DirectGlyph(this), false, 16f, 12);
+        panel.addView(avatar, new LinearLayout.LayoutParams(dp(48), dp(48)));
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.addView(FastShareUi.textView(this, "Wi-Fi Direct", 18f,
+                        FastShareUi.INK, FastShareUi.medium()),
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        String hint = currentMode == MODE_SEND
+                ? "No saved PC yet. Pair a PC over Wi-Fi first. Direct sends to a saved PC only and never asks for an IP address."
+                : "No saved PC yet. Pair a PC over Wi-Fi first. Direct receives from a saved PC only and asks you to Accept each file.";
+        TextView hintView = FastShareUi.textView(this, hint,
+                13.5f, FastShareUi.MUTED, FastShareUi.sans());
+        hintView.setLineSpacing(dp(2), 1.08f);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintLp.topMargin = dp(6);
+        texts.addView(hintView, hintLp);
+        LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        textLp.leftMargin = dp(14);
+        panel.addView(texts, textLp);
+        panel.setContentDescription("Wi-Fi Direct. " + hint);
+        return panel;
+    }
+
     /** Tapping an unpaired nearby PC never connects: it only invites pairing. */
     private void showUnknownNearbyDialog(final NearbyPeers.Unknown nearby) {
         if (isFinishing() || isDestroyed() || nearby == null) {
@@ -5155,6 +5301,7 @@ public class MainActivity extends Activity {
         dismissDeviceDialog();
         final List<TrustedPeers.Peer> peers = trustedPeers.all();
         final boolean usb = connectionMode == ConnectionMode.USB;
+        final boolean direct = connectionMode == ConnectionMode.DIRECT;
 
         FrameLayout outer = new FrameLayout(this);
         int outerPad = dp(20);
@@ -5181,9 +5328,11 @@ public class MainActivity extends Activity {
             TextView empty = FastShareUi.textView(this,
                     usb
                             ? "No saved devices yet. Switch to Wi-Fi to pair a PC, or enter its fingerprint manually."
-                            : (normalWifiPairingContext()
+                            : (direct
+                                    ? "No saved devices yet. Switch to Wi-Fi to pair a PC first; Direct mode uses saved devices only."
+                                    : (normalWifiPairingContext()
                                     ? "No saved devices yet. Tap Pair device to scan a QR code or show your own QR code on this Wi-Fi, or enter the fingerprint manually."
-                                    : "No saved devices yet. Tap Pair PC to scan the invitation shown on your PC, or enter the fingerprint manually."),
+                                    : "No saved devices yet. Tap Pair PC to scan the invitation shown on your PC, or enter the fingerprint manually.")),
                     13.5f, FastShareUi.MUTED, FastShareUi.sans());
             empty.setLineSpacing(dp(2), 1.08f);
             LinearLayout.LayoutParams emptyLp = new LinearLayout.LayoutParams(
@@ -5207,7 +5356,7 @@ public class MainActivity extends Activity {
             panel.addView(scroll, scrollLp);
         }
 
-        if (peers.isEmpty() || selectedPeer != null) {
+        if ((peers.isEmpty() || selectedPeer != null) && !direct) {
             Button manual = FastShareUi.secondaryButton(this, "Enter fingerprint manually");
             manual.setOnClickListener(v -> {
                 selectPeerInternal(null, true);
@@ -5220,7 +5369,7 @@ public class MainActivity extends Activity {
             manualLp.topMargin = dp(10);
             panel.addView(manual, manualLp);
         }
-        if (!usb) {
+        if (!usb && !direct) {
             boolean normalWifi = normalWifiPairingContext();
             Button pair = FastShareUi.secondaryButton(this, PairDeviceUx.pairActionLabel(normalWifi));
             pair.setCompoundDrawablesRelativeWithIntrinsicBounds(
@@ -5237,8 +5386,9 @@ public class MainActivity extends Activity {
             pairLp.topMargin = dp(8);
             panel.addView(pair, pairLp);
         } else {
-            TextView usbNote = FastShareUi.helper(this,
-                    "Switch to Wi-Fi to pair a new PC. USB mode uses saved devices or a manual fingerprint.");
+            TextView usbNote = FastShareUi.helper(this, direct
+                    ? "Switch to Wi-Fi to pair a new PC. Direct mode uses saved devices only."
+                    : "Switch to Wi-Fi to pair a new PC. USB mode uses saved devices or a manual fingerprint.");
             usbNote.setLineSpacing(dp(1), 1.08f);
             LinearLayout.LayoutParams usbNoteLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -5703,7 +5853,7 @@ public class MainActivity extends Activity {
 
     private boolean pairingPcWording() {
         return pairingFlowOffline || isOfflineActive() || connectionMode == ConnectionMode.USB
-                || offlineSessionBusy();
+                || connectionMode == ConnectionMode.DIRECT || offlineSessionBusy();
     }
 
     private String pairingPeerWording() {
@@ -5726,7 +5876,9 @@ public class MainActivity extends Activity {
         }
         if (!ConnectionMode.allowsPairing(connectionMode)) {
             status(pairingPcWording()
-                    ? "Switch to Wi-Fi to pair a PC — USB mode uses saved devices or a manual fingerprint."
+                    ? "Switch to Wi-Fi to pair a PC — " + (ConnectionMode.isDirect(connectionMode)
+                            ? "Direct mode uses saved devices only."
+                            : "USB mode uses saved devices or a manual fingerprint.")
                     : "Switch to Wi-Fi to pair a device — USB mode uses saved devices or a manual fingerprint.");
             toast(pairingPcWording() ? "Switch to Wi-Fi to pair a PC" : "Switch to Wi-Fi to pair a device");
             return true;
@@ -6278,7 +6430,9 @@ public class MainActivity extends Activity {
         }
         if (!ConnectionMode.allowsPairing(connectionMode)) {
             status(pairingPcWording()
-                    ? "Switch to Wi-Fi to pair a PC — USB mode uses saved devices or a manual fingerprint."
+                    ? "Switch to Wi-Fi to pair a PC — " + (ConnectionMode.isDirect(connectionMode)
+                            ? "Direct mode uses saved devices only."
+                            : "USB mode uses saved devices or a manual fingerprint.")
                     : "Switch to Wi-Fi to pair a device — USB mode uses saved devices or a manual fingerprint.");
             toast(pairingPcWording() ? "Switch to Wi-Fi to pair a PC" : "Switch to Wi-Fi to pair a device");
             return;
@@ -7711,6 +7865,32 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == REQUEST_DIRECT_SIMPLE_SEND) {
+            PendingDirectSend pending = pendingDirectSend;
+            pendingDirectSend = null;
+            if (allPermissionsGranted(results) && pending != null) {
+                beginDirectSend(pending);
+            } else if (!allPermissionsGranted(results)) {
+                status("Not sent — Wi-Fi Direct permission denied.");
+                toast("Not sent — Wi-Fi Direct permission denied");
+            } else {
+                status("Not sent — the Direct Send selection changed while waiting for permission.");
+            }
+            return;
+        }
+        if (requestCode == REQUEST_DIRECT_SIMPLE_RECEIVE) {
+            String pin = pendingSimpleDirectReceivePin;
+            pendingSimpleDirectReceivePin = null;
+            if (allPermissionsGranted(results) && pin != null) {
+                beginSimpleDirectReceive(pin);
+            } else if (!allPermissionsGranted(results)) {
+                status("Wi-Fi Direct receive did not start — permission denied.");
+                toast("Wi-Fi Direct receive did not start");
+            } else {
+                status("Wi-Fi Direct receive did not start — the selection changed while waiting for permission.");
+            }
+            return;
+        }
         if (requestCode == REQUEST_DIRECT_RECEIVE) {
             toast("Tap Receive via Wi-Fi Direct again to review the connection");
             return;
@@ -8722,8 +8902,26 @@ public class MainActivity extends Activity {
 
     /** Regular GUI entry: every incoming offer needs explicit on-screen Accept. */
     private static final int REQUEST_DIRECT_RECEIVE = 1041;
+    private static final int REQUEST_DIRECT_SIMPLE_SEND = 1042;
+    private static final int REQUEST_DIRECT_SIMPLE_RECEIVE = 1043;
     private Button directReceiveButton;
     private volatile DirectReceive directReceiver;
+    private volatile DirectReceive directSender;
+    private PendingDirectSend pendingDirectSend;
+    private String pendingSimpleDirectReceivePin;
+
+    /** Immutable selection captured before the explicit Direct Send tap. */
+    private static final class PendingDirectSend {
+        final LocalStager.PreparedSource source;
+        final String pin;
+        final String peerName;
+
+        PendingDirectSend(LocalStager.PreparedSource source, String pin, String peerName) {
+            this.source = source;
+            this.pin = pin;
+            this.peerName = peerName;
+        }
+    }
 
     /**
      * Session-only picker for the diagnostic Windows group-owner join. It shows
@@ -8891,8 +9089,351 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ---------------------------------------------------------------------
+    // Simple first-class Wi-Fi Direct (Android hosts the group both ways)
+    // ---------------------------------------------------------------------
+
+    /** Runtime permissions the regular Direct paths need (requested only on tap). */
+    private List<String> missingDirectPermissions() {
+        List<String> needed = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (checkSelfPermission(NEARBY_WIFI_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+                needed.add(NEARBY_WIFI_PERMISSION);
+            }
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                needed.add(Manifest.permission.POST_NOTIFICATIONS);
+            }
+        } else {
+            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                needed.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+                needed.add(Manifest.permission.ACCESS_FINE_LOCATION);
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 37
+                && checkSelfPermission(LOCAL_NETWORK_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(LOCAL_NETWORK_PERMISSION);
+        }
+        return needed;
+    }
+
+    /** @return true when no prompt is needed, false while a prompt is pending/failed. */
+    private boolean requestDirectPermissionsIfNeeded(int requestCode) {
+        List<String> needed = missingDirectPermissions();
+        if (needed.isEmpty()) {
+            return true;
+        }
+        try {
+            requestPermissions(needed.toArray(new String[0]), requestCode);
+            return false;
+        } catch (RuntimeException unavailable) {
+            status("Wi-Fi Direct permission request unavailable: " + describe(unavailable));
+            return false;
+        }
+    }
+
+    private static boolean allPermissionsGranted(int[] results) {
+        if (results == null || results.length == 0) {
+            return false;
+        }
+        for (int result : results) {
+            if (result != PackageManager.PERMISSION_GRANTED) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Explicit "Send" in Direct Send mode. No review or wizard: the prepared
+     * files and saved PC are revalidated, then Android hosts the P2P group and
+     * sends to the joined PC on port 45000. The PC still approves the offer.
+     */
+    private void directSendNow() {
+        if (transferring) {
+            return;
+        }
+        if (pairingActive) {
+            toast("Finish or cancel pairing first");
+            return;
+        }
+        if (preparing) {
+            toast("Still preparing locally");
+            return;
+        }
+        if (currentMode != MODE_SEND || connectionMode != ConnectionMode.DIRECT) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT < 35) {
+            toast("Wi-Fi Direct requires Android 15 or later");
+            status("Wi-Fi Direct requires Android 15 or later — nothing sent. Use Wi-Fi or USB.");
+            return;
+        }
+        if (offlineSessionBusy() || isOfflineActive()) {
+            toast("Stop Offline Wi-Fi before using Wi-Fi Direct");
+            return;
+        }
+        final LocalStager.PreparedSource source = preparedSource;
+        if (source == null) {
+            toast("Choose or share a file first");
+            return;
+        }
+        if (source.documents == null && (!source.file.isFile() || source.file.length() != source.size)) {
+            discardPreparedSource("Prepared file is no longer valid — prepare it again.");
+            toast("Prepared file is no longer valid");
+            return;
+        }
+        if (selectedPeer == null || trustedPeers == null || !validPin(selectedPeer.pin)) {
+            toast("Choose a saved PC under Send to first");
+            status("Wi-Fi Direct sends only to a saved PC — pair the PC over Wi-Fi first.");
+            return;
+        }
+        TrustedPeers.Peer peer = trustedPeers.find(selectedPeer.pin);
+        if (peer == null || !validPin(peer.pin)) {
+            refreshDeviceUi();
+            toast("The saved PC changed — choose it again");
+            return;
+        }
+        hideSoftKeyboard();
+        pendingDirectSend = new PendingDirectSend(source, peer.pin, peer.name);
+        if (!requestDirectPermissionsIfNeeded(REQUEST_DIRECT_SIMPLE_SEND)) {
+            return;
+        }
+        PendingDirectSend pending = pendingDirectSend;
+        pendingDirectSend = null;
+        beginDirectSend(pending);
+    }
+
+    /** Starts the worker after the explicit Send tap (and any permission prompt). */
+    private void beginDirectSend(final PendingDirectSend pending) {
+        if (pending == null) {
+            return;
+        }
+        if (transferring || pairingActive || preparing) {
+            status("Not sent — another operation is in progress.");
+            toast("Not sent — another operation is in progress");
+            return;
+        }
+        if (currentMode != MODE_SEND || connectionMode != ConnectionMode.DIRECT) {
+            status("Not sent — Direct Send is no longer selected.");
+            return;
+        }
+        if (preparedSource != pending.source) {
+            status("Not sent — the prepared file changed.");
+            return;
+        }
+        TrustedPeers.Peer peer = trustedPeers == null ? null : trustedPeers.find(pending.pin);
+        if (selectedPeer == null || !pending.pin.equalsIgnoreCase(selectedPeer.pin) || peer == null
+                || !validPin(peer.pin)) {
+            status("Saved PC changed — nothing sent.");
+            toast("Saved PC changed — nothing sent");
+            return;
+        }
+        final LocalStager.PreparedSource source = pending.source;
+        hideSoftKeyboard();
+        dismissConfirmDialog();
+        dismissDeviceDialog();
+        preparedSource = null;
+        prepareGeneration++;
+        if (prepareFuture != null) {
+            prepareFuture.cancel(true);
+            prepareFuture = null;
+        }
+        preparing = false;
+        transferring = true;
+        activeTransferName = source.displayName;
+        activeSendPin = peer.pin;
+        activeSendManualPin = false;
+        activeSendAddress = "";
+        // Direct never persists a LAN or Direct address for the saved PC.
+        if (selectedPeer != null && selectedPeer.pin.equalsIgnoreCase(peer.pin)) {
+            TrustedPeers.Peer updated = trustedPeers.touch(selectedPeer.pin, "", System.currentTimeMillis());
+            if (updated != null) {
+                selectedPeer = updated;
+            }
+        }
+        startRegularTransferProgress(false, false, peer.name + " over Wi-Fi Direct");
+        updatePreparedUi();
+        refreshDeviceUi();
+        status("Wi-Fi Direct — creating the group and waiting for " + peer.name + "…");
+        try {
+            worker.execute(() -> {
+                String result = runDirectSend(source, peer.pin, peer.name);
+                LocalStager.delete(source);
+                String proof = NativeBridge.signedReceipt();
+                runOnUiThread(() -> {
+                    currentProof = proof;
+                    finishTransfer(result);
+                });
+            });
+        } catch (RejectedExecutionException error) {
+            transferring = false;
+            activeTransferName = null;
+            activeSendManualPin = false;
+            activeSendPin = null;
+            activeSendAddress = null;
+            deletePreparedSourceInBackground(source);
+            showProgressFailure("The transfer could not start (" + describe(error) + ").");
+            updatePreparedUi();
+            refreshDeviceUi();
+            logResult("ERR\n" + describe(error));
+        }
+    }
+
+    /**
+     * Worker: DirectReceive owner lifecycle (creates the group, guards the
+     * original Wi-Fi/VPN/routes, monitors one joined client and its route),
+     * then a bounded send to the verified joined PC on port 45000. There is no
+     * LAN or USB fallback and no manual address is ever consulted.
+     */
+    private String runDirectSend(final LocalStager.PreparedSource source, final String pin,
+                                 final String peerName) {
+        final String[] files = source.documents == null
+                ? new String[]{source.file.getAbsolutePath()} : source.documents.names();
+        final DirectReceive direct = DirectReceive.simpleSender(this);
+        directSender = direct;
+        startGuard();
+        acquireCpuLock();
+        acquireWifiLock();
+        try {
+            for (int i = 0; i < 50 && !direct.stopped() && !TransferGuardService.LIFECYCLE.active(); i++) {
+                Thread.sleep(100);
+            }
+            if (!TransferGuardService.LIFECYCLE.active() || direct.stopped()) {
+                throw new IOException("Background transfer service unavailable or stopped");
+            }
+            direct.open();
+            runOnUiThread(() -> {
+                if (directSender == direct && !direct.stopped()) {
+                    status("Waiting for " + peerName + ". Choose Receive → Wi-Fi Direct on the PC.");
+                }
+            });
+            final String remote = direct.awaitVerifiedPeer(DirectReceive.SEND_PEER_TIMEOUT_MS);
+            if (remote == null) {
+                String reason = direct.failure();
+                if (reason == null || reason.isEmpty()) {
+                    reason = direct.stopped() ? "Wi-Fi Direct stopped. Nothing was sent."
+                            : "Timed out waiting for " + peerName + " to join the Wi-Fi Direct group. On the PC, start Receive over Wi-Fi Direct, then tap Send again. Nothing was sent.";
+                }
+                return "ERR\n" + reason;
+            }
+            runOnUiThread(() -> {
+                if (directSender == direct && !direct.stopped()) {
+                    status("Connecting to " + peerName + "… Accept the file on the PC.");
+                }
+            });
+            return sendDirectWithListenerRetry(direct, remote, pin, source, files);
+        } catch (Throwable error) {
+            return "ERR\n" + describe(error);
+        } finally {
+            if (directSender == direct) {
+                directSender = null;
+            }
+            try {
+                direct.close();
+            } catch (RuntimeException ignored) {
+                // DirectReceive records unverified cleanup in failure().
+            }
+            releaseCpuLock();
+            releaseWifiLock();
+            stopGuard();
+        }
+    }
+
+    /**
+     * Connects to the joined Windows PC's pinned offline TLS receiver on port
+     * 45000. The PC may still be binding its listener right after joining, so
+     * only a pre-TLS TCP connect failure is retried inside a short bounded
+     * budget while the verified peer and OS route stay current. Once TLS
+     * authenticated, hashing/payload progress exists or any other failure
+     * occurs, the native result is final: no retry after TLS, offer, approval
+     * or transfer and no LAN/USB fallback.
+     */
+    private String sendDirectWithListenerRetry(DirectReceive direct, String remote, String pin,
+                                               LocalStager.PreparedSource source, String[] files)
+            throws InterruptedException {
+        final long deadline = SystemClock.elapsedRealtime()
+                + DirectSendPolicy.LISTENER_STARTUP_BUDGET_MS;
+        while (true) {
+            if (direct.stopped() || direct.failure() != null) {
+                return "ERR\n" + (direct.failure() != null ? direct.failure() : "Wi-Fi Direct stopped");
+            }
+            if (!remote.equals(direct.verifiedPeerForSend())) {
+                return "ERR\nDirect peer verification was lost before connecting. Nothing was sent.";
+            }
+            String result = NativeBridge.sendOfflineSelection(direct.address, direct.prefix, remote,
+                    DirectReceive.PORT, pin, identityDir, journalPath, files, source.documents);
+            if (DirectSendPolicy.isSuccess(result)) {
+                return result;
+            }
+            long[] prep = NativeBridge.preparation();
+            long[] progress = NativeBridge.progress();
+            boolean authenticated = prep != null && prep.length > 0 && prep[0] == 1;
+            long preparedBytes = prep != null && prep.length >= 2 ? prep[1] : 0L;
+            long progressBytes = progress != null && progress.length > 0 ? progress[0] : 0L;
+            boolean stopped = direct.stopped() || direct.failure() != null;
+            long now = SystemClock.elapsedRealtime();
+            if (!DirectSendPolicy.shouldRetryConnect(result, authenticated, progressBytes,
+                    preparedBytes, stopped, now, deadline)) {
+                return result;
+            }
+            long left = deadline - now;
+            if (left <= 0L) {
+                return result;
+            }
+            Thread.sleep(Math.min(DirectSendPolicy.RETRY_DELAY_MS, left));
+        }
+    }
+
+    /**
+     * "Start receiving" in Direct Receive mode: simple owner receive from the
+     * selected saved PC with one normal manifest and explicit Accept. No
+     * diagnostic dialog is shown; the old dialog stays under Direct options.
+     */
+    private void startSimpleDirectReceive() {
+        if (receiving || transferring || preparing || pairingActive || offlineSessionBusy()) {
+            return;
+        }
+        if (currentMode != MODE_RECEIVE || connectionMode != ConnectionMode.DIRECT) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT < 35) {
+            toast("Wi-Fi Direct requires Android 15 or later");
+            status("Wi-Fi Direct requires Android 15 or later — nothing started.");
+            return;
+        }
+        if (selectedPeer == null || trustedPeers == null || !validPin(selectedPeer.pin)
+                || trustedPeers.find(selectedPeer.pin) == null) {
+            toast("Select the saved PC under Receive from first");
+            status("Wi-Fi Direct receives only from a saved PC — pair the PC over Wi-Fi first.");
+            return;
+        }
+        final String pin = selectedPeer.pin;
+        pendingSimpleDirectReceivePin = pin;
+        if (!requestDirectPermissionsIfNeeded(REQUEST_DIRECT_SIMPLE_RECEIVE)) {
+            return;
+        }
+        pendingSimpleDirectReceivePin = null;
+        beginSimpleDirectReceive(pin);
+    }
+
+    private void beginSimpleDirectReceive(String pin) {
+        if (receiving || isModeSwitchBlocked()) {
+            return;
+        }
+        if (currentMode != MODE_RECEIVE || connectionMode != ConnectionMode.DIRECT || !validPin(pin)) {
+            return;
+        }
+        if (selectedPeer == null || !pin.equalsIgnoreCase(selectedPeer.pin)
+                || trustedPeers == null || trustedPeers.find(pin) == null) {
+            status("Saved PC changed — Direct receive did not start.");
+            return;
+        }
+        startReceivingInternal(true, false, DirectReceive.simpleOwner(this));
+    }
+
     private void reviewDirectReceive() {
-        if (isModeSwitchBlocked() || currentMode != MODE_RECEIVE || connectionMode != ConnectionMode.LAN) return;
+        if (isModeSwitchBlocked() || currentMode != MODE_RECEIVE
+                || (connectionMode != ConnectionMode.LAN && connectionMode != ConnectionMode.DIRECT)) return;
         if (selectedPeer == null || !validPin(selectedPeer.pin)) {
             toast("Select the saved PC under Receive from first");
             return;
@@ -9002,7 +9543,8 @@ public class MainActivity extends Activity {
                             });
                         }).show())
                 .setPositiveButton("Start receiving", (dialog, which) -> {
-                    if (!isModeSwitchBlocked() && currentMode == MODE_RECEIVE && connectionMode == ConnectionMode.LAN
+                    if (!isModeSwitchBlocked() && currentMode == MODE_RECEIVE
+                            && (connectionMode == ConnectionMode.LAN || connectionMode == ConnectionMode.DIRECT)
                             && selectedPeer != null && pin.equals(selectedPeer.pin) && pin.equals(effectivePin())) {
                         if (joinWindows.isChecked() && !DirectReceive.locationModeEnabled(MainActivity.this)) {
                             toast("Turn on Location Mode to discover Wi-Fi Direct peers");
@@ -9065,7 +9607,8 @@ public class MainActivity extends Activity {
      */
     private void startReceivingInternal(boolean requireApproval, boolean anyTrusted, DirectReceive direct,
                                         boolean keepReceivedResults, boolean automaticRearm) {
-        if (direct != null && (!requireApproval || anyTrusted || connectionMode != ConnectionMode.LAN
+        if (direct != null && (!requireApproval || anyTrusted
+                || (connectionMode != ConnectionMode.LAN && connectionMode != ConnectionMode.DIRECT)
                 || isOfflineActive() || selectedPeer == null)) return;
         if (receiving) {
             return;
@@ -9283,6 +9826,10 @@ public class MainActivity extends Activity {
                                     status("Joined the selected Windows PC as Wi-Fi Direct client and verified the OS route"
                                             + (direct.frequency > 0 ? " (" + direct.frequency + " MHz)" : "")
                                             + ". Waiting for the pinned file offer from Windows; every offer still needs Accept.");
+                                } else if (direct.isSimpleMode() && connectionMode == ConnectionMode.DIRECT) {
+                                    status("Wi-Fi Direct group ready" + (direct.frequency > 0 ? " (" + direct.frequency + " MHz)" : "")
+                                            + ". On " + (selectedPeer == null ? "the saved PC" : selectedPeer.name)
+                                            + ", send to this phone. You will approve each file here.");
                                 } else {
                                     status("Wi-Fi Direct group ready" + (direct.frequency > 0 ? " (" + direct.frequency + " MHz)" : "")
                                             + ". On the PC, choose Send via Wi-Fi Direct.");
@@ -11041,6 +11588,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (directReceiver != null) directReceiver.abort("Receiver closed");
+        if (directSender != null) directSender.abort("Sender closed");
         cleanupForDestroy();
         super.onDestroy();
     }
@@ -11137,6 +11685,11 @@ public class MainActivity extends Activity {
             startDetachedDelete(source);
         }
         pendingSaveFile = null;
+        pendingDirectSend = null;
+        pendingSimpleDirectReceivePin = null;
+        if (directSender != null) {
+            directSender.abort("Sender closed");
+        }
         readyActivityStarted = false;
         readyPendingStart = false;
         readySession.disarm();
@@ -11160,6 +11713,7 @@ public class MainActivity extends Activity {
         discovery.stopAdvertising();
         discovery.stopDiscovery();
         NativeBridge.stopReceiver();
+        NativeBridge.stopOffline();
         stopGuard();
         prepareExecutor.shutdownNow();
         worker.shutdownNow();

@@ -11,7 +11,9 @@ namespace FastShare.Windows
     public enum TransportKind
     {
         Wifi = 0,
-        Usb = 1
+        Usb = 1,
+        /// <summary>First-class Wi-Fi Direct: the phone hosts the P2P group; this PC joins as client on port 45000.</summary>
+        Direct = 2
     }
 
     public enum StatusKind
@@ -39,6 +41,10 @@ namespace FastShare.Windows
         /// <summary>Offline Wi-Fi subnet prefix length (1..32) sent as --offline-prefix; zero outside offline mode.</summary>
         public int OfflinePrefix { get; set; }
         internal bool DirectStream { get; set; }
+        /// <summary>Advanced-only legacy two-file reuse (--direct-reuse) over one Direct session. Never used by the simple Direct flow.</summary>
+        public bool DirectReuse { get; set; }
+        /// <summary>Direct receive: require the connected sender to be exactly PeerIp (--require-peer-ip).</summary>
+        public bool RequirePeerIp { get; set; }
         public string PeerPin { get; set; }
         public string FilePath { get; set; }
         public string[] TrustedPins { get; set; }
@@ -64,6 +70,8 @@ namespace FastShare.Windows
                 Offline = Offline,
                 OfflinePrefix = OfflinePrefix,
                 DirectStream = DirectStream,
+                DirectReuse = DirectReuse,
+                RequirePeerIp = RequirePeerIp,
                 PeerPin = PeerPin,
                 FilePath = FilePath,
                 TrustedPins = TrustedPins == null ? null : (string[])TrustedPins.Clone(),

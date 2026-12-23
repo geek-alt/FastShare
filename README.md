@@ -15,7 +15,7 @@
 <p align="center">
   <a href="#download"><strong>Stable downloads</strong></a> &nbsp; · &nbsp;
   <a href="#quick-start">Quick start</a> &nbsp; · &nbsp;
-  <a href="#wi-fi-direct-windows-to-android">Wi-Fi Direct</a> &nbsp; · &nbsp;
+  <a href="#wi-fi-direct-in-both-directions">Wi-Fi Direct</a> &nbsp; · &nbsp;
   <a href="#performance">Speed tests</a> &nbsp; · &nbsp;
   <a href="docs/DEVELOPMENT-0.6.md#independent-receipt-verification">Verify a receipt</a>
 </p>
@@ -24,7 +24,7 @@
 
 On Android, tap **Ready for files · 10 min** once. Drop files on Windows, click **Send to [phone name]**, then tap **Accept** on the phone. Keep both devices on the same Wi-Fi and FastShare open on Android. [Set up a saved device](#quick-start).
 
-The [source build](#build-from-source) includes the refreshed sharing screens, repeat receiving, route estimates for both Direct hosts and [two files on one Direct connection](#send-two-files-over-one-direct-connection-development-builds). The downloadable 0.6.1 preview predates these changes.
+The [source build](#build-from-source) includes [Wi-Fi Direct in both directions](#wi-fi-direct-in-both-directions), repeat receiving, route estimates for both Direct hosts and [two files on one Direct connection](#send-two-files-over-one-direct-connection-development-builds). The downloadable 0.6.1 preview predates these changes.
 
 ## 0.6.1 development preview
 
@@ -167,24 +167,22 @@ The model considers the latest 100 setup outcomes and seven eligible verified se
 
 The single-file chooser opens a fresh authenticated connection. The two-file Direct option below reuses a live connection for the second file. A saved fingerprint or Wi-Fi Direct pairing alone cannot skip setup.
 
-### Wi-Fi Direct: Windows to Android
+### Wi-Fi Direct in both directions
 
-Use matching builds on both devices. The [0.6.1-dev preview](#061-development-preview) supports one file and shows **Send via Wi-Fi Direct** directly. In the source build, find it under **More options**. Use regular Wi-Fi for folders or transfers in the other direction.
+Use matching source builds on Windows and Android 15 or later. Pair the devices in FastShare first. **Wi-Fi Direct** sits beside **Wi-Fi** and **USB** in the regular app. You don't need the Direct Lab app. The [0.6.1-dev preview](#061-development-preview) has the older [Windows-to-Android workflow](docs/DIRECT-APP.md).
 
-Keep both devices on their usual Wi-Fi and pair them in FastShare using step 2 above. Direct sends one file at a time (1 byte to 100 decimal GB) and limits each session to one hour.
+1. **Receiver:** Choose **Receive → Wi-Fi Direct** and the saved sender. Start receiving if prompted.
+2. **Sender:** Choose **Send → Wi-Fi Direct**, select files and the saved recipient, then press **Send**.
+3. **Receiver:** Check the sender, file names and total size, then choose **Accept** or **Decline**. On Windows the offer expires after 60 seconds. Wait for verification before closing either app.
 
-1. **Android 15 or later:** Open **Receive → Wi-Fi**, select the saved PC and tap **Receive via Wi-Fi Direct**. For a 5 GHz link, check **Require 5 GHz for this transfer**. Tap **Start receiving**.
-2. **Windows:** Within two minutes, open **Send → Wi-Fi**, select the saved phone and one file, then choose **More options → Send via Wi-Fi Direct**. Select the nearby phone and confirm **Pair and send** or **Send**.
-3. **Check both screens.** Windows may request a new Wi-Fi Direct pairing even if FastShare remembers the device. Confirm the device names, then check the sender and file on Android before tapping **Accept**. Wait for **Verified**.
-
-**If the current channel is unavailable:** Leave **Require 5 GHz** enabled and clear **Require current 5 GHz Wi-Fi channel** to let Android choose another 5 GHz channel. If a VPN routes the peer through its tunnel, FastShare stops. It won’t change VPN policy or retry over the LAN. [Pairing, routing and timing details](docs/DIRECT-APP.md).
+Android hosts the Direct group in both directions. Keep the phone app open and both devices on their usual Wi-Fi. Windows may ask which nearby phone to connect to, or request system pairing the first time. Verify the device before confirming. FastShare never switches to regular Wi-Fi automatically if Direct fails. [Pairing, routing and timing details](docs/DIRECT-APP.md).
 
 ### Send two files over one Direct connection (development builds)
 
 Use matching Windows and Android builds with session reuse support. The first file establishes the connection. The second uses the same pinned TLS stream, Direct group and route monitoring. Both files must be selected before connecting.
 
 1. On Android, select the saved PC in **Receive → Wi-Fi → Receive via Wi-Fi Direct**. Check **Receive two files on one connection** and start receiving.
-2. On Windows, select two local files and the saved phone. Choose **More options → Send via Wi-Fi Direct**. Check both file names and sizes, select the matching phone and confirm.
+2. On Windows, select two local files and the saved phone. Open **More options → Advanced**, then **Send via Wi-Fi Direct**. Check both file names and sizes, select the matching phone and confirm.
 3. On Android, review and accept each offer separately. Each completed transfer has its own file hash, journal entry and signed receipt. If you decline the second offer, the first verified file stays saved.
 
 The second transfer can start only after the first receipt succeeds. The existing one-hour session limit covers both files. The session closes after the second transfer or on failure. No automatic reconnect or retry occurs. A file selected later needs a fresh session. **Choose fastest** still estimates one file at a time.
@@ -266,7 +264,7 @@ Standard Wi-Fi sends data through the router, which can add a second wireless ho
 |:--|:--|
 | **80 MB/s sustained speed** | The best verified single-stream result is 61.15 MB/s. |
 | **Two physical Android phones** | Camera scanning and real-world Android-to-Android Wi-Fi behavior have only been verified with emulators and a desktop JVM peer so far. |
-| **Wi-Fi Direct coverage** | Windows → Android has been verified with a 2.499 GB second file on a reused connection. Direct folders and Android → Windows Direct remain open. |
+| **Wi-Fi Direct coverage** | A Windows PC and OnePlus 12 exchanged a 1 KiB sample in each direction over Wi-Fi Direct. Both files matched their source SHA-256 and both dual-signed receipts verified independently. The 2.499 GB reuse test was Windows → Android only. |
 | **Emulator discovery** | Find nearby returned no Android peer over the emulator virtual network's mDNS/NSD. The UI transfer used the saved port-9440 address. Physical Android-to-Android discovery needs a device test. |
 | **Production signing** | Android uses a development certificate; Windows binaries are unsigned. |
 
@@ -276,7 +274,7 @@ A result counts as verified only after the destination bytes and receipt have be
 
 | Priority | Feature | Acceptance criterion | Status |
 |:--|:--|:--|:--|
-| P0 | Reverse Wi-Fi Direct | Verify a 1 GB Android → Windows transfer. | Windows → Android only |
+| P0 | Reverse Wi-Fi Direct | Verify a 1 GB Android → Windows transfer. | Large-file verification pending |
 | P0 | Updated binaries | Download an APK and Windows package containing Direct. | [0.6.1-dev preview](https://github.com/geek-alt/FastShare/releases/tag/v0.6.1-dev) |
 | P0 | Reusable Direct sessions | Revalidate an idle authenticated connection in under 1 s. | Two preselected files in development; idle reuse open |
 | P0 | Nearby discovery | Show the intended peer in under 2 s. | Open |

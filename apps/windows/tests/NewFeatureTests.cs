@@ -867,7 +867,7 @@ namespace FastShare.Windows.Tests
                     File.WriteAllText(second, "two");
                     var pair = new TransferRequest { Kind = OperationKind.Send, Transport = TransportKind.Wifi,
                         LocalIp = "192.168.49.6", PeerIp = "192.168.49.1", Port = 45000, PeerPin = Pin,
-                        Offline = true, OfflinePrefix = 24, DirectStream = true, FilePath = first, ExtraFiles = new string[] { second } };
+                        Offline = true, OfflinePrefix = 24, DirectStream = true, DirectReuse = true, FilePath = first, ExtraFiles = new string[] { second } };
                     string[] args = FtxCommandBuilder.BuildSend(pair.Clone(), paths, engine).Arguments;
                     int stream = Array.IndexOf(args, "--direct-stream");
                     int reuse = Array.IndexOf(args, "--direct-reuse");
@@ -880,17 +880,18 @@ namespace FastShare.Windows.Tests
                     Check.False(args.Contains("--folder") || args.Contains("--measure"), "no folder or profiling flags");
 
                     pair.ExtraFiles = null;
+                    pair.DirectReuse = false;
                     string[] single = FtxCommandBuilder.BuildSend(pair.Clone(), paths, engine).Arguments;
                     Check.True(single.Contains("--direct-stream") && !single.Contains("--direct-reuse"), "single Direct unchanged");
                     Check.Equal(first, single[single.Length - 1], "single positional file unchanged");
 
                     var normal = pair.Clone();
-                    normal.Offline = false; normal.OfflinePrefix = 0; normal.DirectStream = false; normal.ExtraFiles = new string[] { second };
+                    normal.Offline = false; normal.OfflinePrefix = 0; normal.DirectStream = false; normal.DirectReuse = false; normal.ExtraFiles = new string[] { second };
                     string[] lan = FtxCommandBuilder.BuildSend(normal, paths, engine).Arguments;
                     Check.False(lan.Contains("--direct-stream") || lan.Contains("--direct-reuse"), "normal multi-file send unchanged");
                     Check.Equal(second, lan[lan.Length - 1], "normal multi-file second positional");
 
-                    pair.DirectStream = true; pair.ExtraFiles = new string[] { second, Path.Combine(temp.Path, "three.bin") };
+                    pair.DirectStream = true; pair.DirectReuse = true; pair.ExtraFiles = new string[] { second, Path.Combine(temp.Path, "three.bin") };
                     File.WriteAllText(pair.ExtraFiles[1], "three");
                     Check.Throws<ArgumentException>(() => FtxCommandBuilder.BuildSend(pair, paths, engine), "Direct rejects a third file");
                 }

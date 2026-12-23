@@ -19,9 +19,14 @@ import android.os.Build;
 import android.os.HandlerThread;
 import android.os.SystemClock;
 import java.io.IOException;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
+import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -32,14 +37,26 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Single user-approved Wi-Fi Direct session for a regular receive worker.
- * Default: the phone is group owner. Diagnostic client mode: the phone joins
- * one explicitly user-selected Windows group owner. No hotspot, route change,
- * saved P2P identity or forced network binding is used.
+ * Single user-approved Wi-Fi Direct session for a regular receive or send worker.
+ * Simple mode (regular app Direct): the phone is always group owner, with no
+ * diagnostic options; simpleOwner receives one normal manifest, simpleSender
+ * sends to the joined saved Windows PC using the API 35 client IP or, only in
+ * send mode, the PC's untrusted UDP readiness endpoint hint. Diagnostic client
+ * mode: the phone joins one explicitly user-selected Windows group owner. No
+ * hotspot, route change, saved P2P identity or forced network binding is used.
  */
 @SuppressLint("MissingPermission")
 final class DirectReceive implements AutoCloseable {
     static final int PORT = 45000;
+    /** Same numeric port as Windows DirectSend.Port; the TCP listener and UDP hint port match. */
+    static final int READINESS_HINT_PORT = PORT;
+    /** Exact ASCII bytes Windows repeats to the Android group owner after its TCP listener is bound. */
+    static final byte[] READINESS_HINT =
+            "FTX-DIRECT-READY/1".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+    /** Bounded wait for the joined Windows client's verified address before an Android Direct send. */
+    static final long SEND_PEER_TIMEOUT_MS = 60000L;
+    /** Normal simple mode accepts one manifest up to the native engine's manifest entry limit. */
+    static final int MAX_SIMPLE_MANIFEST_FILES = 10000;
     static final long FILE_LIMIT = 100_000_000_000L;
     static final int CLIENT_GROUP_NONE = 0;
     static final int CLIENT_GROUP_LEAVE = 1;
@@ -135,6 +152,15 @@ final class DirectReceive implements AutoCloseable {
     private Boolean loggedWindowsOwner;
     private Boolean loggedLocalOwner;
 
+    /** Simple regular-app Direct mode: phone hosts the group with no diagnostic options. */
+    private final boolean simpleMode;
+    /** Simple Android Direct SEND: also listens for the untrusted Windows UDP readiness hint. */
+    private final boolean sendMode;
+    private volatile DatagramSocket hintSocket;
+    private volatile String hintPeer;
+    private volatile boolean peerFromHint;
+    private int memberSamples;
+
     DirectReceive(Context context) { this(context, false, false, false, false); }
 
     DirectReceive(Context context, boolean fiveOnly, boolean sameChannel, boolean timing, boolean osBuffers) {
@@ -153,17 +179,40 @@ final class DirectReceive implements AutoCloseable {
 
     DirectReceive(Context context, boolean fiveOnly, boolean sameChannel, boolean timing, boolean osBuffers,
             boolean diagnosticOwnerFrequency, OwnerChooser chooser, boolean twoFiles) {
+        this(context, fiveOnly, sameChannel, timing, osBuffers, diagnosticOwnerFrequency, chooser, twoFiles,
+                false, false);
+    }
+
+    private DirectReceive(Context context, boolean fiveOnly, boolean sameChannel, boolean timing, boolean osBuffers,
+            boolean diagnosticOwnerFrequency, OwnerChooser chooser, boolean twoFiles, boolean sendMode,
+            boolean simpleMode) {
         this.osBuffers = !timing || osBuffers;
         this.joinWindows = chooser != null;
-        this.sameChannel = !joinWindows && fiveOnly && sameChannel;
-        this.diagnosticOwnerFrequency = diagnosticOwnerSelected(
-                fiveOnly, this.sameChannel, joinWindows, diagnosticOwnerFrequency);
+        this.simpleMode = simpleMode && !this.joinWindows;
+        this.sendMode = sendMode && this.simpleMode;
+        this.sameChannel = !this.joinWindows && !this.simpleMode && fiveOnly && sameChannel;
+        this.diagnosticOwnerFrequency = !this.simpleMode && diagnosticOwnerSelected(
+                fiveOnly, this.sameChannel, this.joinWindows, diagnosticOwnerFrequency);
         this.timing = timing;
-        this.twoFiles = twoFiles;
+        this.twoFiles = !this.simpleMode && twoFiles;
         app = context.getApplicationContext();
-        this.fiveOnly = fiveOnly;
+        this.fiveOnly = !this.simpleMode && fiveOnly;
         this.chooser = chooser;
     }
+
+    /** Regular-app Direct receive: phone hosts P2P, accepts one normal manifest with explicit Accept. */
+    static DirectReceive simpleOwner(Context context) {
+        return new DirectReceive(context, false, false, false, false, false, null, false, false, true);
+    }
+
+    /** Regular-app Direct send: phone hosts P2P, waits for one joined Windows PC, then sends. */
+    static DirectReceive simpleSender(Context context) {
+        return new DirectReceive(context, false, false, false, false, false, null, false, true, true);
+    }
+
+    boolean isSimpleMode() { return simpleMode; }
+    boolean isSendMode() { return sendMode; }
+    boolean peerFromHint() { return peerFromHint; }
 
     static boolean diagnosticOwnerSelected(boolean fiveOnly, boolean sameChannel,
             boolean joinWindows, boolean diagnostic) {
@@ -258,6 +307,39 @@ final class DirectReceive implements AutoCloseable {
         return (owner & mask) == network;
     }
 
+    /**
+     * Exact readiness hint payload and source validation. The hint is untrusted
+     * endpoint information only: the payload must be exactly FTX-DIRECT-READY/1
+     * and the source must be a valid host on the owner's private same-subnet
+     * Direct subnet (never the local, network, broadcast or off-subnet address).
+     * It never authenticates or approves anything.
+     */
+    static boolean validReadinessHint(byte[] data, int offset, int length, String source,
+            String localAddress, int prefixLength) {
+        if (data == null || offset < 0 || length != READINESS_HINT.length
+                || offset + length > data.length) return false;
+        for (int i = 0; i < length; i++) {
+            if (data[offset + i] != READINESS_HINT[i]) return false;
+        }
+        if (source == null) return false;
+        return clientPairValid(source, localAddress, prefixLength);
+    }
+
+    /**
+     * Resolves the owner's peer address. The OS-reported client IP always wins
+     * when present; the untrusted hint is used only when the OS omits the IP
+     * AND one stable joined P2P member is already established. If both exist
+     * and disagree, the session fails closed.
+     */
+    static String resolveOwnerPeerAddress(String osReported, String hint, boolean stableJoinedMember)
+            throws IOException {
+        if (osReported != null && hint != null && !osReported.equals(hint)) {
+            throw new IOException("The joined PC's reported address disagrees with its untrusted Wi-Fi Direct readiness hint. No file sent.");
+        }
+        if (osReported != null) return osReported;
+        return stableJoinedMember ? hint : null;
+    }
+
     static boolean clientGroupMatches(boolean groupFormed, boolean localIsOwner,
             String groupOwnerAddress, String selectedOwnerAddress) {
         String selected = normalizeP2pAddress(selectedOwnerAddress);
@@ -289,6 +371,17 @@ final class DirectReceive implements AutoCloseable {
 
     static boolean accepts(long files, long bytes, boolean joined) {
         return joined && files == 1 && bytes > 0 && bytes <= FILE_LIMIT;
+    }
+
+    /**
+     * Simple-mode Direct receive accepts one normal FTX manifest with one or
+     * more files (bounded by the engine's 10,000-entry manifest limit) inside
+     * the same 100 GB total limit. This is the ordinary single-manifest path;
+     * the advanced two-file reuse option still uses one file per transfer.
+     */
+    static boolean acceptsManifest(long files, long bytes, boolean joined) {
+        return joined && files >= 1 && files <= MAX_SIMPLE_MANIFEST_FILES
+                && bytes > 0 && bytes <= FILE_LIMIT;
     }
 
     private static void require(boolean value, String reason) throws IOException {
@@ -560,6 +653,7 @@ final class DirectReceive implements AutoCloseable {
                         require(prefix >= 8 && prefix <= 30, "Invalid Direct subnet");
                         address = binding.getAddress().getHostAddress();
                         guard();
+                        if (sendMode) openReadinessListener();
                         lastGood = SystemClock.elapsedRealtime();
                         monitor = new Thread(this::watch, "FastShare-Direct-watch");
                         monitor.start();
@@ -1005,6 +1099,121 @@ final class DirectReceive implements AutoCloseable {
     }
     private String clientKey;
     private int interfaceIndex;
+
+    /** Unforced OS route check plus pinned-identity bookkeeping for the one joined owner peer. */
+    @android.annotation.TargetApi(35)
+    private boolean verifyOwnerPeer(android.net.wifi.p2p.WifiP2pDevice client, String candidate,
+            boolean fromHint) throws IOException {
+        require(!address.equals(candidate), "Invalid Direct peer");
+        String identity = client.deviceAddress + ":" + candidate;
+        require(clientKey == null || identity.equals(clientKey), "Direct peer replaced");
+        InetAddress target;
+        try {
+            target = android.net.InetAddresses.parseNumericAddress(candidate);
+        } catch (RuntimeException invalid) {
+            throw new IOException("Invalid Direct peer");
+        }
+        if (!(target instanceof Inet4Address)) throw new IOException("Invalid Direct peer");
+        // UDP connect asks the OS for its preferred source; no datagram is sent.
+        try (DatagramSocket route = new DatagramSocket()) {
+            route.connect(target, PORT);
+            InetAddress source = route.getLocalAddress();
+            if (!address.equals(source.getHostAddress())) {
+                LinkProperties link = connectivity.getLinkProperties(original);
+                NetworkCapabilities caps = connectivity.getNetworkCapabilities(original);
+                boolean vpn = link != null && caps != null
+                        && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                        && link.getLinkAddresses().stream().anyMatch(a -> source.equals(a.getAddress()));
+                throw new IOException(vpn
+                        ? "Android selected the VPN for the PC instead of Wi-Fi Direct. No file sent."
+                        : "Android did not select the Wi-Fi Direct address for the PC. No file sent.");
+            }
+        }
+        clientKey = identity;
+        peer = candidate;
+        peerFromHint = fromHint;
+        return true;
+    }
+
+    /** Any concrete OS-reported client IPv4, or null when the driver omits it. */
+    @android.annotation.TargetApi(35)
+    private static String reportedPeerAddress(android.net.wifi.p2p.WifiP2pDevice client) {
+        try {
+            InetAddress reported = client.getIpAddress();
+            if (reported instanceof Inet4Address && !reported.isAnyLocalAddress()
+                    && !reported.isLoopbackAddress()) {
+                return reported.getHostAddress();
+            }
+        } catch (RuntimeException unavailable) {
+            // Treated as omitted; the untrusted readiness hint may still be used.
+        }
+        return null;
+    }
+
+    /**
+     * Android Direct SEND only. Binds UDP 45000 on the owner's Direct address
+     * as soon as the group owner address exists, so the Windows receiver's
+     * repeated FTX-DIRECT-READY/1 datagrams are queued until one stable P2P
+     * member is visible. A bind failure only disables the hint fallback; the
+     * API 35 getIpAddress() path stays operational.
+     */
+    private void openReadinessListener() {
+        if (!sendMode || address == null || prefix < 8) return;
+        try {
+            DatagramSocket socket = new DatagramSocket(null);
+            socket.setReuseAddress(false);
+            socket.bind(new InetSocketAddress(InetAddress.getByName(address), READINESS_HINT_PORT));
+            hintSocket = socket;
+        } catch (Exception unavailable) {
+            hintSocket = null;
+            android.util.Log.w("FastShare", "Direct readiness hint listener unavailable: "
+                    + unavailable.getClass().getSimpleName());
+        }
+    }
+
+    private void closeReadinessSocket() {
+        DatagramSocket socket = hintSocket;
+        hintSocket = null;
+        if (socket != null) {
+            try { socket.close(); } catch (RuntimeException ignored) { }
+        }
+    }
+
+    /**
+     * Drains queued datagrams without blocking. Only the exact payload from a
+     * valid same-subnet private host is recorded, and conflicting sources fail
+     * closed. The recorded address stays an untrusted endpoint hint: no TLS,
+     * approval or authenticated socket state is derived from it.
+     */
+    private String pollReadinessHint() throws IOException {
+        DatagramSocket socket = hintSocket;
+        if (!sendMode || socket == null) return hintPeer;
+        byte[] buffer = new byte[64];
+        while (true) {
+            DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+            try {
+                socket.setSoTimeout(1);
+                socket.receive(packet);
+            } catch (SocketTimeoutException none) {
+                break;
+            } catch (IOException unavailable) {
+                if (closing || stopped.get() || socket.isClosed()) break;
+                throw unavailable;
+            }
+            String source = packet.getAddress() instanceof Inet4Address
+                    ? packet.getAddress().getHostAddress() : null;
+            if (!validReadinessHint(packet.getData(), packet.getOffset(), packet.getLength(),
+                    source, address, prefix)) {
+                continue;
+            }
+            if (hintPeer == null) hintPeer = source;
+            else if (!hintPeer.equals(source)) {
+                throw new IOException("Conflicting Wi-Fi Direct readiness hints. No file sent.");
+            }
+        }
+        return hintPeer;
+    }
+
     private void watch() {
         try {
             while (!closing && !stopped.get()) {
@@ -1032,45 +1241,53 @@ final class DirectReceive implements AutoCloseable {
                     // Some drivers omit the DHCP IP or discovery status here.
                     require(client.deviceAddress != null && !client.deviceAddress.isEmpty()
                             && (member == null || member.equals(client.deviceAddress)), "Direct member changed");
-                    member = client.deviceAddress;
-                    logRadio(client, g);
-                    java.net.InetAddress ip = client.getIpAddress();
-                    String socketIp = authenticatedAddress;
-                    if (socketIp != null) {
-                        require(samePeer(ip == null ? null : ip.getHostAddress(), socketIp),
-                                "Direct member and authenticated socket disagree");
-                        // JNI supplies only a numeric RFC1918 IPv4 on the bound
-                        // owner's subnet after mutual TLS with the selected PC.
-                        if (ip == null) ip = android.net.InetAddresses.parseNumericAddress(socketIp);
+                    if (!client.deviceAddress.equals(member)) {
+                        member = client.deviceAddress;
+                        memberSamples = 1;
+                    } else if (memberSamples < Integer.MAX_VALUE) {
+                        memberSamples++;
                     }
-                    if (ip instanceof Inet4Address && ip.isSiteLocalAddress()) {
-                        require(!address.equals(ip.getHostAddress()) && client.deviceAddress != null,
-                                "Invalid Direct peer");
-                        String identity = client.deviceAddress + ":" + ip.getHostAddress();
-                        require(clientKey == null || identity.equals(clientKey), "Direct peer replaced");
-                        // UDP connect asks the OS for its preferred source; no datagram is sent.
-                        try (java.net.DatagramSocket route = new java.net.DatagramSocket()) {
-                            route.connect(ip, PORT);
-                            java.net.InetAddress source = route.getLocalAddress();
-                            if (!address.equals(source.getHostAddress())) {
-                                LinkProperties link = connectivity.getLinkProperties(original);
-                                NetworkCapabilities caps = connectivity.getNetworkCapabilities(original);
-                                boolean vpn = link != null && caps != null
-                                        && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-                                        && link.getLinkAddresses().stream().anyMatch(a -> source.equals(a.getAddress()));
-                                throw new IOException(vpn
-                                        ? "Android selected the VPN for the PC instead of Wi-Fi Direct. No file sent."
-                                        : "Android did not select the Wi-Fi Direct address for the PC. No file sent.");
-                            }
+                    logRadio(client, g);
+                    if (sendMode) {
+                        // Simple Direct SEND: the API 35 client IP is preferred.
+                        // When the driver omits it, the PC's exact UDP readiness
+                        // hint is only an untrusted endpoint hint, accepted with
+                        // one stable joined P2P member, a valid same-subnet host
+                        // source, agreement with any OS-reported IP and the same
+                        // unforced OS route check. Pinned TLS to the saved key and
+                        // the PC's explicit approval still decide trust.
+                        String hint = pollReadinessHint();
+                        String osAddress = reportedPeerAddress(client);
+                        boolean stableMember = member != null && memberSamples >= 2;
+                        String chosen = resolveOwnerPeerAddress(osAddress, hint, stableMember);
+                        if (chosen != null) {
+                            require(clientPairValid(chosen, address, prefix), "Invalid Direct peer");
+                            ready = verifyOwnerPeer(client, chosen, osAddress == null);
                         }
-                        clientKey = identity;
-                        peer = ip.getHostAddress();
-                        ready = true;
+                    } else {
+                        InetAddress ip = client.getIpAddress();
+                        String socketIp = authenticatedAddress;
+                        if (socketIp != null) {
+                            require(samePeer(ip == null ? null : ip.getHostAddress(), socketIp),
+                                    "Direct member and authenticated socket disagree");
+                            // JNI supplies only a numeric RFC1918 IPv4 on the bound
+                            // owner's subnet after mutual TLS with the selected PC.
+                            if (ip == null) ip = android.net.InetAddresses.parseNumericAddress(socketIp);
+                        }
+                        if (ip instanceof Inet4Address && ip.isSiteLocalAddress()) {
+                            require(!address.equals(ip.getHostAddress()) && client.deviceAddress != null,
+                                    "Invalid Direct peer");
+                            ready = verifyOwnerPeer(client, ip.getHostAddress(), false);
+                        }
                     }
                 }
                 require(ready || !joined, "Direct peer address lost");
                 require(ready || SystemClock.elapsedRealtime() - started < 120000, "No verified PC address");
-                if (ready && !joined) android.util.Log.i("FastShare", "Direct peer and OS route verified");
+                if (ready && !joined) android.util.Log.i("FastShare", sendMode
+                        ? (peerFromHint
+                                ? "Direct joined PC endpoint accepted from untrusted readiness hint; OS route verified"
+                                : "Direct joined PC and OS route verified")
+                        : "Direct peer and OS route verified");
                 joined = ready;
                 lastGood = SystemClock.elapsedRealtime();
                 Thread.sleep(200);
@@ -1078,6 +1295,30 @@ final class DirectReceive implements AutoCloseable {
         } catch (Exception e) {
             if (!closing) abort(e instanceof IOException ? e.getMessage() : "Direct monitoring stopped");
         }
+    }
+
+    /** Current verified send peer only while the owner evidence is fresh and healthy. */
+    String verifiedPeerForSend() {
+        String current = peer;
+        return sendMode && joined && current != null && !stopped.get() && !closing && failure == null
+                && SystemClock.elapsedRealtime() - lastGood < 1000L ? current : null;
+    }
+
+    /**
+     * Bounded wait for the verified IP of the single joined Windows client.
+     * Returns null on timeout, stop, failure or group loss; the caller must
+     * fail closed and never fall back to LAN or an unverified address.
+     */
+    String awaitVerifiedPeer(long timeoutMs) throws InterruptedException {
+        long until = SystemClock.elapsedRealtime() + Math.max(0L, timeoutMs);
+        while (!closing && !stopped.get() && failure == null) {
+            String current = verifiedPeerForSend();
+            if (current != null) return current;
+            long left = until - SystemClock.elapsedRealtime();
+            if (left <= 0L) return null;
+            Thread.sleep(Math.min(100L, left));
+        }
+        return null;
     }
 
     boolean canAccept(long files, long bytes) {
@@ -1093,10 +1334,12 @@ final class DirectReceive implements AutoCloseable {
                 return false;
             }
         }
+        boolean withinLimits = simpleMode
+                ? acceptsManifest(files, bytes, true) : accepts(files, bytes, true);
         String reason = stopped.get() || closing ? "receiver stopped"
                 : !joined ? "no verified Direct client address"
                 : SystemClock.elapsedRealtime() - lastGood >= 500 ? "stale group evidence"
-                : !accepts(files, bytes, true) ? "file count or size outside limits"
+                : !withinLimits ? "file count or size outside limits"
                 : !authenticatedPeerMatches(peer, NativeBridge.authenticatedAddress()) ? "socket peer does not match group" : null;
         if (reason != null) android.util.Log.w("FastShare", "Direct offer blocked: " + reason);
         return reason == null;
@@ -1113,6 +1356,7 @@ final class DirectReceive implements AutoCloseable {
 
     void abort(String reason) {
         if (chooser != null) chooser.close();
+        closeReadinessSocket();
         if (stopped.compareAndSet(false, true)) {
             if (failure == null || !failure.contains(ROLE_REVERSAL_REASON)) failure = reason;
             NativeBridge.stopOffline();
@@ -1130,8 +1374,12 @@ final class DirectReceive implements AutoCloseable {
     }
 
     @Override public void close() {
+        // A worker interrupted by Activity teardown must still be able to run
+        // the bounded ownership checks and group removal below.
+        boolean wasInterrupted = Thread.interrupted();
         closing = true;
         if (chooser != null) chooser.close();
+        closeReadinessSocket();
         if (monitor != null) monitor.interrupt();
         try {
             if (joinWindows) {
@@ -1164,6 +1412,7 @@ final class DirectReceive implements AutoCloseable {
         } finally {
             if (channel != null && Build.VERSION.SDK_INT >= 27) channel.close();
             callbacks.quitSafely();
+            if (wasInterrupted) Thread.currentThread().interrupt();
         }
     }
 
