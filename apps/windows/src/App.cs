@@ -2,6 +2,10 @@ using System;
 using System.Windows;
 using System.Windows.Threading;
 
+[assembly: System.Reflection.AssemblyVersion("0.7.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.7.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("0.7.0")]
+
 namespace FastShare.Windows
 {
     public sealed class FastShareApp : Application

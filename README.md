@@ -3,8 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/geek-alt/FastShare/releases/latest"><img alt="Stable 0.4.0" src="https://img.shields.io/badge/stable-0.4.0-2656E8?style=flat-square"></a>
-  <a href="https://github.com/geek-alt/FastShare/releases/tag/v0.6.1-dev"><img alt="Preview 0.6.1-dev" src="https://img.shields.io/badge/preview-0.6.1--dev-1449B3?style=flat-square"></a>
+  <a href="https://github.com/geek-alt/FastShare/releases/latest"><img alt="Stable 0.7.0" src="https://img.shields.io/badge/stable-0.7.0-2656E8?style=flat-square"></a>
   <img alt="Android 8 or newer" src="https://img.shields.io/badge/Android-8%2B-087C67?style=flat-square">
   <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%2F%2011-1566BD?style=flat-square">
   <a href="LICENSE"><img alt="MITNC-1.0, source-available" src="https://img.shields.io/badge/license-MITNC--1.0-334766?style=flat-square"></a>
@@ -20,25 +19,14 @@
   <a href="docs/DEVELOPMENT-0.6.md#independent-receipt-verification">Verify a receipt</a>
 </p>
 
-## In the current source build
+## What's new in 0.7.0
 
-**23 December 2026 · [Source 13df011](https://github.com/geek-alt/FastShare/commit/13df011e85d3e6d311e575aa48c897fecd9c140c)** — Wi-Fi Direct is now beside Wi-Fi and USB on both devices. A Windows 11 PC and a OnePlus 12 running Android 17 [sent and received verified files in both directions](#latest-device-checks). [See the 5 GHz results](#5-ghz-host-comparison).
+- **[Wi-Fi Direct in both directions](#wi-fi-direct-in-both-directions).** Choose Wi-Fi Direct beside Wi-Fi and USB in the regular Windows and Android apps. [See the device checks](#latest-device-checks).
+- **Fewer steps on shared Wi-Fi.** Tap **Ready for files · 10 min** on Android. Drop files on Windows and click **Send to [phone name]**. Each offer still requires approval.
+- **Visible Windows approvals.** Incoming offers show **Accept file** and **Decline** above the main screen for up to 60 seconds.
+- **Advanced connections.** Compare estimated transfer times or [send two separately approved files on one Direct connection](#send-two-files-over-one-direct-connection).
 
-On Android, tap **Ready for files · 10 min** once. Drop files on Windows, click **Send to [phone name]**, then tap **Accept** on the phone. Keep both devices on the same Wi-Fi and FastShare open on Android. [Set up a saved device](#quick-start).
-
-The [source build](#build-from-source) also includes [Wi-Fi Direct setup instructions](#wi-fi-direct-in-both-directions), route estimates for both Direct hosts and [two files on one Direct connection](#send-two-files-over-one-direct-connection-development-builds). **The 0.6.1 preview downloads below predate these changes.**
-
-## 0.6.1 development preview
-
-[Release notes](https://github.com/geek-alt/FastShare/releases/tag/v0.6.1-dev) · [Android APK](https://github.com/geek-alt/FastShare/releases/download/v0.6.1-dev/FastShare-Android-0.6.1-dev.apk) · [Windows x64 ZIP](https://github.com/geek-alt/FastShare/releases/download/v0.6.1-dev/FastShare-Windows-0.6.1-dev.zip) · [Checksums](https://github.com/geek-alt/FastShare/releases/download/v0.6.1-dev/SHA256SUMS.txt)
-
-- **Choose fastest on Windows.** Compare estimated completion times for local Wi-Fi and Android-hosted Wi-Fi Direct. [Preview selection rules](docs/PREVIEW-0.6.1.md#what-the-estimates-mean).
-- **Send folders directly.** FastShare preserves nested paths and verifies each file with SHA-256. Supported selections need no temporary ZIP. Use ZIP for empty directories or providers that cannot reopen files.
-- **Receive from any trusted device.** The 0.6.1 preview allows one approved transfer from a saved device during a ten-minute listening window.
-- **Export a signed receipt.** When both devices support it, they sign the file list and completion record. Check a receipt offline with the Windows CLI or the [standalone Python verifier](tools/verify_receipt.py).
-- **Transfer in process on Windows.** The x64 app uses a native DLL for ordinary transfers. Keep all three binaries together when extracting the ZIP.
-
-This is a test build. **[0.4.0 remains the stable release](https://github.com/geek-alt/FastShare/releases/latest).** Read the [installation notes, limitations and physical test results](docs/PREVIEW-0.6.1.md) before upgrading. The [0.5.0 preview](https://github.com/geek-alt/FastShare/releases/tag/v0.5.0-preview) is still available.
+[Download 0.7.0](#download) · [Release notes](https://github.com/geek-alt/FastShare/releases/tag/v0.7.0) · [5 GHz results](#5-ghz-host-comparison)
 
 ## Highlights
 
@@ -55,7 +43,7 @@ This is a test build. **[0.4.0 remains the stable release](https://github.com/ge
 
 ## Screens
 
-**Current source build** · Choose files and a saved phone on Windows. Tap **Ready for files** on Android to start the ten-minute window.
+**FastShare 0.7.0** · Choose files and a saved phone on Windows. Tap **Ready for files** on Android to start the ten-minute window.
 
 <p align="center">
   <img src="docs/images/windows-send.png" width="56%" alt="Windows Send screen with numbered steps to choose files and select the saved phone">
@@ -79,23 +67,23 @@ This is a test build. **[0.4.0 remains the stable release](https://github.com/ge
 
 | Build | File | Notes |
 |:--|:--|:--|
-| **Android 8.0+** | [FastShare-Android-0.4.0.apk](https://github.com/geek-alt/FastShare/releases/download/v0.4.0/FastShare-Android-0.4.0.apk) | Version 0.4.0, versionCode 9, non-debuggable release build |
-| **Windows 10/11 x64** | [FastShare-Windows-0.4.0.zip](https://github.com/geek-alt/FastShare/releases/download/v0.4.0/FastShare-Windows-0.4.0.zip) | Unzip and keep **FastShare.exe** in the same folder as **ftx.exe** |
-| **Everything** | [FastShare-v0.4.0-Complete.zip](https://github.com/geek-alt/FastShare/releases/download/v0.4.0/FastShare-v0.4.0-Complete.zip) | Android APK, Windows archive, notes and licenses in one download |
-| **Source** | [FastShare-0.4.0-Source.zip](https://github.com/geek-alt/FastShare/releases/download/v0.4.0/FastShare-0.4.0-Source.zip) | Source snapshot at tag **v0.4.0** |
+| **Android 8.0+** | [FastShare-Android-0.7.0.apk](https://github.com/geek-alt/FastShare/releases/download/v0.7.0/FastShare-Android-0.7.0.apk) | Version 0.7.0, versionCode 13, non-debuggable release build |
+| **Windows 10/11 x64** | [FastShare-Windows-0.7.0.zip](https://github.com/geek-alt/FastShare/releases/download/v0.7.0/FastShare-Windows-0.7.0.zip) | Unzip and keep **FastShare.exe**, **fastshare_engine.dll** and **ftx.exe** together |
+| **Everything** | [FastShare-v0.7.0-Complete.zip](https://github.com/geek-alt/FastShare/releases/download/v0.7.0/FastShare-v0.7.0-Complete.zip) | Android APK, Windows archive, notes and licenses in one download |
+| **Source** | [FastShare-0.7.0-Source.zip](https://github.com/geek-alt/FastShare/releases/download/v0.7.0/FastShare-0.7.0-Source.zip) | Source snapshot at tag **v0.7.0** |
 
-Checksums: [SHA256SUMS.txt](https://github.com/geek-alt/FastShare/releases/download/v0.4.0/SHA256SUMS.txt) &nbsp;|&nbsp; Full test report: [docs/VALIDATION.md](docs/VALIDATION.md)
+Checksums: [SHA256SUMS.txt](https://github.com/geek-alt/FastShare/releases/download/v0.7.0/SHA256SUMS.txt) &nbsp;|&nbsp; [Latest checks](#latest-device-checks)
 
 > [!NOTE]
-> **Preview signing.** Android uses a local development certificate and Windows binaries are unsigned. Expect an Android install warning and possibly a Windows SmartScreen prompt. Replace both signing setups before public store distribution.
+> **Signing and updates.** Android uses a local development certificate and Windows binaries are unsigned. Expect an Android install warning and possibly a Windows SmartScreen prompt. Install over the existing regular Android app. Clearing data or uninstalling removes saved identities and pairings.
 
-Requirements: Android 8.0 or newer; Windows 10/11 x64. The optional Android **No router?** hotspot needs Android 13+; requesting the 5 GHz hotspot band needs Android 16.1+ and supported hardware.
+Requirements: Android 8.0 or newer; Windows 10/11 x64. Wi-Fi Direct requires Android 15+ and compatible hardware. The optional Android **No router?** hotspot needs Android 13+; requesting the 5 GHz hotspot band needs Android 16.1+ and supported hardware.
 
 ## Quick start
 
 ### From a saved Windows PC to Android
 
-Keep both devices on the same Wi-Fi. In the updated development builds:
+Keep both devices on the same Wi-Fi.
 
 - **Once per session:** Tap **Ready for files · 10 min** on the phone and keep FastShare open. Only saved devices can offer files. Use **Stop** to end the session early.
 - **For each send:** Drop or select files on the PC. Click **Send to [phone name]**, then tap **Accept** on the phone after checking the sender and file details. Selecting a file alone never starts a transfer.
@@ -123,7 +111,7 @@ After a successful transfer the phone waits for the next offer until the origina
 2. Review local Wi-Fi and Android-hosted Direct. Include Windows hosting only if you want to use that diagnostic mode with a previously associated phone. For Android hosting, start receiving on the phone first. For Windows hosting, start advertising on the PC first.
 3. Confirm the route and recipient, then approve the expected offer on the phone. A different route needs fresh confirmation.
 
-The development build estimates completion for a ready receiver. For file size $S$ in decimal MB and payload speed $V$ in MB/s:
+FastShare estimates completion for a ready receiver. For file size $S$ in decimal MB and payload speed $V$ in MB/s:
 
 $$
 T_{success}=T_{setup}+T_{preparation}+S/V+T_{verification}
@@ -171,7 +159,7 @@ The single-file chooser opens a fresh authenticated connection. The two-file Dir
 
 ### Wi-Fi Direct in both directions
 
-Use matching source builds on Windows and Android 15 or later. Pair the devices in FastShare first. **Wi-Fi Direct** sits beside **Wi-Fi** and **USB** in the regular app. You don't need the Direct Lab app. The [0.6.1-dev preview](#061-development-preview) has the older [Windows-to-Android workflow](docs/DIRECT-APP.md).
+Use FastShare 0.7.0 on Windows and Android 15 or later. Pair the devices in FastShare first. **Wi-Fi Direct** sits beside **Wi-Fi** and **USB** in the regular app. You don't need the Direct Lab app. The [0.6.1-dev preview](https://github.com/geek-alt/FastShare/releases/tag/v0.6.1-dev) has the older [Windows-to-Android workflow](docs/DIRECT-APP.md).
 
 1. **Receiver:** Choose **Receive → Wi-Fi Direct** and the saved sender. Start receiving if prompted.
 2. **Sender:** Choose **Send → Wi-Fi Direct**, select files and the saved recipient, then press **Send**.
@@ -179,7 +167,7 @@ Use matching source builds on Windows and Android 15 or later. Pair the devices 
 
 Android hosts the Direct group in both directions. Keep the phone app open and both devices on their usual Wi-Fi. Windows may ask which nearby phone to connect to, or request system pairing the first time. Verify the device before confirming. FastShare never switches to regular Wi-Fi automatically if Direct fails. [Pairing, routing and timing details](docs/DIRECT-APP.md).
 
-### Send two files over one Direct connection (development builds)
+### Send two files over one Direct connection
 
 Use matching Windows and Android builds with session reuse support. The first file establishes the connection. The second uses the same pinned TLS stream, Direct group and route monitoring. Both files must be selected before connecting.
 
@@ -318,7 +306,6 @@ A result counts as verified only after the destination bytes and receipt have be
 | Priority | Feature | Acceptance criterion | Status |
 |:--|:--|:--|:--|
 | P0 | Reverse Wi-Fi Direct | Verify a 1 GB Android → Windows transfer. | 1 KiB verified; 1 GB pending |
-| P0 | Updated binaries | Publish matching Windows and Android packages with two-way Direct. | Source available; [0.6.1-dev preview](https://github.com/geek-alt/FastShare/releases/tag/v0.6.1-dev) supports Windows → Android Direct only |
 | P0 | Reusable Direct sessions | Revalidate an idle authenticated connection in under 1 s. | Two preselected files in development; idle reuse open |
 | P0 | Nearby discovery | Show the intended peer in under 2 s. | Open |
 | P0 | Connection setup | Median setup below 5 s for previously associated devices. | No paired-only result yet; [5 GHz comparison](#5-ghz-host-comparison) includes pairing time |
@@ -327,7 +314,7 @@ A result counts as verified only after the destination bytes and receipt have be
 | P1 | Remembered devices | Two or three user interactions with explicit approval. | Shared Wi-Fi: one setup tap per session, then Send and Accept after selection |
 | P1 | Direct folders | Verify 1,000 files without a temporary ZIP. | Regular Wi-Fi supports folders |
 | P1 | Controlled channel comparison | Measure same-channel and different-channel runs where supported. | Test phone could not host on router channel 120 |
-| P1 | Automatic transport selection | Choose the supported path with the lowest estimated completion time. | Windows preview; physical prediction accuracy unmeasured |
+| P1 | Automatic transport selection | Choose the supported path with the lowest estimated completion time. | Available on Windows; physical prediction accuracy unmeasured |
 | P1 | Physical Android-to-Android | Verify both directions between two physical phones. | Emulator coverage only |
 | P1 | Sustained throughput | Sustain 120–125 MB/s of encrypted payload. Measure verified file speed separately. | Open |
 | P2 | Production distribution | Sign the APK with a production key and sign the Windows executables. | Development APK certificate; unsigned Windows binaries |
@@ -339,7 +326,7 @@ A result counts as verified only after the destination bytes and receipt have be
 - **Every transfer needs approval.** The receiver sees the sender, first filename, file count and total size before choosing **Accept** or **Decline**.
 - **Integrity is checked.** The receiver verifies SHA-256 and reports completion only when it matches. FTX v1 uses checkpointed chunks and immediate acknowledgement from the receiver.
 - **No accounts, ads or telemetry service.** There is no cloud component, analytics SDK or upload quota. File content stays on your local network.
-- **Small permission surface.** The development build requests Precise location only for the optional Wi-Fi Direct station check. Normal sharing needs no location permission. Camera access is asked only when scanning a pairing code; local-network access is asked when a LAN action first needs it. QR invitations are protected from screenshots.
+- **Small permission surface.** FastShare requests Precise location only for the optional Wi-Fi Direct station check. Normal sharing needs no location permission. Camera access is asked only when scanning a pairing code; local-network access is asked when a LAN action first needs it. QR invitations are protected from screenshots.
 - **Your system settings stay yours.** FastShare does not alter VPN configuration, router settings, firewall policy, default routes or saved Wi-Fi profiles. If an active VPN or network policy blocks the local peer, pairing stops with a clear message instead of bypassing it.
 
 ## Under the hood
@@ -351,7 +338,7 @@ A result counts as verified only after the destination bytes and receipt have be
 | **Windows app** (`apps/windows/`) | WPF interface, saved devices, QR/SAS pairing, nearby search, receive consent, live progress and native DLL integration. |
 | **Tools** (`tools/`) | Disposable phone-peer and emulator test harnesses used to verify both sides without touching normal app data. |
 
-The Android app calls the shared Rust engine through JNI. The Windows development build uses `fastshare_engine.dll` for transfers and `ftx.exe` for pairing, identity, trust, discovery and fallback. Both share the same wire protocol and cryptography code.
+The Android app calls the shared Rust engine through JNI. The Windows app uses `fastshare_engine.dll` for transfers and `ftx.exe` for pairing, identity, trust, discovery and fallback. Both share the same wire protocol and cryptography code.
 
 ## Build from source
 
