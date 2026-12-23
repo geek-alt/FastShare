@@ -10,14 +10,17 @@
   <a href="LICENSE"><img alt="MITNC-1.0, source-available" src="https://img.shields.io/badge/license-MITNC--1.0-334766?style=flat-square"></a>
 </p>
 
-**Send files and folders between Android and Windows, or between two Android devices.** Pair once by QR code, choose what to send, and let the recipient approve the transfer. Files stay on your local Wi-Fi. No account or cloud storage is required.
+**Send files and folders between Android and Windows, or between two Android devices.** Pair by QR code, choose what to send and approve it on the receiving device. Transfers stay local. No account or cloud storage is required.
 
 <p align="center">
   <a href="#download"><strong>Stable downloads</strong></a> &nbsp; · &nbsp;
   <a href="#quick-start">Quick start</a> &nbsp; · &nbsp;
+  <a href="#wi-fi-direct-windows-to-android">Wi-Fi Direct</a> &nbsp; · &nbsp;
   <a href="#performance">Speed tests</a> &nbsp; · &nbsp;
   <a href="docs/DEVELOPMENT-0.6.md#independent-receipt-verification">Verify a receipt</a>
 </p>
+
+**New in source:** [Wi-Fi Direct for Windows → Android](#wi-fi-direct-windows-to-android) reached **59.22 MB/s** during a verified 1 GB transfer. [Compare the three test runs](#wi-fi-direct-results).
 
 ## 0.6.0 development preview
 
@@ -88,6 +91,18 @@ In **0.6.0-dev**, the receiver can tap **Receive from any trusted device** inste
 > [!TIP]
 > **No devices under Find nearby?** The receiver must be on the same Wi-Fi and have tapped **Receive nearby**. Guest networks often isolate clients. An already-paired device still uses its saved address when visibility is off.
 
+### Wi-Fi Direct: Windows to Android
+
+**Build both apps from [current source](#build-from-source).** The linked `v0.6.0-dev` downloads predate these Direct controls. Use the regular Wi-Fi workflow above for folders, multiple files or transfers in the other direction.
+
+Keep both devices on their usual Wi-Fi and pair them in FastShare using step 2 above. Direct sends one file at a time (1 byte to 100 decimal GB) and limits each session to one hour.
+
+1. **Android 15 or later:** Open **Receive → Wi-Fi**, select the saved PC and tap **Receive via Wi-Fi Direct**. For a 5 GHz link, check **Require 5 GHz for this transfer**. Tap **Start receiving**.
+2. **Windows:** Within two minutes, open **Send → Wi-Fi**, select the saved phone and one file, then choose **Send via Wi-Fi Direct**. Select the nearby phone and confirm **Pair and send** or **Send**.
+3. **Check both screens.** Windows may request a new Wi-Fi Direct pairing even if FastShare remembers the device. Confirm the device names, then check the sender and file on Android before tapping **Accept**. Wait for **Verified**.
+
+**If the current channel is unavailable:** Leave **Require 5 GHz** enabled and clear **Require current 5 GHz Wi-Fi channel** to let Android choose another 5 GHz channel. If a VPN routes the peer through its tunnel, FastShare stops. It won’t change VPN policy or retry over the LAN. [Pairing, routing and timing details](docs/DIRECT-APP.md).
+
 ### How a share works
 
 ```mermaid
@@ -104,6 +119,24 @@ flowchart LR
 The physical path is: **device -> your Wi-Fi router -> other device**. FastShare encrypts the connection end to end between the paired apps; the router forwards the encrypted stream. Nothing is uploaded to the internet.
 
 ## Performance
+
+### Wi-Fi Direct results
+
+Windows 11 sent the same 1 GB file to a OnePlus 12 running Android 17. Each run used a fresh filename, pinned TLS and a separate Direct connection while both internet routes stayed on their VPNs. The destination SHA-256 and both receipt signatures verified in every run.
+
+| Sender acknowledgements | TCP buffers | Direct channel | Payload speed | Engine time |
+|:--|:--|--:|--:|--:|
+| Batch | Fixed | 40 | 45.47 MB/s | 28.98 s |
+| Rolling | Fixed | 40 | 52.90 MB/s | 26.23 s |
+| **Rolling** | **System-managed** | **161** | **59.22 MB/s** | **23.11 s** |
+
+Payload speed uses sender progress reports. Engine time includes preparation, approval and verification. The fastest run averaged **43.28 MB/s** over that interval, with a separate **16.56 s** for Windows connection setup.
+
+Rolling acknowledgements cut waiting time from 2.67 s to 0.24 s on channel 40. The fastest run also used a different channel, so we can’t attribute the entire gain to buffer sizing. Current Direct builds use rolling acknowledgements and system-managed buffers by default. [Full measurements and test settings](docs/DIRECT-APP.md#direct-tcp-and-channel-comparison--23-december-2026).
+
+The PC used Wi-Fi 7 for its router connection and Wi-Fi 6 for the measured Direct link. Android could not host a Direct group on the router’s channel 120. Same-channel performance and sustained 5 GB and 10 GB Direct speeds remain unmeasured.
+
+### Regular Wi-Fi and engine benchmarks
 
 <p align="center">
   <img src="docs/images/speed.svg" alt="Bar chart of measured FastShare transfer speeds from 49.29 to 73.46 MB/s compared with the 80 MB/s target" width="100%">
@@ -124,7 +157,7 @@ These are the measured numbers on the development pair: **OnePlus 12** and a **W
 > [!IMPORTANT]
 > **The sustained 80 MB/s target remains open.** The fastest verified single transfer measured 61.15 MB/s. In a separate [concurrency experiment](docs/DEVELOPMENT-0.6.md#scope-of-verification), three simultaneous sends reached 65.34 MB/s combined, including preparation. Android-to-Android throughput has not been benchmarked.
 
-**Why it is not at 80 MB/s yet:** standard Wi-Fi sends the file through the router in two wireless hops, both sharing airtime with nearby networks. Changing the PC adapter temporarily to Wi-Fi 7 mode measured slower, so the original Wi-Fi 5 mode was restored. The next step is testing a direct wireless path while preserving normal Wi-Fi and internet access. See [docs/NETWORK.md](docs/NETWORK.md) for the research notes and [docs/VALIDATION.md](docs/VALIDATION.md) for every measured run.
+Standard Wi-Fi sends data through the router, which can add a second wireless hop. Direct uses a separate device-to-device link. The [network research](docs/NETWORK.md) and [validation record](docs/VALIDATION.md) cover the earlier Wi-Fi tests.
 
 ## Verified and not yet
 
@@ -141,7 +174,7 @@ These are the measured numbers on the development pair: **OnePlus 12** and a **W
 |:--|:--|
 | **80 MB/s sustained speed** | The best verified single-stream result is 61.15 MB/s. |
 | **Two physical Android phones** | Camera scanning and real-world Android-to-Android Wi-Fi behavior have only been verified with emulators and a desktop JVM peer so far. |
-| **Concurrent Wi-Fi Direct** | Development preview in the regular apps: Windows sends one file (1 byte through 100 decimal GB) to an Android 15+ group owner. Requires saved FastShare keys. Select a nearby phone to request Windows Direct pairing in the app. The best verified 1 GB 5 GHz Direct run reached 59.22 MB/s during payload (43.28 MB/s including approval and verification). [TCP and channel comparison](docs/DIRECT-APP.md#direct-tcp-and-channel-comparison--23-december-2026). [Setup and timing](docs/DIRECT-APP.md). |
+| **Wi-Fi Direct coverage** | Windows-to-Android single-file transfers are verified through 1 GB. Direct folder transfers and Android-to-Windows Direct sends are unsupported. |
 | **Emulator discovery** | Find nearby returned no Android peer over the emulator virtual network's mDNS/NSD. The UI transfer used the saved port-9440 address. Physical Android-to-Android discovery needs a device test. |
 | **Production signing** | Android uses a development certificate; Windows binaries are unsigned. |
 
