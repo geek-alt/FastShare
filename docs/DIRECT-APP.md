@@ -8,7 +8,25 @@ The preview supports one Windows-to-Android file per approval. Both devices need
 
 The sender checks the WinRT endpoint pair and Windows route and adapter. The receiver checks the group owner, interface, client and OS-selected source, and compares the authenticated socket peer with the P2P client address when available. If Android omits that field, the receiver requires one stable group member, the pinned TLS peer on the owner subnet, and an unforced OS route back to that peer using the owner address. A VPN-selected source stops the transfer. Android accepts a validated VPN with multiple IPv4 routes when they cover internet destinations, allowing gaps for private addresses, link-local, multicast and limited broadcast. The VPN route list must stay unchanged, and the underlying Wi-Fi must retain its default route. Android 15 introduced the client IP API. Both use the regular FTX pinned TLS, journal and receipt path with explicit source and subnet guards. A background TCP closure alone does not interrupt the regular sender. Windows must continue to report internet access on the original network, readable TCP state, the original access point and unchanged default and VPN routes. The Direct endpoints must use a separate, newly active wireless interface whose index matches the OS route. Mobile counters becoming unavailable or resetting stops the receiver. Phone-wide mobile byte increases are logged and shown as warnings; they cannot identify the app responsible. A cellular default or a Direct source mismatch still stops the operation. These checks do not prove internet liveness. No external probes, hotspot, route or firewall changes are requested. The separate [lab](DIRECT-CONTROL.md) retains its own supervisor and trial ledger.
 
-## Physical run: OnePlus 12, 2026-12-23
+## Verified regular-app transfers — 23 December 2026
+
+Windows sent single files to a OnePlus 12 running Android 17. The phone used a validated VPN with 69 IPv4 prefixes and local access enabled. The physical Wi-Fi Direct route used the phone's P2P interface and a separate Intel wireless interface on Windows. The live TCP socket connected the two Direct addresses on port 45000. During transfer, internet route lookups still selected the VPNs. No external internet liveness probes were made. USB carried control and verification commands only.
+
+Each row passed a separate Android SHA-256 check against the original manifest and verification of both receipt signatures against the saved identities. The samples started at offset zero. The sender measures progress in decimal MB/s, with preparation and final verification outside the sampled payload window. Times below are seconds.
+
+| File | Sampled bytes | Payload window | MB/s | Prepare | Accept to verified¹ | Engine total | Group start to verified¹ |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 100 MB | 99,999,999 | 10.594 | 9.439 | 0.075 | 12.512 | 26.423 | 50.657 |
+| 500 MB | 499,122,176 | 55.489 | 8.995 | 0.646 | 58.230 | 66.588 | 91.784 |
+| 1 GB | 999,999,999 | 112.621 | 8.879 | 1.306 | 114.575 | 120.644 | 144.682 |
+
+¹ Android app log timestamps, including receiver cleanup. Group start is the app's “Preparing Wi-Fi Direct” message. Engine total is the Windows timer including preparation, TLS, offer review and verification. It excludes group setup. The Windows application changed to a dedicated monitoring thread after the first 500 MB attempt missed a sampling deadline. The 100 MB result predates that scheduling change.
+
+Phone-wide mobile counters increased slightly during setup. These counters cover all apps and do not identify the source. The file socket used the Direct network.
+
+The five attempts yielded three verified files. One 100 MB setup stopped when mobile counters decreased; one 500 MB handshake stopped on a monitoring delay. The combined 500 MB and 1 GB payload windows averaged 8.92 MB/s. At that rate 100 decimal GB would need about 3 hours 7 minutes for payload alone, exceeding the one-hour session limit. This projection awaits 5 GB and 10 GB measurements.
+
+## Earlier blocked run: OnePlus 12, 2026-12-23
 
 Five regular-app Windows → Android attempts used the 100,000,000-byte file. No successful payload, signed delivery receipt or throughput result was recorded.
 
@@ -18,7 +36,7 @@ Five regular-app Windows → Android attempts used the 100,000,000-byte file. No
 4. Android rejected a non-Direct route to the PC.
 5. The phone created the Direct group and recorded the PC joining. A kernel lookup for the regular app UID while the group was active selected the VPN tunnel for the PC. The receiver independently identified the selected source as the active VPN address and stopped before accepting data. Group removal was verified.
 
-The saved Windows association survived. Testing further requires an environment where the existing policy routes the Direct peer over the Direct interface. The app does not change policy or retry on another network.
+The saved Windows association survived. The later successful tests used a policy that routed the Direct peer over the Direct interface. The app does not change policy or retry on another network.
 
 ## Timing
 
