@@ -193,7 +193,7 @@ namespace FastShare.Windows
                     System.Windows.Threading.DispatcherPriority.Normal, limit.Token).Task.Unwrap();
                 try {
                     while (!pending.IsCompleted) {
-                        await Task.WhenAny(pending, Task.Delay(120, limit.Token)).ConfigureAwait(false);
+                        await Task.WhenAny(pending, Task.Delay(NextDelay(), limit.Token)).ConfigureAwait(false);
                         limit.Token.ThrowIfCancellationRequested();
                         Preserve();
                     }
@@ -202,7 +202,7 @@ namespace FastShare.Windows
                         limit.Token.ThrowIfCancellationRequested();
                         Preserve();
                         if (Match(true)) break;
-                        await Task.Delay(120, limit.Token).ConfigureAwait(false);
+                        await Task.Delay(NextDelay(), limit.Token).ConfigureAwait(false);
                     }
                 } catch (Exception failure) {
                     limit.Cancel();
@@ -234,13 +234,20 @@ namespace FastShare.Windows
                 Offline = true, OfflinePrefix = prefix };
         }
 
-        internal async Task Watch(CancellationToken token, Action<string> stop)
+        internal static int RemainingDelay(long workMs)
+        {
+            return (int)Math.Max(0L, 120L - Math.Max(0L, workMs));
+        }
+
+        private int NextDelay() { return RemainingDelay(clock.ElapsedMilliseconds - previous); }
+
+        internal void Watch(CancellationToken token, Action<string> stop)
         {
             try {
                 while (!token.IsCancellationRequested) {
                     Preserve();
                     if (!Match(false)) throw new IOException("Wi-Fi Direct connection or route lost.");
-                    await Task.Delay(120, token).ConfigureAwait(false);
+                    if (token.WaitHandle.WaitOne(NextDelay())) return;
                 }
             } catch (Exception e) {
                 if (!token.IsCancellationRequested)

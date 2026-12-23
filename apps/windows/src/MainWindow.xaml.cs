@@ -4683,7 +4683,10 @@ namespace FastShare.Windows
                     if (running != null) running.Cancel();
                 };
                 using (consent.Register(() => stop("Wi-Fi Direct stopped or expired."))) {
-                    var observer = Task.Run(() => link.Watch(watch.Token, stop));
+                    // A blocking native send must not starve the route monitor
+                    // while the thread pool is growing or hashing the file.
+                    var observer = Task.Factory.StartNew(() => link.Watch(watch.Token, stop),
+                        CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
                     var elapsed = _directClock = Stopwatch.StartNew();
                     var timing = _directTiming = new DirectSend.Timing();
                     OperationResult result;

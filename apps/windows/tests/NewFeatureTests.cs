@@ -55,6 +55,11 @@ namespace FastShare.Windows.Tests
                 adapters.Add(adapters[0]);
                 Check.False(DirectRouteEvaluator.MatchesConnectedIndex(adapters, "192.168.49.6", 13, 13), "ambiguous");
             });
+            suite.Add("Regular Direct monitor deducts sample duration from cadence", delegate {
+                Check.Equal(120, DirectSend.RemainingDelay(0), "idle");
+                Check.Equal(10, DirectSend.RemainingDelay(110), "busy");
+                Check.Equal(0, DirectSend.RemainingDelay(420), "no added delay");
+            });
             RegisterProgress(suite);
             RegisterPairing(suite);
             RegisterDevices(suite);
