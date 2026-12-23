@@ -113,6 +113,7 @@ namespace FastShare.Windows
         BindingLocal,
         Connected,
         Authenticated,
+        Reused,
         Preparing,
         WaitingForReceiver,
         Offer,

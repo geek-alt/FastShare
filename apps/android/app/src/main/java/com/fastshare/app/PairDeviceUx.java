@@ -6,7 +6,7 @@ final class PairDeviceUx {
     static final String PAIR_PC_LABEL = "Pair PC";
     static final String SHEET_TITLE = "Pair device";
     static final String SHEET_HOW_TO =
-            "Use the same Wi-Fi on both devices. Scan the other device's QR code, show your own QR code for another Android to scan, or enter an invitation.";
+            "Use the same Wi-Fi on both devices. Scan a QR code, show yours for another Android, or enter an invitation.";
     static final String SCAN_QR_LABEL = "Scan QR code";
     static final String SCAN_QR_DESCRIPTION =
             "Scan a pairing QR code from a PC or another Android";
@@ -19,7 +19,7 @@ final class PairDeviceUx {
     static final String CANCEL_LABEL = "Cancel";
     static final String HOST_QR_TITLE = "Show my QR code";
     static final String HOST_QR_HELP =
-            "On the other Android, tap Pair device → Scan QR code. Keep both screens open until you confirm the matching code.";
+            "On the other Android, tap Pair device → Scan QR code. Keep both screens open until you confirm.";
     static final String HOST_QR_WAITING = "Waiting for the other Android to scan…";
     static final String HOST_QR_PREPARING = "Preparing a one-time QR code…";
     static final String HOST_QR_SECURE_NOTE =

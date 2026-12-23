@@ -114,6 +114,10 @@ enum Command {
         /// Use rolling ACKs and OS-managed TCP buffers for the guarded Direct sender.
         #[arg(long, requires = "offline_prefix")]
         direct_stream: bool,
+        /// With --direct-stream, send exactly two selected regular files as consecutive
+        /// transfers on one pinned TLS stream (Windows; no resume, retry, or folder).
+        #[arg(long, requires = "direct_stream")]
+        direct_reuse: bool,
         /// Bind to the first detected VPN interface address (enables TLS and requires a pin).
         #[arg(long)]
         vpn_only: bool,
@@ -457,6 +461,7 @@ fn execute(cli: Cli) -> Result<()> {
             require_local_ip,
             offline_prefix,
             direct_stream,
+            direct_reuse,
             vpn_only,
             timeout,
             resume,
@@ -477,6 +482,9 @@ fn execute(cli: Cli) -> Result<()> {
             folder,
             files,
         } => {
+            if direct_reuse {
+                validate_direct_reuse_flags(direct_stream, offline_prefix, folder, resume, retry)?;
+            }
             let (files, relative_names) = if folder {
                 if files.len() != 1 { anyhow::bail!("--folder requires exactly one directory"); }
                 let (paths, names) = ftx_core::scan_folder(&files[0])?;
@@ -512,6 +520,11 @@ fn execute(cli: Cli) -> Result<()> {
             if let Some(required) = require_local_ip {
                 local_ip::preflight_send(required, bind, vpn_only, quic)?;
             }
+            let direct_reuse_sizes = if direct_reuse {
+                Some(validate_direct_reuse_files(&files)?)
+            } else {
+                None
+            };
             let measure_args = MeasureArgs {
                 path: measure,
                 variant: measure_variant,
@@ -759,30 +772,58 @@ fn execute(cli: Cli) -> Result<()> {
                             } else {
                                 format!("{protocol}-lan")
                             };
-                            let handle = build_measure(
-                                &measure_args,
-                                "send",
-                                &default_route,
-                                format!(
-                                    "local={local_addr};peer={peer_addr};transport={protocol};loopback={loopback}"
-                                ),
-                                0,
-                                0,
-                                journal.is_some(),
+                            let evidence = format!(
+                                "local={local_addr};peer={peer_addr};transport={protocol};loopback={loopback}"
                             );
                             if let Some(tls_stream) = tls_stream.as_mut() {
-                                let result = send_outcome(
-                                    tls_stream,
-                                    &files,
-                                    relative_names.as_deref(),
-                                    resume,
-                                    journal.as_deref(),
-                                    handle.as_ref(),
-                                    direct_stream && !(profile && std::env::var("FTX_ROLLING_ACK").as_deref() == Ok("0")),
-                                )?;
-                                save_proof(tls_stream, signer.as_ref().unwrap(), &result, &identity);
-                                Ok(result)
+                                let rolling_ack = direct_stream && !(profile && std::env::var("FTX_ROLLING_ACK").as_deref() == Ok("0"));
+                                if direct_reuse {
+                                    let sizes = direct_reuse_sizes.expect("direct reuse preflight");
+                                    send_direct_reuse(
+                                        tls_stream,
+                                        signer.as_ref().expect("TLS signer"),
+                                        &identity,
+                                        &files,
+                                        sizes,
+                                        journal.as_deref(),
+                                        &measure_args,
+                                        &default_route,
+                                        evidence,
+                                        rolling_ack,
+                                        print_flushed,
+                                    )
+                                } else {
+                                    let handle = build_measure(
+                                        &measure_args,
+                                        "send",
+                                        &default_route,
+                                        evidence,
+                                        0,
+                                        0,
+                                        journal.is_some(),
+                                    );
+                                    let result = send_outcome(
+                                        tls_stream,
+                                        &files,
+                                        relative_names.as_deref(),
+                                        resume,
+                                        journal.as_deref(),
+                                        handle.as_ref(),
+                                        rolling_ack,
+                                    )?;
+                                    save_proof(tls_stream, signer.as_ref().unwrap(), &result, &identity);
+                                    Ok(result)
+                                }
                             } else {
+                                let handle = build_measure(
+                                    &measure_args,
+                                    "send",
+                                    &default_route,
+                                    evidence,
+                                    0,
+                                    0,
+                                    journal.is_some(),
+                                );
                                 send_outcome(
                                     plain.as_mut().expect("plain stream"),
                                     &files,
@@ -1433,6 +1474,207 @@ fn save_proof(stream:&mut ftx_transport::TlsStream,id:&Identity,out:&TransferOut
         Err(err) => eprintln!("Verified files, signed receipt unavailable: {err}"),
         _ => {}
     }
+}
+
+const DIRECT_REUSE_MAX_BYTES: u64 = 100_000_000_000;
+
+fn validate_direct_reuse_flags(
+    direct_stream: bool,
+    offline_prefix: Option<u8>,
+    folder: bool,
+    resume: bool,
+    retry: u32,
+) -> Result<()> {
+    if !direct_stream {
+        anyhow::bail!("--direct-reuse requires --direct-stream");
+    }
+    if offline_prefix.is_none() {
+        anyhow::bail!("--direct-reuse requires --offline-prefix");
+    }
+    if folder {
+        anyhow::bail!("--direct-reuse cannot be used with --folder");
+    }
+    if resume {
+        anyhow::bail!("--direct-reuse cannot be used with --resume");
+    }
+    if retry != 0 {
+        anyhow::bail!("--direct-reuse cannot be used with --retry");
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn same_file_identity(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file_identity(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
+    false
+}
+
+fn validate_direct_reuse_files(files: &[PathBuf]) -> Result<[u64; 2]> {
+    if files.len() != 2 {
+        anyhow::bail!(
+            "--direct-reuse requires exactly two selected regular file arguments (got {})",
+            files.len()
+        );
+    }
+    let mut sizes = [0u64; 2];
+    let mut selected: Vec<(PathBuf, std::fs::Metadata)> = Vec::with_capacity(2);
+    for (index, file) in files.iter().enumerate() {
+        let metadata = std::fs::symlink_metadata(file)
+            .with_context(|| format!("inspecting selected file {}", file.display()))?;
+        #[cfg(windows)]
+        let reparse = {
+            use std::os::windows::fs::MetadataExt;
+            metadata.file_attributes() & 0x400 != 0
+        };
+        #[cfg(not(windows))]
+        let reparse = false;
+        if reparse || metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+            anyhow::bail!(
+                "--direct-reuse requires regular file arguments: {} is not a regular file",
+                file.display()
+            );
+        }
+        let size = metadata.len();
+        if !(1..=DIRECT_REUSE_MAX_BYTES).contains(&size) {
+            anyhow::bail!(
+                "--direct-reuse file {} must be 1..=100000000000 bytes (got {size})",
+                file.display()
+            );
+        }
+        let resolved = std::fs::canonicalize(file)
+            .with_context(|| format!("resolving selected file {}", file.display()))?;
+        if selected
+            .iter()
+            .any(|(seen, meta)| seen == &resolved || same_file_identity(meta, &metadata))
+        {
+            anyhow::bail!(
+                "--direct-reuse requires two distinct files: {} duplicates an earlier argument",
+                file.display()
+            );
+        }
+        selected.push((resolved, metadata));
+        sizes[index] = size;
+    }
+    Ok(sizes)
+}
+
+fn validate_reuse_complete(
+    outcome: &TransferOutcome,
+    expected_size: u64,
+    label: &str,
+) -> Result<()> {
+    if outcome.files.len() != 1 {
+        anyhow::bail!(
+            "{label} direct-reuse transfer returned {} file outcomes instead of 1",
+            outcome.files.len()
+        );
+    }
+    let file = &outcome.files[0];
+    if file.skipped {
+        anyhow::bail!("{label} direct-reuse transfer was skipped");
+    }
+    if file.size != expected_size || outcome.committed_bytes != expected_size {
+        anyhow::bail!(
+            "{label} direct-reuse transfer did not complete its {expected_size}-byte file (committed {} bytes, outcome size {})",
+            outcome.committed_bytes,
+            file.size
+        );
+    }
+    Ok(())
+}
+
+fn finish_required_receipt(
+    stream: &mut ftx_transport::TlsStream,
+    id: &Identity,
+    outcome: &TransferOutcome,
+    dir: &Path,
+    label: &str,
+) -> Result<String> {
+    let path = ftx_transport::receipt::finish(stream, id, outcome, dir)
+        .with_context(|| format!("signing {label} receipt"))?
+        .ok_or_else(|| anyhow::anyhow!("{label} signed receipt unavailable"))?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| anyhow::anyhow!("{label} receipt filename is not valid UTF-8"))?;
+    let Some(hash) = name.strip_suffix(".fsreceipt") else {
+        anyhow::bail!("{label} receipt has an unexpected filename");
+    };
+    if hash.len() != 64
+        || !hash
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        anyhow::bail!("{label} receipt has an unexpected filename");
+    }
+    Ok(name.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn send_direct_reuse(
+    tls_stream: &mut ftx_transport::TlsStream,
+    signer: &Identity,
+    receipt_dir: &Path,
+    files: &[PathBuf],
+    expected_sizes: [u64; 2],
+    journal_path: Option<&Path>,
+    measure_args: &MeasureArgs,
+    default_route: &str,
+    route_evidence: String,
+    rolling_ack: bool,
+    emit: impl Fn(&str),
+) -> Result<TransferOutcome> {
+    anyhow::ensure!(files.len() == 2, "--direct-reuse requires exactly two files");
+    let first = send_outcome(
+        tls_stream,
+        &files[..1],
+        None,
+        false,
+        journal_path,
+        None,
+        rolling_ack,
+    )
+    .context("sending first direct-reuse file")?;
+    validate_reuse_complete(&first, expected_sizes[0], "first")?;
+    let first_receipt =
+        finish_required_receipt(tls_stream, signer, &first, receipt_dir, "first")?;
+    emit(&format!("FTX_RECEIPT {first_receipt}"));
+    emit(&format!("FTX_REUSED {first_receipt}"));
+    tls_stream
+        .set_read_timeout(None)
+        .context("restoring socket read timeout after first receipt")?;
+    tls_stream
+        .set_write_timeout(None)
+        .context("restoring socket write timeout after first receipt")?;
+    let measure = build_measure(
+        measure_args,
+        "send",
+        default_route,
+        route_evidence,
+        0,
+        0,
+        journal_path.is_some(),
+    );
+    let second = send_outcome(
+        tls_stream,
+        &files[1..],
+        None,
+        false,
+        journal_path,
+        measure.as_ref(),
+        rolling_ack,
+    )
+    .context("sending second direct-reuse file")?;
+    validate_reuse_complete(&second, expected_sizes[1], "second")?;
+    let second_receipt =
+        finish_required_receipt(tls_stream, signer, &second, receipt_dir, "second")?;
+    emit(&format!("FTX_RECEIPT {second_receipt}"));
+    Ok(second)
 }
 
 fn send_outcome<S: Read + Write>(
@@ -2151,6 +2393,365 @@ mod tests {
         assert!(staged.exists(), "journaled staging file was removed");
         assert!(!orphan.exists(), "orphan staging file survived");
         assert!(dir.join("user.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn direct_reuse_validation_requires_two_distinct_bounded_regular_files_and_no_folder_resume_retry() {
+        let dir = scratch("direct-reuse-validation");
+        let first = dir.join("first.bin");
+        let second = dir.join("second.bin");
+        let empty = dir.join("empty.bin");
+        std::fs::write(&first, b"a").unwrap();
+        std::fs::write(&second, b"bb").unwrap();
+        std::fs::write(&empty, b"").unwrap();
+
+        assert_eq!(
+            validate_direct_reuse_files(&[first.clone(), second.clone()]).unwrap(),
+            [1, 2]
+        );
+        assert!(validate_direct_reuse_files(&[first.clone()]).is_err());
+        assert!(
+            validate_direct_reuse_files(&[first.clone(), second.clone(), first.clone()]).is_err()
+        );
+        assert!(validate_direct_reuse_files(&[first.clone(), first.clone()]).is_err());
+        let alias = dir.join(".").join("first.bin");
+        assert!(validate_direct_reuse_files(&[first.clone(), alias]).is_err());
+        assert!(validate_direct_reuse_files(&[first.clone(), empty]).is_err());
+        assert!(validate_direct_reuse_files(&[first.clone(), dir.clone()]).is_err());
+
+        assert!(validate_direct_reuse_flags(true, Some(24), false, false, 0).is_ok());
+        assert!(validate_direct_reuse_flags(false, Some(24), false, false, 0).is_err());
+        assert!(validate_direct_reuse_flags(true, None, false, false, 0).is_err());
+        assert!(validate_direct_reuse_flags(true, Some(24), true, false, 0).is_err());
+        assert!(validate_direct_reuse_flags(true, Some(24), false, true, 0).is_err());
+        assert!(validate_direct_reuse_flags(true, Some(24), false, false, 1).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn test_outcome(transfer_id: u8, size: u64) -> TransferOutcome {
+        TransferOutcome {
+            transfer_id: [transfer_id; 16],
+            committed_bytes: size,
+            files: vec![ftx_core::FileOutcome {
+                path: "file.bin".into(),
+                committed_path: "file.bin".into(),
+                size,
+                sha256: [transfer_id; 32],
+                skipped: false,
+            }],
+        }
+    }
+
+    #[test]
+    fn direct_reuse_requires_complete_non_skipped_single_outcomes() {
+        let good = test_outcome(1, 5);
+        assert!(validate_reuse_complete(&good, 5, "first").is_ok());
+        let mut skipped = good.clone();
+        skipped.files[0].skipped = true;
+        assert!(validate_reuse_complete(&skipped, 5, "first").is_err());
+        let mut short = good.clone();
+        short.committed_bytes = 4;
+        assert!(validate_reuse_complete(&short, 5, "first").is_err());
+        assert!(validate_reuse_complete(&good, 6, "first").is_err());
+        let mut two = good.clone();
+        two.files
+            .push(ftx_core::FileOutcome {
+                path: "other.bin".into(),
+                committed_path: "other.bin".into(),
+                size: 0,
+                sha256: [2; 32],
+                skipped: false,
+            });
+        assert!(validate_reuse_complete(&two, 5, "first").is_err());
+    }
+
+    fn spawn_test_receiver(
+        listener: TcpListener,
+        receiver: Identity,
+        sender_pin: [u8; 32],
+        out: PathBuf,
+        receipt_dir: PathBuf,
+        decisions: Vec<bool>,
+    ) -> std::thread::JoinHandle<Result<(Vec<TransferOutcome>, Vec<PathBuf>, usize)>> {
+        std::thread::spawn(move || {
+            let (raw, _) = listener.accept()?;
+            let (mut tls, _) =
+                ftx_transport::receipt::accept(raw, &receiver, vec![sender_pin])?;
+            let mut outcomes = Vec::new();
+            let mut receipts = Vec::new();
+            let mut offers = 0usize;
+            for approve in decisions {
+                offers += 1;
+                let outcome = ftx_core::with_offer_consent(
+                    move |_, _, _| approve,
+                    || {
+                        ftx_core::receive_files_with_policy(
+                            &mut tls,
+                            &out,
+                            &ftx_core::ReceiveConfig::default(),
+                        )
+                    },
+                );
+                match outcome {
+                    Ok(outcome) => {
+                        let receipt = ftx_transport::receipt::finish(
+                            &mut tls,
+                            &receiver,
+                            &outcome,
+                            &receipt_dir,
+                        )
+                        .context("signing receiver loopback receipt")?
+                        .ok_or_else(|| anyhow::anyhow!("receiver signed receipt unavailable"))?;
+                        outcomes.push(outcome);
+                        receipts.push(receipt);
+                    }
+                    Err(error) if !approve => {
+                        let _ = error;
+                        break;
+                    }
+                    Err(error) => {
+                        return Err(anyhow::Error::from(error).context("receiver loopback transfer"))
+                    }
+                }
+            }
+            Ok((outcomes, receipts, offers))
+        })
+    }
+
+    #[test]
+    fn direct_reuse_two_consecutive_loopback_tls_transfers_have_separate_approvals_and_receipts() {
+        let dir = scratch("direct-reuse-two");
+        let first_path = dir.join("first.bin");
+        let second_path = dir.join("second.bin");
+        let first_data = vec![0x11u8; 12_001];
+        let second_data = vec![0x22u8; 23_456];
+        std::fs::write(&first_path, &first_data).unwrap();
+        std::fs::write(&second_path, &second_data).unwrap();
+        let sender_id = Identity::generate().unwrap();
+        let receiver_id = Identity::generate().unwrap();
+        let sender_pin = sender_id.fingerprint();
+        let receiver_pin = receiver_id.fingerprint();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let out = dir.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let receiver_receipt_root = dir.join("receiver-receipts");
+        let server = spawn_test_receiver(
+            listener,
+            receiver_id,
+            sender_pin,
+            out.clone(),
+            receiver_receipt_root.clone(),
+            vec![true, true],
+        );
+        let raw = TcpStream::connect(address).unwrap();
+        let mut tls = ftx_transport::receipt::connect(raw, &sender_id, receiver_pin).unwrap();
+        let measure_path = dir.join("second.jsonl");
+        let measure_args = MeasureArgs {
+            path: Some(measure_path.clone()),
+            variant: "direct-reuse-test".into(),
+            run_id: Some("second-only-run".into()),
+            workload: "focused".into(),
+            route: None,
+            route_evidence: None,
+        };
+        let sizes =
+            validate_direct_reuse_files(&[first_path.clone(), second_path.clone()]).unwrap();
+        let emitted = Rc::new(RefCell::new(Vec::<String>::new()));
+        let sink = Rc::clone(&emitted);
+        let second = send_direct_reuse(
+            &mut tls,
+            &sender_id,
+            &dir,
+            &[first_path.clone(), second_path.clone()],
+            sizes,
+            None,
+            &measure_args,
+            "tls-loopback",
+            "test loopback".into(),
+            true,
+            |line| sink.borrow_mut().push(line.to_string()),
+        )
+        .unwrap();
+        let (outcomes, receiver_receipts, offers) = server.join().unwrap().unwrap();
+
+        assert_eq!(offers, 2, "each file must be a separate approved transfer");
+        assert_eq!(outcomes.len(), 2);
+        assert_eq!(second.transfer_id, outcomes[1].transfer_id);
+        assert_ne!(outcomes[0].transfer_id, outcomes[1].transfer_id);
+        let lines = emitted.borrow().clone();
+        assert_eq!(lines.len(), 3, "first receipt, matching reuse marker, and second receipt are emitted: {lines:?}");
+        let first_name = receiver_receipts[0].file_name().unwrap().to_str().unwrap();
+        let second_name = receiver_receipts[1].file_name().unwrap().to_str().unwrap();
+        assert_eq!(lines[0], format!("FTX_RECEIPT {first_name}"));
+        assert_eq!(lines[1], format!("FTX_REUSED {first_name}"));
+        assert_eq!(lines[2], format!("FTX_RECEIPT {second_name}"));
+        for name in [first_name, second_name] {
+            let hash = name.strip_suffix(".fsreceipt").unwrap();
+            assert!(
+                hash.len() == 64
+                    && hash
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+                "unexpected receipt filename {name}"
+            );
+        }
+        let sender_receipts = dir.join("receipts");
+        for name in [first_name, second_name] {
+            for receipt in [
+                sender_receipts.join(name),
+                receiver_receipt_root.join("receipts").join(name),
+            ] {
+                assert!(receipt.is_file(), "missing receipt {}", receipt.display());
+                ftx_transport::receipt::verify(&receipt, sender_pin, receiver_pin).unwrap();
+            }
+        }
+        assert_eq!(std::fs::read(out.join("first.bin")).unwrap(), first_data);
+        assert_eq!(std::fs::read(out.join("second.bin")).unwrap(), second_data);
+        let measurement = std::fs::read_to_string(&measure_path).unwrap();
+        assert!(measurement.contains(r#""run_id":"second-only-run""#));
+        assert!(measurement.contains(&format!(r#""source_read":{}"#, second_data.len())));
+        assert!(!measurement.contains(&format!(r#""source_read":{}"#, first_data.len())));
+        assert_eq!(
+            measurement
+                .lines()
+                .filter(|line| line.contains(r#""stage":"run_start""#))
+                .count(),
+            1,
+            "measurement must contain only the second transfer run"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn direct_reuse_second_decline_stops_without_second_receipt_or_success_marker() {
+        let dir = scratch("direct-reuse-decline");
+        let first_path = dir.join("first.bin");
+        let second_path = dir.join("second.bin");
+        std::fs::write(&first_path, b"first payload").unwrap();
+        std::fs::write(&second_path, b"second payload").unwrap();
+        let sender_id = Identity::generate().unwrap();
+        let receiver_id = Identity::generate().unwrap();
+        let sender_pin = sender_id.fingerprint();
+        let receiver_pin = receiver_id.fingerprint();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let out = dir.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let server = spawn_test_receiver(
+            listener,
+            receiver_id,
+            sender_pin,
+            out.clone(),
+            dir.join("receiver-receipts"),
+            vec![true, false],
+        );
+        let raw = TcpStream::connect(address).unwrap();
+        let mut tls = ftx_transport::receipt::connect(raw, &sender_id, receiver_pin).unwrap();
+        let sizes =
+            validate_direct_reuse_files(&[first_path.clone(), second_path.clone()]).unwrap();
+        let emitted = Rc::new(RefCell::new(Vec::<String>::new()));
+        let sink = Rc::clone(&emitted);
+        let error = send_direct_reuse(
+            &mut tls,
+            &sender_id,
+            &dir,
+            &[first_path.clone(), second_path.clone()],
+            sizes,
+            None,
+            &MeasureArgs {
+                path: None,
+                variant: "baseline".into(),
+                run_id: None,
+                workload: "focused".into(),
+                route: None,
+                route_evidence: None,
+            },
+            "tls-loopback",
+            "test decline".into(),
+            true,
+            |line| sink.borrow_mut().push(line.to_string()),
+        )
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("second direct-reuse file"),
+            "unexpected error: {error:#}"
+        );
+        let (outcomes, receipts, offers) = server.join().unwrap().unwrap();
+        assert_eq!(offers, 2);
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(receipts.len(), 1);
+        let lines = emitted.borrow().clone();
+        assert_eq!(
+            lines.len(),
+            2,
+            "second decline must retain only the first receipt/reuse pair: {lines:?}"
+        );
+        let first_name = receipts[0].file_name().unwrap().to_str().unwrap();
+        assert_eq!(lines[0], format!("FTX_RECEIPT {first_name}"));
+        assert_eq!(lines[1], format!("FTX_REUSED {first_name}"));
+        assert!(out.join("first.bin").is_file());
+        assert!(!out.join("second.bin").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn direct_reuse_first_decline_stops_before_second_transfer_or_marker() {
+        let dir = scratch("direct-reuse-first-decline");
+        let first_path = dir.join("first.bin");
+        let second_path = dir.join("second.bin");
+        std::fs::write(&first_path, b"first payload").unwrap();
+        std::fs::write(&second_path, b"second payload").unwrap();
+        let sender_id = Identity::generate().unwrap();
+        let receiver_id = Identity::generate().unwrap();
+        let sender_pin = sender_id.fingerprint();
+        let receiver_pin = receiver_id.fingerprint();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let out = dir.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let server = spawn_test_receiver(
+            listener,
+            receiver_id,
+            sender_pin,
+            out.clone(),
+            dir.join("receiver-receipts"),
+            vec![false],
+        );
+        let raw = TcpStream::connect(address).unwrap();
+        let mut tls = ftx_transport::receipt::connect(raw, &sender_id, receiver_pin).unwrap();
+        let sizes =
+            validate_direct_reuse_files(&[first_path.clone(), second_path.clone()]).unwrap();
+        let emitted = Rc::new(RefCell::new(Vec::<String>::new()));
+        let sink = Rc::clone(&emitted);
+        let error = send_direct_reuse(
+            &mut tls,
+            &sender_id,
+            &dir,
+            &[first_path.clone(), second_path.clone()],
+            sizes,
+            None,
+            &MeasureArgs {
+                path: None,
+                variant: "baseline".into(),
+                run_id: None,
+                workload: "focused".into(),
+                route: None,
+                route_evidence: None,
+            },
+            "tls-loopback",
+            "test first decline".into(),
+            true,
+            |line| sink.borrow_mut().push(line.to_string()),
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("first direct-reuse file"));
+        let (outcomes, receipts, offers) = server.join().unwrap().unwrap();
+        assert_eq!(offers, 1);
+        assert!(outcomes.is_empty());
+        assert!(receipts.is_empty());
+        assert!(emitted.borrow().is_empty(), "first decline must emit no marker");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -56,15 +56,18 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.PopupWindow;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.Space;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -118,11 +121,33 @@ public class MainActivity extends Activity {
     private static final int REQUEST_ZIP_FILES = 1012;
     private static final int REQUEST_SAVE_TREE = 1013;
     private int pendingTreeGeneration = -1;
-    private Button quickListen;
     private static final int REQUEST_EXPORT_RECEIPT = 1014;
     private static final int PERMISSION_ANY_TRUSTED = 24;
     private boolean listeningToTrusted;
     private String currentProof;
+    // Signed receipt of the last verified received result (kept across ready rearm).
+    private String receivedReceiptProof;
+    // True when the displayed verified result came from the trusted Ready receiver,
+    // so its receipt export stays pinned in the card. Manual/Direct cards are unchanged.
+    private boolean receivedReceiptPinned;
+    // "Ready for files" one-tap trusted LAN receive: foreground-only, absolute 10 min window.
+    private LinearLayout readyPanel;
+    private LinearLayout readyIdleGroup;
+    private Button readyButton;
+    private TextView readyIdleHelperView;
+    private LinearLayout readyActiveGroup;
+    private TextView readyActiveStatusView;
+    private TextView readyActiveHelperView;
+    private final ReadyForFiles.Session readySession = new ReadyForFiles.Session();
+    private boolean readyPendingStart;
+    private boolean readyActivityStarted;
+    private String readyLanFingerprint = "";
+    // True while an auto-rearmed attempt owns the receiver and must keep the last verified result.
+    private boolean activeReceivePreservesResults;
+    // Safe receipt hash filename of the first file in the opt-in two-file Direct flow.
+    private volatile String firstDirectProof;
+    // Elapsed-realtime when the first receipt completed; used only for safe timing logs.
+    private volatile long directFirstReceiptAtMs;
     private File pendingProof;
     private static final int REQUEST_FILE = 1001;
     private static final int REQUEST_LOCAL_NETWORK = 1002;
@@ -291,6 +316,10 @@ public class MainActivity extends Activity {
     private int activeReceivePort = -1;
     private String activeReceiveName = "";
     private final Runnable nearbyVisibilityTimeout = () -> {
+        if (readySession.isArmed()) {
+            onReadyDeadlineReached();
+            return;
+        }
         if (visibleNearby) {
             if (listeningToTrusted && this.receiving) {
                 if (NativeBridge.preparation()[0] == 0) stopReceiving();
@@ -298,6 +327,22 @@ public class MainActivity extends Activity {
                 return;
             }
             disableNearbyVisibility(true, "Nearby visibility ended after 10 minutes — receiver is still listening only for your selected device.");
+        }
+    };
+    /** Once-per-second remaining-time refresh while Ready for files is active. */
+    private final Runnable readyTickRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!readySession.isArmed() || !readyActivityStarted || isFinishing() || isDestroyed()) {
+                return;
+            }
+            long now = SystemClock.elapsedRealtime();
+            if (!readySession.inWindow(now)) {
+                onReadyDeadlineReached();
+                return;
+            }
+            refreshReadyPanelUi();
+            mainHandler.postDelayed(this, 1000L);
         }
     };
     // Explicit Find nearby refresh tracking (bounded up to 8 s, multiple results).
@@ -654,6 +699,13 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        readyActivityStarted = true;
+        refreshReadyPanelUi();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         stationResumed = true;
@@ -712,27 +764,15 @@ public class MainActivity extends Activity {
         modeTrack = buildModeSwitch();
         LinearLayout.LayoutParams trackLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
-        trackLp.setMargins(dp(20), dp(16), dp(20), 0);
+        trackLp.setMargins(dp(20), dp(12), dp(20), 0);
         rootLayout.addView(modeTrack, trackLp);
 
+        // Band details on the left and compact Wi-Fi / USB choices on the right
+        // share one responsive row instead of two stacked rows.
         LinearLayout.LayoutParams connectionLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        connectionLp.setMargins(dp(20), dp(10), dp(20), 0);
+        connectionLp.setMargins(dp(20), dp(8), dp(20), 0);
         rootLayout.addView(buildConnectionRow(), connectionLp);
-
-        wifiBandStatusButton = FastShareUi.secondaryButton(this, "Wi-Fi · Band unknown");
-        wifiBandStatusButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        wifiBandStatusButton.setMinHeight(dp(48));
-        wifiBandStatusButton.setMinimumHeight(dp(48));
-        wifiBandStatusButton.setPadding(dp(12), dp(6), dp(12), dp(6));
-        wifiBandStatusButton.setContentDescription(
-                "Wi-Fi band unknown. Tap for Wi-Fi band and capability details.");
-        wifiBandStatusButton.setOnClickListener(v -> showWifiBandDetailsDialog());
-        wifiBandStatusButton.setVisibility(View.GONE);
-        LinearLayout.LayoutParams bandLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bandLp.setMargins(dp(20), dp(4), dp(20), 0);
-        rootLayout.addView(wifiBandStatusButton, bandLp);
 
         mainScroll = new ScrollView(this);
         mainScroll.setFillViewport(true);
@@ -742,12 +782,15 @@ public class MainActivity extends Activity {
         mainScroll.setVerticalScrollBarEnabled(false);
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(20), dp(16), dp(20), dp(12));
+        content.setPadding(dp(20), dp(12), dp(20), dp(12));
         mainScroll.addView(content, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         rootLayout.addView(mainScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        // Prominent one-tap trusted receive stays at the top of the main screen,
+        // before the file chooser, in both Send and Receive modes.
+        addContentSection(content, buildReadyPanel());
         addContentSection(content, buildChooserCard());
         addContentSection(content, buildProgressCard());
         addContentSection(content, buildOfflineStrip());
@@ -929,16 +972,40 @@ public class MainActivity extends Activity {
         return track;
     }
 
-    /** Explicit "Connection" row: Wi-Fi (LAN) or USB cable. USB is never a fallback. */
+    /**
+     * One compact header row: tappable Wi-Fi band details on the left, compact
+     * Wi-Fi (LAN) or USB cable choices on the right. USB is never a fallback.
+     * The band button wraps to two lines on narrow screens or large fonts so
+     * neither it nor the chips are ever clipped.
+     */
     private ViewGroup buildConnectionRow() {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        TextView label = FastShareUi.textView(this, "Connection", 13f,
-                FastShareUi.MUTED, FastShareUi.medium());
-        label.setLetterSpacing(0.01f);
-        row.addView(label, new LinearLayout.LayoutParams(0,
+        row.setMinimumHeight(dp(48));
+
+        wifiBandStatusButton = FastShareUi.secondaryButton(this, "Wi-Fi · Band unknown");
+        wifiBandStatusButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        // No line cap or ellipsis: long warnings or large font scales wrap fully.
+        wifiBandStatusButton.setSingleLine(false);
+        wifiBandStatusButton.setEllipsize(null);
+        wifiBandStatusButton.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        wifiBandStatusButton.setMinHeight(dp(48));
+        wifiBandStatusButton.setMinimumHeight(dp(48));
+        wifiBandStatusButton.setMinWidth(0);
+        wifiBandStatusButton.setMinimumWidth(0);
+        wifiBandStatusButton.setPadding(dp(10), dp(4), dp(10), dp(4));
+        wifiBandStatusButton.setContentDescription(
+                "Wi-Fi band unknown. Tap for Wi-Fi band and capability details.");
+        wifiBandStatusButton.setOnClickListener(v -> showWifiBandDetailsDialog());
+        wifiBandStatusButton.setVisibility(View.GONE);
+        FrameLayout bandSlot = new FrameLayout(this);
+        bandSlot.addView(wifiBandStatusButton, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER_VERTICAL));
+        row.addView(bandSlot, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
         wifiChip = FastShareUi.connectionChip(this, "Wi-Fi");
         wifiChip.setCompoundDrawablesRelativeWithIntrinsicBounds(
                 new Glyphs.WifiGlyph(this), null, null, null);
@@ -953,7 +1020,7 @@ public class MainActivity extends Activity {
         usbChip.setOnClickListener(v -> setConnectionMode(ConnectionMode.USB, true));
         LinearLayout.LayoutParams usbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        usbLp.leftMargin = dp(8);
+        usbLp.leftMargin = dp(6);
         row.addView(usbChip, usbLp);
         return row;
     }
@@ -989,6 +1056,12 @@ public class MainActivity extends Activity {
                                 && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
                             postRefreshWifiBandUi();
                         }
+                    }
+
+                    @Override
+                    public void onLinkPropertiesChanged(Network network,
+                                                        LinkProperties properties) {
+                        postRefreshWifiBandUi();
                     }
 
                     @Override
@@ -1030,6 +1103,9 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> {
             if (!isFinishing() && !isDestroyed()) {
                 refreshWifiBandUi();
+                // Any Wi-Fi network/link change while Ready for files is active
+                // disarms the ready session and stops an idle trusted listener.
+                enforceReadyNetworkGuard();
             }
         });
     }
@@ -1072,8 +1148,8 @@ public class MainActivity extends Activity {
                     FastShareUi.WARNING_TEXT);
             wifiBandStatusButton.setCompoundDrawablesRelativeWithIntrinsicBounds(
                     wifiBandWarningGlyph, null, null, null);
-            wifiBandStatusButton.setCompoundDrawablePadding(dp(6));
-            wifiBandStatusButton.setPadding(dp(12), dp(6), dp(14), dp(6));
+            wifiBandStatusButton.setCompoundDrawablePadding(dp(5));
+            wifiBandStatusButton.setPadding(dp(8), dp(3), dp(10), dp(3));
         } else {
             wifiBandStatusButton.setBackground(FastShareUi.secondaryButtonBackground(this));
             wifiBandStatusButton.setTextColor(FastShareUi.secondaryButtonTextColors(
@@ -1082,7 +1158,7 @@ public class MainActivity extends Activity {
             UiTheme.clearTextSlot(wifiBandStatusButton);
             wifiBandStatusButton.setCompoundDrawablesRelativeWithIntrinsicBounds(
                     null, null, null, null);
-            wifiBandStatusButton.setPadding(dp(12), dp(6), dp(12), dp(6));
+            wifiBandStatusButton.setPadding(dp(10), dp(4), dp(10), dp(4));
         }
         wifiBandStatusButton.refreshDrawableState();
         lastWifiBandSignature = signature;
@@ -1539,6 +1615,21 @@ public class MainActivity extends Activity {
                 FastShareUi.DESTRUCTIVE);
     }
 
+    /** Explicit partial completion when the first opted-in Direct file stays saved but the second fails. */
+    private void showPartialCompletion(String detail) {
+        finishRegularTransferProgress();
+        updateTransferMotion(TransferMotion.failed(true));
+        String message = detail == null ? "" : detail.trim();
+        if (message.isEmpty()) {
+            message = "Partial completion: the first file was saved, but the second file failed.";
+        }
+        if (message.length() > 240) {
+            message = message.substring(0, 240) + ".";
+        }
+        renderProgressPanel("Partial completion", "", false, false, 0, -1, message,
+                FastShareUi.DESTRUCTIVE);
+    }
+
     // ---------------------------------------------------------------------
     // Local staging copy progress (actual copied bytes from LocalStager)
     // ---------------------------------------------------------------------
@@ -1650,23 +1741,364 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         cardsLp.topMargin = dp(10);
         deviceSection.addView(deviceCardsHost, cardsLp);
-        quickListen = FastShareUi.quietButton(this, "Receive nearby", FastShareUi.MUTED, FastShareUi.PRIMARY);
-        quickListen.setVisibility(View.GONE);
-        quickListen.setOnClickListener(v -> {
-            if (trustedPeers == null || trustedPeers.size() == 0 || connectionMode != ConnectionMode.LAN
-                    || isModeSwitchBlocked() || scanning) return;
-            setMode(MODE_RECEIVE, true);
-            if (currentMode == MODE_RECEIVE) requestLocalNetworkFor(PERMISSION_ANY_TRUSTED, null, null, null);
-        });
         directReceiveButton = FastShareUi.quietButton(this, "Receive via Wi-Fi Direct",
                 FastShareUi.PRIMARY, FastShareUi.PRIMARY_PRESSED);
         directReceiveButton.setOnClickListener(v -> reviewDirectReceive());
         directReceiveButton.setVisibility(View.GONE);
         deviceSection.addView(directReceiveButton, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        deviceSection.addView(quickListen);
         return deviceSection;
+    }
+
+    // ---------------------------------------------------------------------
+    // "Ready for files": one-tap trusted-device LAN receive (foreground, 10 min)
+    // ---------------------------------------------------------------------
+
+    private ViewGroup buildReadyPanel() {
+        readyPanel = new LinearLayout(this);
+        readyPanel.setOrientation(LinearLayout.VERTICAL);
+        readyPanel.setBackground(FastShareUi.whiteCardBackground(this));
+        UiTheme.tagBackground(readyPanel, UiTheme.Bg.WHITE_CARD);
+        readyPanel.setPadding(dp(14), dp(12), dp(14), dp(12));
+        readyPanel.setVisibility(View.GONE);
+
+        readyIdleGroup = new LinearLayout(this);
+        readyIdleGroup.setOrientation(LinearLayout.VERTICAL);
+        readyButton = FastShareUi.primaryButton(this, ReadyForFiles.IDLE_LABEL);
+        readyButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        readyButton.setContentDescription(ReadyForFiles.IDLE_DESCRIPTION);
+        readyButton.setOnClickListener(v -> onReadyForFilesClicked());
+        readyIdleGroup.addView(readyButton, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        readyIdleHelperView = FastShareUi.helper(this, ReadyForFiles.IDLE_HELPER);
+        readyIdleHelperView.setLineSpacing(dp(1), 1.06f);
+        LinearLayout.LayoutParams idleHintLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        idleHintLp.topMargin = dp(6);
+        readyIdleGroup.addView(readyIdleHelperView, idleHintLp);
+        readyPanel.addView(readyIdleGroup, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Active state: a clear countdown leads the panel and the single Stop
+        // action lives in the always-reachable footer (no duplicate Stop here).
+        readyActiveGroup = new LinearLayout(this);
+        readyActiveGroup.setOrientation(LinearLayout.VERTICAL);
+        readyActiveGroup.setVisibility(View.GONE);
+        readyActiveStatusView = FastShareUi.textView(this,
+                ReadyForFiles.activeStatus(ReadyForFiles.WINDOW_MS),
+                19f, FastShareUi.PRIMARY, FastShareUi.medium());
+        readyActiveStatusView.setLineSpacing(dp(1), 1.05f);
+        readyActiveGroup.addView(readyActiveStatusView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        readyActiveHelperView = FastShareUi.helper(this, ReadyForFiles.ACTIVE_HELPER);
+        readyActiveHelperView.setLineSpacing(dp(1), 1.06f);
+        LinearLayout.LayoutParams activeHintLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        activeHintLp.topMargin = dp(6);
+        readyActiveGroup.addView(readyActiveHelperView, activeHintLp);
+        readyPanel.addView(readyActiveGroup, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return readyPanel;
+    }
+
+    /** True while any send/receive/save/pair/scan/stage operation makes one-tap ready ineligible. */
+    private boolean readyBusyForOneTap() {
+        return receiving || stoppingReceive || transferring || preparing || savingReceived
+                || pairingActive || scanning || offlineStarting() || directReceiver != null
+                || preparedSource != null || isFinishing() || isDestroyed();
+    }
+
+    private boolean readyIdleEligible() {
+        return ReadyForFiles.eligible(
+                readyActivityStarted && !isFinishing() && !isDestroyed(),
+                connectionMode == ConnectionMode.LAN,
+                offlineSessionBusy() || isOfflineActive(),
+                trustedPeers != null && trustedPeers.size() > 0,
+                readyBusyForOneTap());
+    }
+
+    private void refreshReadyPanelUi() {
+        if (readyPanel == null || readyIdleGroup == null || readyActiveGroup == null) {
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        boolean armed = readySession.isArmed();
+        boolean show = armed || readyIdleEligible();
+        int visibility = show ? View.VISIBLE : View.GONE;
+        if (readyPanel.getVisibility() != visibility) {
+            readyPanel.setVisibility(visibility);
+        }
+        if (!show) {
+            return;
+        }
+        if (armed) {
+            if (readyIdleGroup.getVisibility() != View.GONE) {
+                readyIdleGroup.setVisibility(View.GONE);
+            }
+            if (readyActiveGroup.getVisibility() != View.VISIBLE) {
+                readyActiveGroup.setVisibility(View.VISIBLE);
+            }
+            long remaining = readySession.remainingMs(now);
+            if (readyActiveStatusView != null) {
+                setTextIfChanged(readyActiveStatusView, ReadyForFiles.activeStatus(remaining));
+                String spoken = "Ready for files. " + ReadyForFiles.remainingPhrase(remaining)
+                        + ". " + ReadyForFiles.ACTIVE_HELPER;
+                CharSequence previous = readyActiveStatusView.getContentDescription();
+                if (previous == null || !spoken.contentEquals(previous.toString())) {
+                    readyActiveStatusView.setContentDescription(spoken);
+                }
+            }
+            if (readyActiveHelperView != null) {
+                setTextIfChanged(readyActiveHelperView, ReadyForFiles.ACTIVE_HELPER);
+            }
+        } else {
+            if (readyActiveGroup.getVisibility() != View.GONE) {
+                readyActiveGroup.setVisibility(View.GONE);
+            }
+            if (readyIdleGroup.getVisibility() != View.VISIBLE) {
+                readyIdleGroup.setVisibility(View.VISIBLE);
+            }
+            if (readyButton != null) {
+                setTextIfChanged(readyButton, ReadyForFiles.IDLE_LABEL);
+                readyButton.setContentDescription(ReadyForFiles.IDLE_DESCRIPTION);
+                boolean enabled = !readyPendingStart && pendingLocalNetworkAction == PERMISSION_ACTION_NONE;
+                if (readyButton.isEnabled() != enabled) {
+                    readyButton.setEnabled(enabled);
+                }
+            }
+            if (readyIdleHelperView != null) {
+                setTextIfChanged(readyIdleHelperView, ReadyForFiles.IDLE_HELPER);
+            }
+        }
+    }
+
+    private void onReadyForFilesClicked() {
+        if (isFinishing() || isDestroyed() || !readyActivityStarted) {
+            return;
+        }
+        if (readySession.isArmed()) {
+            stopReadyForFiles(true);
+            return;
+        }
+        if (pendingLocalNetworkAction != PERMISSION_ACTION_NONE || readyPendingStart) {
+            return;
+        }
+        if (connectionMode != ConnectionMode.LAN || offlineSessionBusy() || isOfflineActive()) {
+            status("Ready for files works on standard Wi-Fi only.");
+            return;
+        }
+        if (trustedPeers == null || trustedPeers.size() == 0) {
+            status("Pair a device first to get ready for files.");
+            return;
+        }
+        if (isModeSwitchBlocked() || hasPreparedWork() || savingReceived || pairingActive
+                || scanning || offlineStarting() || directReceiver != null) {
+            status("Finish the current activity before getting ready for files.");
+            return;
+        }
+        // One tap: no sender choice and no extra review; Receive opens automatically.
+        setMode(MODE_RECEIVE, true);
+        if (currentMode != MODE_RECEIVE) {
+            return;
+        }
+        if (scanning) {
+            stopScan(null);
+        }
+        readyPendingStart = true;
+        requestLocalNetworkFor(PERMISSION_ANY_TRUSTED, null, null, null);
+        if (pendingLocalNetworkAction != PERMISSION_ANY_TRUSTED && !readySession.isArmed()) {
+            // Permission was already granted (action ran synchronously and failed), or
+            // no prompt is pending: never leave the tap half-armed.
+            readyPendingStart = false;
+        }
+        refreshReadyPanelUi();
+    }
+
+    private void startReadyForFilesSession() {
+        readyPendingStart = false;
+        if (!readyIdleEligible()) {
+            status("Ready for files did not start. Check Wi-Fi and try again.");
+            refreshReadyPanelUi();
+            return;
+        }
+        readySession.arm(SystemClock.elapsedRealtime());
+        readyLanFingerprint = currentWifiLanFingerprint();
+        // A fresh opt-in window keeps any previous verified result/receipt exportable.
+        boolean keepPriorVerified = receivedHasVerifiedResult;
+        visibleNearby = true;
+        startReceivingInternal(true, true, null, keepPriorVerified, false);
+        if (!receiving) {
+            visibleNearby = false;
+            activeReceivePreservesResults = false;
+            disarmReadyStateOnly();
+            mainHandler.removeCallbacks(nearbyVisibilityTimeout);
+            mainHandler.removeCallbacks(readyTickRunnable);
+            refreshDeviceUi();
+            return;
+        }
+        scheduleReadyTick();
+        refreshDeviceUi();
+    }
+
+    private void scheduleReadyTick() {
+        mainHandler.removeCallbacks(readyTickRunnable);
+        if (readySession.isArmed()) {
+            mainHandler.post(readyTickRunnable);
+        }
+    }
+
+    /** Clears ready-session flags/timers without touching the active receiver. */
+    private void disarmReadyStateOnly() {
+        readyPendingStart = false;
+        if (readySession.isArmed()) {
+            readySession.disarm();
+        }
+        readyLanFingerprint = "";
+        mainHandler.removeCallbacks(readyTickRunnable);
+    }
+
+    /** Explicit stop/background/mode/network disarm; an authenticated transfer may finish. */
+    private void stopReadyForFiles(boolean userInitiated) {
+        boolean was = readySession.isArmed();
+        boolean pending = readyPendingStart;
+        disarmReadyStateOnly();
+        mainHandler.removeCallbacks(nearbyVisibilityTimeout);
+        nearbyDeadlineMs = 0L;
+        boolean trustedReceiver = receiving && listeningToTrusted && !activeReceiveUsb && !activeReceiveOffline;
+        boolean transferActive = trustedReceiver && !stoppingReceive
+                && (offerDialogActive || NativeBridge.preparation()[0] != 0);
+        if (trustedReceiver && !stoppingReceive) {
+            if (transferActive) {
+                disableNearbyVisibility(true, null);
+                if (userInitiated) {
+                    status("Ready for files stopped — the current transfer can finish.");
+                }
+            } else {
+                stopReceiving();
+                if (userInitiated) {
+                    // finishReceive reports this after the native stop completes.
+                    offerOutcomeMessage = "Ready for files stopped — no new file was received.";
+                    status(offerOutcomeMessage);
+                }
+            }
+        } else {
+            disableNearbyVisibility(true, null);
+            if (userInitiated && (was || pending)) {
+                status("Ready for files stopped.");
+            }
+        }
+        refreshDeviceUi();
+    }
+
+    /** Deadline reached: disarm; stop only when no authenticated transfer is in progress. */
+    private void onReadyDeadlineReached() {
+        long now = SystemClock.elapsedRealtime();
+        if (readySession.isArmed() && readySession.inWindow(now)) {
+            armNearbyVisibilityDeadline();
+            return;
+        }
+        boolean trustedReceiver = receiving && listeningToTrusted && !activeReceiveUsb && !activeReceiveOffline;
+        boolean transferActive = trustedReceiver && !stoppingReceive
+                && (offerDialogActive || NativeBridge.preparation()[0] != 0);
+        disarmReadyStateOnly();
+        mainHandler.removeCallbacks(nearbyVisibilityTimeout);
+        nearbyDeadlineMs = 0L;
+        if (trustedReceiver && !stoppingReceive && transferActive) {
+            disableNearbyVisibility(true, null);
+            status("Ready for files ended after 10 minutes — the current transfer can finish; no new files will be accepted afterwards.");
+        } else if (trustedReceiver && !stoppingReceive) {
+            stopReceiving();
+            offerOutcomeMessage = "Ready for files ended after 10 minutes. Tap Ready for files to start a new 10-minute window.";
+            status(offerOutcomeMessage);
+        } else {
+            disableNearbyVisibility(true, null);
+            status("Ready for files ended after 10 minutes.");
+        }
+        refreshDeviceUi();
+    }
+
+    /** After a failed/declined/stopped attempt: disarm ready mode and refresh both panels. */
+    private void disarmReadyAfterAttempt() {
+        activeReceivePreservesResults = false;
+        disarmReadyStateOnly();
+        mainHandler.removeCallbacks(nearbyVisibilityTimeout);
+        nearbyDeadlineMs = 0L;
+        refreshDeviceUi();
+    }
+
+    /** Rearms the same trusted LAN receiver with the original absolute deadline; never auto-accepts. */
+    private boolean rearmReadyAfterVerifiedDelivery() {
+        long now = SystemClock.elapsedRealtime();
+        if (!readySession.canRearm(now)) {
+            disarmReadyAfterAttempt();
+            return false;
+        }
+        boolean networkMoved = ReadyForFiles.networkChanged(readyLanFingerprint, currentWifiLanFingerprint());
+        if (networkMoved || !readyActivityStarted || isFinishing() || isDestroyed()
+                || connectionMode != ConnectionMode.LAN || isOfflineActive() || offlineSessionBusy()
+                || trustedPeers == null || trustedPeers.size() == 0
+                || preparedSource != null || preparing || transferring || pairingActive) {
+            disarmReadyAfterAttempt();
+            if (networkMoved) {
+                status("Ready for files stopped — Wi-Fi network changed.");
+            }
+            return false;
+        }
+        visibleNearby = true;
+        startReceivingInternal(true, true, null, true, true);
+        if (!receiving) {
+            visibleNearby = false;
+            disarmReadyAfterAttempt();
+            return false;
+        }
+        scheduleReadyTick();
+        return true;
+    }
+
+    /** Wi-Fi LAN fingerprint used only to detect network changes during ready mode. */
+    private String currentWifiLanFingerprint() {
+        try {
+            ConnectivityManager connectivity = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (connectivity == null) {
+                return "";
+            }
+            java.util.List<String> networks = new java.util.ArrayList<>();
+            for (Network network : connectivity.getAllNetworks()) {
+                NetworkCapabilities capabilities = connectivity.getNetworkCapabilities(network);
+                if (capabilities == null
+                        || !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                        || !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
+                    continue;
+                }
+                LinkProperties properties = connectivity.getLinkProperties(network);
+                if (properties == null) {
+                    continue;
+                }
+                for (LinkAddress linkAddress : properties.getLinkAddresses()) {
+                    InetAddress address = linkAddress.getAddress();
+                    if (address instanceof Inet4Address && !address.isLoopbackAddress()) {
+                        networks.add(network.getNetworkHandle() + ":" + address.getHostAddress()
+                                + "/" + linkAddress.getPrefixLength());
+                        break;
+                    }
+                }
+            }
+            java.util.Collections.sort(networks);
+            return String.join(";", networks);
+        } catch (RuntimeException ignored) {
+            return "";
+        }
+    }
+
+    private void enforceReadyNetworkGuard() {
+        if (!readySession.isArmed() || isFinishing() || isDestroyed()) {
+            return;
+        }
+        String current = currentWifiLanFingerprint();
+        if (ReadyForFiles.networkChanged(readyLanFingerprint, current)) {
+            stopReadyForFiles(false);
+            status("Ready for files stopped — Wi-Fi network changed.");
+        }
     }
 
     /**
@@ -1705,7 +2137,9 @@ public class MainActivity extends Activity {
             return;
         }
         boolean showOnReceiveWifi = currentMode == MODE_RECEIVE
-                && connectionMode == ConnectionMode.LAN && !offlineSessionBusy();
+                && connectionMode == ConnectionMode.LAN && !offlineSessionBusy()
+                && !readySession.isArmed()
+                && !(listeningToTrusted && receiving);
         int visibility = showOnReceiveWifi ? View.VISIBLE : View.GONE;
         if (visibilityPanel.getVisibility() != visibility) {
             visibilityPanel.setVisibility(visibility);
@@ -1767,6 +2201,10 @@ public class MainActivity extends Activity {
         if (currentMode != MODE_RECEIVE || connectionMode != ConnectionMode.LAN
                 || offlineSessionBusy()) {
             status("Receive nearby works on standard Wi-Fi only.");
+            return;
+        }
+        if (listeningToTrusted && receiving && !readySession.isArmed()) {
+            status("Ready for files is stopped — wait for the current transfer to finish.");
             return;
         }
         if (visibleNearby && (activeReceiveAdvertised || nearbyDeadlineMs > 0L)) {
@@ -1876,10 +2314,15 @@ public class MainActivity extends Activity {
 
     private void armNearbyVisibilityDeadline() {
         mainHandler.removeCallbacks(nearbyVisibilityTimeout);
-        nearbyDeadlineMs = SystemClock.elapsedRealtime()
-                + NearbyPolicy.RECEIVE_NEARBY_BUDGET_MS;
-        mainHandler.postDelayed(nearbyVisibilityTimeout,
-                NearbyPolicy.RECEIVE_NEARBY_BUDGET_MS);
+        long now = SystemClock.elapsedRealtime();
+        if (readySession.isArmed()) {
+            // Ready for files keeps the ORIGINAL absolute deadline across rearms.
+            nearbyDeadlineMs = readySession.deadlineMs();
+        } else {
+            nearbyDeadlineMs = now + NearbyPolicy.RECEIVE_NEARBY_BUDGET_MS;
+        }
+        long delay = Math.max(0L, nearbyDeadlineMs - now);
+        mainHandler.postDelayed(nearbyVisibilityTimeout, delay);
     }
 
     /**
@@ -2333,6 +2776,10 @@ public class MainActivity extends Activity {
                                 + "Allow Nearby devices for FastShare in Settings and tap No router? again, or use regular Wi-Fi or USB.");
             }
             return;
+        }
+        if (readySession.isArmed() || readyPendingStart) {
+            // Starting Offline Wi-Fi changes the LAN; disarm Ready for files first.
+            stopReadyForFiles(false);
         }
         if (scanning) {
             stopScan(null);
@@ -3046,8 +3493,8 @@ public class MainActivity extends Activity {
         chooserCard.setClickable(true);
         chooserCard.setFocusable(true);
         chooserCard.setBackground(FastShareUi.chooserBackground(this));
-        chooserCard.setMinimumHeight(dp(164));
-        chooserCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+        chooserCard.setMinimumHeight(dp(150));
+        chooserCard.setPadding(dp(14), dp(12), dp(14), dp(12));
         chooserCard.setElevation(0f);
         chooserCard.setStateListAnimator(null);
         chooserCard.setClipChildren(false);
@@ -3080,15 +3527,15 @@ public class MainActivity extends Activity {
         });
 
         chooserIllustration = new FolderIllustrationView(this);
-        LinearLayout.LayoutParams artLp = new LinearLayout.LayoutParams(dp(132), dp(108));
-        artLp.rightMargin = dp(12);
+        LinearLayout.LayoutParams artLp = new LinearLayout.LayoutParams(dp(124), dp(102));
+        artLp.rightMargin = dp(10);
         chooserCard.addView(chooserIllustration, artLp);
 
         FrameLayout textHost = new FrameLayout(this);
         chooserEmptyColumn = new LinearLayout(this);
         chooserEmptyColumn.setOrientation(LinearLayout.VERTICAL);
         chooserEmptyColumn.setGravity(Gravity.CENTER_VERTICAL);
-        chooserTitleView = FastShareUi.textView(this, "Choose what to send", 24f,
+        chooserTitleView = FastShareUi.textView(this, "Choose files", 24f,
                 FastShareUi.INK, FastShareUi.bold());
         chooserTitleView.setLetterSpacing(-0.02f);
         chooserTitleView.setLineSpacing(dp(1), 1.04f);
@@ -3628,7 +4075,9 @@ public class MainActivity extends Activity {
             footerActionButton.setEnabled(!transferring && !preparing && !pairingActive
                     && !offlineStarting() && preparedSource != null);
         } else if (receiving) {
-            footerActionButton.setText("Stop");
+            // Single always-reachable Stop for an active receiver, including
+            // Ready for files (the panel itself no longer repeats a Stop button).
+            footerActionButton.setText(ReadyForFiles.STOP_LABEL);
             footerActionButton.setContentDescription(stoppingReceive ? "Stopping receiver" : "Stop receiving");
             footerActionButton.setBackground(FastShareUi.destructiveOutlineBackground(this));
             footerActionButton.setTextColor(FastShareUi.destructiveButtonTextColors());
@@ -3769,10 +4218,28 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * While Receive is actively listening, the waiting state is already shown
+     * by the Ready panel or live progress card, so the "Receive a file" hero
+     * is hidden to avoid duplicate copy and free vertical room for results.
+     */
+    private void refreshChooserVisibility() {
+        if (chooserCard == null) {
+            return;
+        }
+        boolean listening = currentMode == MODE_RECEIVE
+                && (receiving || readySession.isArmed());
+        int visibility = listening ? View.GONE : View.VISIBLE;
+        if (chooserCard.getVisibility() != visibility) {
+            chooserCard.setVisibility(visibility);
+        }
+    }
+
     private void updateChooserUi() {
         if (chooserCard == null) {
             return;
         }
+        refreshChooserVisibility();
         boolean send = currentMode == MODE_SEND;
         boolean selected = send && hasPreparedWork();
         chooserEmptyColumn.setVisibility(selected ? View.GONE : View.VISIBLE);
@@ -3789,13 +4256,13 @@ public class MainActivity extends Activity {
             resetHeroScaleOnly();
         } else if (send) {
             chooserIllustration.setDisplayMode(FolderIllustrationView.MODE_SEND);
-            chooserTitleView.setText("Choose what to send");
+            chooserTitleView.setText("Choose files");
             chooserSubtitleView.setText("Files, folders or text");
             chooserCard.setBackground(FastShareUi.chooserBackground(this));
             chooserCard.setClickable(true);
             chooserCard.setFocusable(true);
             chooserCard.setEnabled(true);
-            chooserCard.setContentDescription("Choose what to send. Files, folders or text.");
+            chooserCard.setContentDescription("Choose files. Files, folders or text.");
             chooserCard.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
             chooserEmptyColumn.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         } else {
@@ -3834,6 +4301,15 @@ public class MainActivity extends Activity {
                 status(modeSwitchBlockedReason());
             }
             return;
+        }
+        if (readySession.isArmed() || readyPendingStart) {
+            // Switching between LAN and USB always disarms Ready for files.
+            boolean pendingReadyPermission = readyPendingStart
+                    && pendingLocalNetworkAction == PERMISSION_ANY_TRUSTED;
+            stopReadyForFiles(false);
+            if (pendingReadyPermission && pendingLocalNetworkAction == PERMISSION_ANY_TRUSTED) {
+                clearPendingLocalNetwork();
+            }
         }
         if (scanning) {
             stopScan(null);
@@ -3960,6 +4436,7 @@ public class MainActivity extends Activity {
         if (deviceCardsHost == null) {
             return;
         }
+        refreshChooserVisibility();
         boolean send = currentMode == MODE_SEND;
         boolean usb = connectionMode == ConnectionMode.USB;
         boolean offlineActive = isOfflineActive();
@@ -3973,18 +4450,13 @@ public class MainActivity extends Activity {
             setTextIfChanged(deviceHeadingView, send ? "Send to" : "Receive from");
         }
         updateFindNearbyUi();
+        refreshReadyPanelUi();
         refreshVisibilityPanelUi();
         refreshOfflineUi();
         String signature = buildCardSignature(localSubnet, nowElapsed);
         if (!signature.equals(lastCardSignature)) {
             lastCardSignature = signature;
             rebuildDeviceCards(localSubnet, nowElapsed);
-        }
-        if (quickListen != null) {
-            boolean show = trustedPeers != null && trustedPeers.size() > 0 && !usb && !offlineSessionBusy()
-                    && !isModeSwitchBlocked() && preparedSource == null && !preparing;
-            quickListen.setVisibility(show ? View.VISIBLE : View.GONE);
-            if (show) setTextIfChanged(quickListen, "Receive from any trusted device · 10 min");
         }
         boolean savedSelected = selectedPeer != null;
         int savedCount = trustedPeers == null ? 0 : trustedPeers.size();
@@ -4383,7 +4855,7 @@ public class MainActivity extends Activity {
         boolean normalWifi = normalWifiPairingContext();
         String title = PairDeviceUx.pairActionLabel(normalWifi);
         String label = normalWifi
-                ? "Scan the QR code on the other device" : "Scan the QR code on your PC";
+                ? "Scan QR or show yours" : "Scan the QR on your PC";
         View card = buildDeviceCard(new Glyphs.QrGlyph(this), title,
                 label, FastShareUi.PRIMARY, false, busy);
         card.setOnClickListener(v -> {
@@ -4416,8 +4888,26 @@ public class MainActivity extends Activity {
         card.setEnabled(!busy);
         card.setElevation(0f);
         card.setStateListAnimator(null);
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
         ImageView avatar = deviceAvatar(glyph, selected, 13f, 9);
-        card.addView(avatar, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        topRow.addView(avatar, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        if (selected) {
+            // Unmistakable selection marker: filled blue badge with a white
+            // check at the card's top-right, so the card outline can stay soft.
+            Space spacer = new Space(this);
+            topRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+            ImageView badge = new ImageView(this);
+            badge.setImageDrawable(new Glyphs.SelectionCheckGlyph(this));
+            badge.setBackground(FastShareUi.roundRect(this, FastShareUi.PRIMARY, 13f, 0f, 0));
+            badge.setPadding(dp(4), dp(4), dp(4), dp(4));
+            badge.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            topRow.addView(badge, new LinearLayout.LayoutParams(dp(26), dp(26)));
+        }
+        card.addView(topRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         TextView titleView = FastShareUi.textView(this, title, 15f,
                 FastShareUi.INK, FastShareUi.medium());
         titleView.setMaxLines(2);
@@ -4445,7 +4935,7 @@ public class MainActivity extends Activity {
         final boolean normalWifi = normalWifiPairingContext();
         final String pairTitle = PairDeviceUx.pairActionLabel(normalWifi);
         final String pairHint = normalWifi
-                ? "Scan QR code or show your own" : "Scan the QR code on your PC";
+                ? "Scan QR or show yours" : "Scan the QR on your PC";
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.HORIZONTAL);
         panel.setGravity(Gravity.CENTER_VERTICAL);
@@ -7124,15 +7614,31 @@ public class MainActivity extends Activity {
                     status("Cannot start receive: local-network permission denied.");
                 }
                 break;
-            case PERMISSION_ANY_TRUSTED:
-                if (allowed && !isModeSwitchBlocked() && currentMode == MODE_RECEIVE
-                        && connectionMode == ConnectionMode.LAN && trustedPeers != null && trustedPeers.size() > 0) {
-                    visibleNearby = true;
-                    startReceivingInternal(true, true);
-                    if (!receiving) visibleNearby = false;
-                    refreshVisibilityPanelUi();
-                } else status("Nearby receiver did not start. Check local network access.");
+            case PERMISSION_ANY_TRUSTED: {
+                // Permission-gated one-tap Ready for files. Preserve the existing
+                // local-network prompt; start only if this tap is still pending and
+                // the Activity is still foreground, idle and in LAN Receive mode.
+                boolean readyAllowed = allowed && readyPendingStart && readyActivityStarted
+                        && !isFinishing() && !isDestroyed()
+                        && !isModeSwitchBlocked() && currentMode == MODE_RECEIVE
+                        && connectionMode == ConnectionMode.LAN
+                        && !offlineSessionBusy() && !isOfflineActive()
+                        && preparedSource == null && !preparing
+                        && trustedPeers != null && trustedPeers.size() > 0;
+                if (readyAllowed) {
+                    startReadyForFilesSession();
+                } else {
+                    readyPendingStart = false;
+                    if (allowed) {
+                        status("Ready for files did not start. Check Wi-Fi and try again.");
+                    } else {
+                        status("Ready for files unavailable — local-network permission denied.");
+                        toast("Local-network permission denied");
+                    }
+                    refreshReadyPanelUi();
+                }
                 break;
+            }
             case PERMISSION_ACTION_NEARBY:
                 if (allowed) {
                     startReceiveNearbyNow();
@@ -7978,14 +8484,7 @@ public class MainActivity extends Activity {
         final String proof = currentProof;
         if (proof != null && proof.matches("[0-9a-f]{64}\\.fsreceipt")) {
             status("Verified · Tap to export signed receipt");
-            statusView.setOnClickListener(v -> {
-                pendingProof = new File(new File(identityDir, "receipts"), proof);
-                try {
-                    startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
-                        .addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream")
-                        .putExtra(Intent.EXTRA_TITLE, proof), REQUEST_EXPORT_RECEIPT);
-                } catch (RuntimeException unavailable) { pendingProof = null; toast("Document picker unavailable"); }
-            });
+            statusView.setOnClickListener(v -> launchReceiptExport(proof));
             return;
         }
         if (!receipt.find()) { status(fallback); return; }
@@ -8000,6 +8499,24 @@ public class MainActivity extends Activity {
                     android.content.ClipboardManager clipboard = getSystemService(android.content.ClipboardManager.class);
                     clipboard.setPrimaryClip(android.content.ClipData.newPlainText("FastShare receipt", details));
                 }).show());
+    }
+
+    /** Explicit receipt export for the last verified transfer; never automatic. */
+    private void launchReceiptExport(String proof) {
+        String safe = safeProofFileName(proof);
+        if (safe == null) {
+            toast("No signed receipt is available");
+            return;
+        }
+        pendingProof = new File(new File(identityDir, "receipts"), safe);
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream")
+                    .putExtra(Intent.EXTRA_TITLE, safe), REQUEST_EXPORT_RECEIPT);
+        } catch (RuntimeException unavailable) {
+            pendingProof = null;
+            toast("Document picker unavailable");
+        }
     }
 
     private void finishTransfer(String result) {
@@ -8208,6 +8725,172 @@ public class MainActivity extends Activity {
     private Button directReceiveButton;
     private volatile DirectReceive directReceiver;
 
+    /**
+     * Session-only picker for the diagnostic Windows group-owner join. It shows
+     * discovered P2P peers by name, address and status, but only an explicit user
+     * tap plus Join selected PC produces a selection. Nothing is persisted.
+     */
+    private final class WindowsOwnerChooser implements DirectReceive.OwnerChooser {
+        private final Handler ui = new Handler(Looper.getMainLooper());
+        private final List<DirectReceive.DirectPeer> peers = new ArrayList<>();
+        private final List<String> labels = new ArrayList<>();
+        private AlertDialog dialog;
+        private ArrayAdapter<String> adapter;
+        private ListView listView;
+        private TextView emptyView;
+        private String selectedAddress;
+        private volatile String chosen;
+        private volatile boolean cancelled;
+        private boolean closed;
+        private boolean shown;
+
+        @Override public void onStatus(String message) { status(message); }
+
+        @Override public void onPeers(List<DirectReceive.DirectPeer> found) {
+            final List<DirectReceive.DirectPeer> copy = new ArrayList<>(found);
+            ui.post(() -> applyPeers(copy));
+        }
+
+        @Override public String selectedOwner() { return chosen; }
+
+        @Override public boolean cancelled() { return cancelled || isFinishing() || isDestroyed(); }
+
+        @Override public void close() {
+            ui.post(() -> {
+                closed = true;
+                if (chosen == null) cancelled = true;
+                dismissDialog();
+            });
+        }
+
+        private void applyPeers(List<DirectReceive.DirectPeer> found) {
+            if (closed) return;
+            peers.clear();
+            peers.addAll(found);
+            if (!shown) showDialog();
+            rebuildLabels();
+        }
+
+        private void showDialog() {
+            if (shown || closed || isFinishing() || isDestroyed()) return;
+            shown = true;
+            adapter = new ArrayAdapter<>(MainActivity.this, android.R.layout.simple_list_item_single_choice, labels);
+
+            // AlertDialog.setMessage + setSingleChoiceItems share the same message
+            // slot on Android and commonly hide the list. Put the instructions in
+            // a real header above the ListView so the discovered PCs stay visible.
+            LinearLayout content = new LinearLayout(MainActivity.this);
+            content.setOrientation(LinearLayout.VERTICAL);
+            int pad = dp(20);
+            content.setPadding(pad, dp(4), pad, dp(4));
+            TextView header = new TextView(MainActivity.this);
+            header.setText("Start Wi-Fi Direct group-owner advertising on the exact Windows PC first. Select that PC below, then tap Join selected PC. Names can be imitated; FastShare verifies the selected P2P address and the saved TLS key. Nothing is chosen automatically.");
+            header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            content.addView(header, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            emptyView = new TextView(MainActivity.this);
+            emptyView.setText("Waiting for discovered PCs. Keep native Wi-Fi Direct group-owner advertising running on the Windows PC.");
+            emptyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            emptyView.setPadding(0, dp(12), 0, dp(12));
+            content.addView(emptyView, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            listView = new ListView(MainActivity.this);
+            listView.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
+            listView.setAdapter(adapter);
+            listView.setOnItemClickListener((parent, view, position, id) -> {
+                if (closed || position < 0 || position >= peers.size()) return;
+                selectedAddress = peers.get(position).address;
+                updateJoinButton();
+            });
+            content.addView(listView, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
+
+            AlertDialog.Builder builder = new AlertDialog.Builder(MainActivity.this)
+                    .setTitle("Select the Windows Wi-Fi Direct PC")
+                    .setView(content)
+                    .setNegativeButton("Cancel", (d, which) -> markCancelled());
+            builder.setPositiveButton("Join selected PC", null);
+            dialog = builder.create();
+            dialog.setOnShowListener(d -> {
+                Button join = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+                join.setOnClickListener(v -> confirmSelection());
+                updateJoinButton();
+            });
+            dialog.setOnCancelListener(d -> markCancelled());
+            try {
+                dialog.show();
+            } catch (RuntimeException unavailable) {
+                closed = true;
+                cancelled = true;
+                dialog = null;
+            }
+        }
+
+        private void rebuildLabels() {
+            labels.clear();
+            for (DirectReceive.DirectPeer peer : peers) labels.add(peer.label);
+            if (adapter != null) adapter.notifyDataSetChanged();
+            if (emptyView != null) emptyView.setVisibility(peers.isEmpty() ? View.VISIBLE : View.GONE);
+            if (listView != null) {
+                listView.setVisibility(peers.isEmpty() ? View.GONE : View.VISIBLE);
+                if (selectedAddress != null && peerIndex(selectedAddress) < 0) selectedAddress = null;
+                int index = selectedAddress == null ? -1 : peerIndex(selectedAddress);
+                try {
+                    if (index >= 0) {
+                        listView.setItemChecked(index, true);
+                        listView.setSelection(index);
+                    } else {
+                        listView.clearChoices();
+                        listView.requestLayout();
+                    }
+                } catch (RuntimeException ignored) { }
+            }
+            updateJoinButton();
+        }
+
+        private int peerIndex(String address) {
+            for (int i = 0; i < peers.size(); i++) {
+                if (peers.get(i).address.equals(address)) return i;
+            }
+            return -1;
+        }
+
+        private void updateJoinButton() {
+            if (dialog == null || !dialog.isShowing()) return;
+            Button join = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            if (join == null) return;
+            join.setEnabled(!closed && selectedAddress != null && peerIndex(selectedAddress) >= 0);
+        }
+
+        private void confirmSelection() {
+            if (closed || selectedAddress == null) return;
+            int index = peerIndex(selectedAddress);
+            if (index < 0) {
+                selectedAddress = null;
+                updateJoinButton();
+                return;
+            }
+            chosen = peers.get(index).address;
+            closed = true;
+            dismissDialog();
+        }
+
+        private void markCancelled() {
+            if (chosen != null) return;
+            cancelled = true;
+            closed = true;
+            dismissDialog();
+        }
+
+        private void dismissDialog() {
+            AlertDialog current = dialog;
+            if (current == null) return;
+            try { if (current.isShowing()) current.dismiss(); } catch (RuntimeException ignored) { }
+        }
+    }
+
     private void reviewDirectReceive() {
         if (isModeSwitchBlocked() || currentMode != MODE_RECEIVE || connectionMode != ConnectionMode.LAN) return;
         if (selectedPeer == null || !validPin(selectedPeer.pin)) {
@@ -8238,9 +8921,32 @@ public class MainActivity extends Activity {
         sameChannel.setText("Require current 5 GHz Wi-Fi channel");
         sameChannel.setMinHeight(dp(48));
         sameChannel.setEnabled(false);
+        android.widget.CheckBox directFrequency = new android.widget.CheckBox(this);
+        directFrequency.setText(DirectReceive.diagnosticOwnerFrequencyLabel());
+        directFrequency.setMinHeight(dp(48));
+        directFrequency.setChecked(false);
+        directFrequency.setEnabled(false);
+        android.widget.CheckBox joinWindows = new android.widget.CheckBox(this);
+        joinWindows.setText("Diagnostic: join a Windows PC acting as Wi-Fi Direct group owner");
+        joinWindows.setMinHeight(dp(48));
+        android.widget.CheckBox twoFiles = new android.widget.CheckBox(this);
+        twoFiles.setText("Receive two files on one connection");
+        twoFiles.setMinHeight(dp(48));
+        twoFiles.setChecked(false);
         fiveOnly.setOnCheckedChangeListener((button, checked) -> {
-            sameChannel.setEnabled(checked);
-            if (!checked) sameChannel.setChecked(false);
+            boolean ownerOptions = checked && !joinWindows.isChecked();
+            sameChannel.setEnabled(ownerOptions);
+            directFrequency.setEnabled(ownerOptions);
+            if (!checked || joinWindows.isChecked()) {
+                sameChannel.setChecked(false);
+                directFrequency.setChecked(false);
+            }
+        });
+        sameChannel.setOnCheckedChangeListener((button, checked) -> {
+            if (checked) directFrequency.setChecked(false);
+        });
+        directFrequency.setOnCheckedChangeListener((button, checked) -> {
+            if (checked) sameChannel.setChecked(false);
         });
         android.widget.CheckBox timing = new android.widget.CheckBox(this);
         timing.setText("Log local transfer timings");
@@ -8249,6 +8955,9 @@ public class MainActivity extends Activity {
         options.setOrientation(LinearLayout.VERTICAL);
         options.addView(fiveOnly);
         options.addView(sameChannel);
+        options.addView(directFrequency);
+        options.addView(joinWindows);
+        options.addView(twoFiles);
         options.addView(timing);
         android.widget.CheckBox osBuffers = new android.widget.CheckBox(this);
         osBuffers.setText("Use system TCP buffers for this test");
@@ -8260,9 +8969,21 @@ public class MainActivity extends Activity {
             if (!checked) osBuffers.setChecked(true);
         });
         options.addView(osBuffers);
-        new AlertDialog.Builder(this).setTitle("Receive via Wi-Fi Direct?")
-                .setView(options)
-                .setMessage("Allow one file from " + selectedPeer.name + ". On the PC, choose Send via Wi-Fi Direct and select this phone within two minutes. Confirm only that PC if asked to pair.\n\nFastShare checks Wi-Fi, default routes and mobile usage locally for up to one hour. Phone-wide mobile traffic is logged as a warning. A cellular route stops the transfer. No external probes or hotspot. You can stop at any time.")
+        ScrollView optionsScroll = new ScrollView(this);
+        optionsScroll.setFillViewport(true);
+        optionsScroll.addView(options, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        float density = getResources().getDisplayMetrics().density;
+        int screenHeightDp = Math.round(getResources().getDisplayMetrics().heightPixels / density);
+        // Seven 48 dp option rows (six visible by default including the new
+        // two-file checkbox, plus system buffers when timing is enabled).
+        int optionsHeight = dp(Math.min(7 * 48, Math.max(144, screenHeightDp * 3 / 5)));
+        FrameLayout optionsWrap = new FrameLayout(this);
+        optionsWrap.addView(optionsScroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, optionsHeight));
+        AlertDialog receiveDialog = new AlertDialog.Builder(this).setTitle("Receive via Wi-Fi Direct?")
+                .setView(optionsWrap)
+                .setMessage(directReceiveDialogMessage(selectedPeer.name, false))
                 .setNegativeButton("Cancel", null)
                 .setNeutralButton("Remove idle group", (dialog, which) ->
                     new AlertDialog.Builder(this).setTitle("Remove empty Wi-Fi Direct group?")
@@ -8283,10 +9004,40 @@ public class MainActivity extends Activity {
                 .setPositiveButton("Start receiving", (dialog, which) -> {
                     if (!isModeSwitchBlocked() && currentMode == MODE_RECEIVE && connectionMode == ConnectionMode.LAN
                             && selectedPeer != null && pin.equals(selectedPeer.pin) && pin.equals(effectivePin())) {
-                        startReceivingInternal(true, false, new DirectReceive(this, fiveOnly.isChecked(),
-                                sameChannel.isChecked(), timing.isChecked(), osBuffers.isChecked()));
+                        if (joinWindows.isChecked() && !DirectReceive.locationModeEnabled(MainActivity.this)) {
+                            toast("Turn on Location Mode to discover Wi-Fi Direct peers");
+                            status("Wi-Fi Direct client diagnostic needs Location Mode on. FastShare will not change it.");
+                            return;
+                        }
+                        DirectReceive.OwnerChooser chooser = joinWindows.isChecked() ? new WindowsOwnerChooser() : null;
+                        DirectReceive direct = joinWindows.isChecked()
+                                ? new DirectReceive(this, fiveOnly.isChecked(), false, timing.isChecked(), osBuffers.isChecked(), false, chooser, twoFiles.isChecked())
+                                : new DirectReceive(this, fiveOnly.isChecked(), sameChannel.isChecked(), timing.isChecked(), osBuffers.isChecked(), directFrequency.isChecked(), null, twoFiles.isChecked());
+                        startReceivingInternal(true, false, direct);
                     }
-                }).show();
+                }).create();
+        joinWindows.setOnCheckedChangeListener((button, checked) -> {
+            if (checked) {
+                sameChannel.setChecked(false);
+                directFrequency.setChecked(false);
+                sameChannel.setEnabled(false);
+                directFrequency.setEnabled(false);
+            } else {
+                boolean ownerOptions = fiveOnly.isChecked();
+                sameChannel.setEnabled(ownerOptions);
+                directFrequency.setEnabled(ownerOptions);
+            }
+            receiveDialog.setMessage(directReceiveDialogMessage(selectedPeer.name, checked));
+        });
+        receiveDialog.show();
+    }
+
+    static String directReceiveDialogMessage(String senderName, boolean windowsHosting) {
+        String steps = windowsHosting
+                ? "1) Start PC group-owner advertising (not hotspot). 2) Start receiving, pick exact PC, join. 3) Pair only that PC if asked; accept verified offer."
+                : "1) Start receiving, select this phone in Windows Send via Wi-Fi Direct. 2) Pair only that PC if asked. 3) Accept verified offer.";
+        return senderName + ": 1 file, 100 GB max. " + steps
+                + " Guard: Wi-Fi/VPN/routes/mobile 1h; mobile logged, cellular stops; no probes/hotspot/network changes; stop anytime.";
     }
     private void startGuiReceiving() {
         startReceivingInternal(true);
@@ -8301,6 +9052,19 @@ public class MainActivity extends Activity {
     }
 
     private void startReceivingInternal(boolean requireApproval, boolean anyTrusted, DirectReceive direct) {
+        startReceivingInternal(requireApproval, anyTrusted, direct, false, false);
+    }
+
+    /**
+     * @param keepReceivedResults true only when Ready for files rearms after a
+     *        verified delivery: keep the last verified result, receipt and export
+     *        actions instead of clearing them for the new attempt.
+     * @param automaticRearm true only for that automatic rearm; it keeps the
+     *        completion/receipt status line and may run while a previous copy
+     *        export is still being written.
+     */
+    private void startReceivingInternal(boolean requireApproval, boolean anyTrusted, DirectReceive direct,
+                                        boolean keepReceivedResults, boolean automaticRearm) {
         if (direct != null && (!requireApproval || anyTrusted || connectionMode != ConnectionMode.LAN
                 || isOfflineActive() || selectedPeer == null)) return;
         if (receiving) {
@@ -8316,7 +9080,7 @@ public class MainActivity extends Activity {
             status("Cannot start receive: finish or cancel pairing first.");
             return;
         }
-        if (savingReceived) {
+        if (savingReceived && !automaticRearm) {
             toast("Wait for the current save to finish");
             status("Wait for the copy save to finish before starting a new receive.");
             return;
@@ -8405,6 +9169,7 @@ public class MainActivity extends Activity {
         listeningToTrusted = anyTrusted;
         receiving = true;
         stoppingReceive = false;
+        activeReceivePreservesResults = keepReceivedResults;
         activeReceiveUsb = usb;
         activeReceiveManualPin = !anyTrusted && chosenPeer == null;
         activeReceivePin = pin.toLowerCase(Locale.US);
@@ -8415,6 +9180,8 @@ public class MainActivity extends Activity {
         offerResolved = false;
         offerDialogActive = false;
         offerOutcomeMessage = null;
+        firstDirectProof = null;
+        directFirstReceiptAtMs = 0L;
         final int offerGen = ++offerGeneration;
         synchronized (offerLock) {
             offerLatch = null;
@@ -8440,22 +9207,36 @@ public class MainActivity extends Activity {
         activeReceiveOffline = offline;
         final String offlineLocalIp = offline ? offlineHotspot.localIp() : null;
         final int offlinePrefix = offline ? offlineHotspot.prefixLength() : -1;
-        clearReceivedResults("");
+        // Rearming after a verified Ready delivery keeps the last verified result,
+        // its receipt and its export actions; ordinary starts keep clearing as before.
+        if (!keepReceivedResults) {
+            clearReceivedResults("");
+        }
         startRegularTransferProgress(true, usb, "port " + port);
         refreshDeviceUi();
         updateFooterAction();
         updateModeTabsEnabled();
         if (direct != null) {
-            status("Preparing Wi-Fi Direct. Wait for the group before connecting from Windows.");
+            status(direct.isWindowsClient()
+                    ? "Checking original Wi-Fi, VPN and routes before scanning for the Windows PC..."
+                    : "Preparing Wi-Fi Direct. Wait for the group before connecting from Windows.");
         } else if (usb) {
             status("USB receiver started — live progress shown above.");
         } else if (offline) {
             status("Offline Wi-Fi receiver started — live progress shown above.");
         } else if (advertiseOnLan && requireApproval && visibleNearby) {
-            status("Receive nearby on — visible as " + name
-                    + " on this Wi-Fi for up to 10 minutes. Only "
-                    + (anyTrusted ? "trusted devices" : selectedPeer == null ? "your selected saved device" : selectedPeer.name)
-                    + " can send; every offer asks.");
+            if (automaticRearm) {
+                // Keep the verified result's completion status and receipt export tap.
+            } else if (readySession.isArmed()) {
+                // The Ready panel already shows the live countdown and helper;
+                // no duplicate status line is added while it is armed.
+                clearStatusInternal();
+            } else {
+                status("Receive nearby on — visible as " + name
+                        + " on this Wi-Fi for up to 10 minutes. Only "
+                        + (anyTrusted ? "trusted devices" : selectedPeer == null ? "your selected saved device" : selectedPeer.name)
+                        + " can send; every offer asks.");
+            }
             armNearbyVisibilityDeadline();
             refreshVisibilityPanelUi();
         } else if (requireApproval && !visibleNearby) {
@@ -8497,21 +9278,40 @@ public class MainActivity extends Activity {
                             throw new IOException("Background transfer service unavailable or stopped");
                         direct.open();
                         runOnUiThread(() -> {
-                            if (directReceiver == direct && !direct.stopped())
-                                status("Wi-Fi Direct group ready" + (direct.frequency > 0 ? " (" + direct.frequency + " MHz)" : "")
-                                        + ". On the PC, choose Send via Wi-Fi Direct.");
+                            if (directReceiver == direct && !direct.stopped()) {
+                                if (direct.isWindowsClient()) {
+                                    status("Joined the selected Windows PC as Wi-Fi Direct client and verified the OS route"
+                                            + (direct.frequency > 0 ? " (" + direct.frequency + " MHz)" : "")
+                                            + ". Waiting for the pinned file offer from Windows; every offer still needs Accept.");
+                                } else {
+                                    status("Wi-Fi Direct group ready" + (direct.frequency > 0 ? " (" + direct.frequency + " MHz)" : "")
+                                            + ". On the PC, choose Send via Wi-Fi Direct.");
+                                }
+                            }
                         });
                         if (direct.stopped()) throw new IOException("Direct receive stopped");
                         // The regular guarded JNI listener binds the exact local address,
                         // checks the peer subnet and requires a pinned, approved offer.
+                        // The separate single-use JNI flag carries only this Direct
+                        // dialog's explicit two-file opt-in into the same pinned stream.
                         NativeBridge.beginDirectTransfer(direct.osBuffers, direct.timing);
+                        NativeBridge.beginDirectTwoFiles(direct.twoFiles);
                         try {
                             output = NativeBridge.receiveOffline(direct.address, direct.prefix, receivePort,
                                     outDir.getAbsolutePath(), identityDir, journalPath, senderPin,
-                                    (firstName, count, bytes) -> direct.canAccept(count, bytes)
-                                            && requestOfferConfirmation(offerGen, senderPin, firstName, count, bytes)
-                                            && direct.canAccept(count, bytes));
+                                    new NativeBridge.OfferConfirmation() {
+                                        @Override public boolean confirm(String firstName, long count, long bytes) {
+                                            return direct.canAccept(count, bytes)
+                                                    && requestOfferConfirmation(offerGen, senderPin, firstName, count, bytes)
+                                                    && direct.canAccept(count, bytes);
+                                        }
+
+                                        @Override public boolean firstTransferComplete(String firstProof) {
+                                            return resetDirectForSecondFile(offerGen, firstProof);
+                                        }
+                                    });
                         } finally {
+                            NativeBridge.beginDirectTwoFiles(false);
                             String stats = NativeBridge.endDirectTiming();
                             if (direct.timing) android.util.Log.i("FastShareTiming", stats);
                         }
@@ -8557,6 +9357,17 @@ public class MainActivity extends Activity {
                 // Parsing and filesystem verification run here, off the UI thread.
                 final ReceiveVerification verification = verifyReceiveOutput(result, outDir);
                 String proof = NativeBridge.signedReceipt();
+                if (direct != null && direct.twoFiles) {
+                    boolean complete = result != null && result.startsWith("OK\n");
+                    String first = safeProofFileName(firstDirectProof);
+                    String second = complete ? safeProofFileName(proof) : null;
+                    long reuseMs = directFirstReceiptAtMs > 0
+                            ? Math.max(0L, SystemClock.elapsedRealtime() - directFirstReceiptAtMs) : 0L;
+                    Log.i("FastShareTiming", "direct_reuse=1 partial=" + (complete ? 0 : 1)
+                            + " first_proof=" + (first == null ? "none" : first)
+                            + " second_proof=" + (second == null ? "none" : second)
+                            + " reuse_ms=" + reuseMs);
+                }
                 runOnUiThread(() -> {
                     directReceiver = null;
                     currentProof = proof;
@@ -8565,6 +9376,8 @@ public class MainActivity extends Activity {
                 });
             });
         } catch (RejectedExecutionException error) {
+            boolean keepPreservedResults = activeReceivePreservesResults;
+            activeReceivePreservesResults = false;
             directReceiver = null;
             receiving = false;
             stoppingReceive = false;
@@ -8578,7 +9391,10 @@ public class MainActivity extends Activity {
             clearNearbySessionState();
             offerOutcomeMessage = null;
             endOfferState();
-            clearReceivedResults("");
+            disarmReadyStateOnly();
+            if (!keepPreservedResults) {
+                clearReceivedResults("");
+            }
             showProgressFailure("The receiver could not start (" + describe(error) + ").");
             refreshDeviceUi();
             log("ERR\n" + describe(error));
@@ -8589,6 +9405,8 @@ public class MainActivity extends Activity {
 
     /** Standard-Wi-Fi advertisement failed before the native listener started. */
     private void failReceiveStartForNearby(String reason) {
+        boolean keepPreservedResults = activeReceivePreservesResults;
+        activeReceivePreservesResults = false;
         receiving = false;
         stoppingReceive = false;
         activeReceiveUsb = false;
@@ -8600,7 +9418,12 @@ public class MainActivity extends Activity {
         endOfferState();
         finishRegularTransferProgress();
         clearNearbySessionState();
-        clearReceivedResults("");
+        disarmReadyStateOnly();
+        mainHandler.removeCallbacks(nearbyVisibilityTimeout);
+        nearbyDeadlineMs = 0L;
+        if (!keepPreservedResults) {
+            clearReceivedResults("");
+        }
         hideProgressCard();
         refreshDeviceUi();
         updateFooterAction();
@@ -8615,6 +9438,10 @@ public class MainActivity extends Activity {
         if (!receiving || stoppingReceive) {
             return;
         }
+        // Explicit stop (footer, nearby panel, ready Stop, expiry, background or
+        // network change) always ends Ready for files; no automatic rearm follows.
+        disarmReadyStateOnly();
+        refreshReadyPanelUi();
         stoppingReceive = true;
         if (directReceiver != null) directReceiver.abort("Wi-Fi Direct stopped");
         if (offerActive && !offerCancelled) {
@@ -8669,6 +9496,73 @@ public class MainActivity extends Activity {
         synchronized (offerLock) {
             offerLatch = null;
         }
+    }
+
+    static String safeProofFileName(String value) {
+        return value != null && value.matches("[0-9a-f]{64}\\.fsreceipt") ? value : null;
+    }
+
+    static boolean isPartialCompletionResult(String detail) {
+        return detail != null && detail.trim().startsWith("Partial completion:");
+    }
+
+    /**
+     * Reset only the receiver UI progress and offer/approval state between the
+     * two explicitly opted-in Direct files. Runs synchronously on the UI thread
+     * (5 s bound) so the worker cannot wait for the second offer before the
+     * next independent Accept/Decline dialog is ready. Keeps the same receive
+     * session, Direct group, TLS stream and offer generation.
+     */
+    private boolean resetDirectForSecondFile(final int generation, final String firstProof) {
+        final java.util.concurrent.atomic.AtomicBoolean ready = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final CountDownLatch resetDone = new CountDownLatch(1);
+        Runnable reset = () -> {
+            try {
+                if (generation != offerGeneration || !receiving || stoppingReceive
+                        || isFinishing() || isDestroyed()) {
+                    return;
+                }
+                dismissOfferDialog();
+                mainHandler.removeCallbacks(offerCountdown);
+                synchronized (offerLock) {
+                    offerLatch = null;
+                    offerDecision = false;
+                }
+                offerActive = true;
+                offerCancelled = false;
+                offerResolved = false;
+                offerDialogActive = false;
+                offerOutcomeMessage = null;
+                firstDirectProof = safeProofFileName(firstProof);
+                directFirstReceiptAtMs = SystemClock.elapsedRealtime();
+                progressTracker.reset();
+                lastTransferSnapshot = null;
+                if (regularTransferActive) {
+                    TransferProgressTracker.Snapshot waiting = progressTracker.update(
+                            0L, 0L, true, 0L, 0L, true, System.nanoTime());
+                    lastTransferSnapshot = waiting;
+                    renderTransferSnapshot(waiting);
+                }
+                status("First file verified with its signed receipt - waiting for the second file...");
+                ready.set(true);
+            } finally {
+                resetDone.countDown();
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            reset.run();
+        } else {
+            runOnUiThread(reset);
+        }
+        try {
+            if (!resetDone.await(5, TimeUnit.SECONDS)) {
+                return false;
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        return ready.get();
     }
 
     /**
@@ -8819,6 +9713,14 @@ public class MainActivity extends Activity {
         offerOutcomeMessage = message;
         offerDialogActive = false;
         mainHandler.removeCallbacks(offerCountdown);
+        // A declined, cancelled or timed-out offer always ends Ready for files;
+        // the worker returns immediately and the last verified result is kept.
+        if (readySession.isArmed()) {
+            disarmReadyStateOnly();
+            mainHandler.removeCallbacks(nearbyVisibilityTimeout);
+            nearbyDeadlineMs = 0L;
+            refreshReadyPanelUi();
+        }
         resolveOfferConfirmation(false);
         dismissOfferDialog();
         rerenderTransferSnapshot();
@@ -8912,6 +9814,8 @@ public class MainActivity extends Activity {
 
     private void finishReceive(String result, File outDir, ReceiveVerification verification) {
         if (isDestroyed()) {
+            disarmReadyStateOnly();
+            activeReceivePreservesResults = false;
             endOfferState();
             finishRegularTransferProgress();
             return;
@@ -8921,6 +9825,12 @@ public class MainActivity extends Activity {
         String offerMessage = offerOutcomeMessage;
         boolean wasManual = activeReceiveManualPin;
         String manualPin = activeReceivePin;
+        boolean wasTrustedReadyReceive = listeningToTrusted;
+        // A rearmed Ready attempt never clears the previous verified result on a
+        // decline, stop, failure or unverified outcome. Ordinary starts keep the
+        // original clearing behavior.
+        boolean keepPriorVerified = activeReceivePreservesResults && receivedHasVerifiedResult;
+        activeReceivePreservesResults = false;
         receiving = false;
         stoppingReceive = false;
         activeReceiveUsb = false;
@@ -8935,10 +9845,13 @@ public class MainActivity extends Activity {
         finishRegularTransferProgress();
         refreshDeviceUi();
         if (result == null) {
+            disarmReadyAfterAttempt();
             showProgressFailure("The native engine returned no result.");
             log("ERR\nempty native result");
             status("transfer failed — the native engine returned no result");
-            clearReceivedResults("");
+            if (!keepPriorVerified) {
+                clearReceivedResults("");
+            }
             updateFooterAction();
             updateModeTabsEnabled();
             return;
@@ -8949,19 +9862,36 @@ public class MainActivity extends Activity {
             String joined = joinNonEmpty(lines, " | ");
             log(joined.isEmpty() ? "ERR\nempty native result" : joined);
             String detail = errorDetail(lines);
-            if (offerMessage != null) {
+            // Decline, timeout, explicit stop, network failure or any other error
+            // always disarms Ready for files inside the attempt itself.
+            disarmReadyAfterAttempt();
+            if (isPartialCompletionResult(detail)) {
+                // First opted-in Direct file and its receipt remain saved; the
+                // second file or its new approval failed. Show this explicitly.
+                showPartialCompletion(detail);
+                status(detail);
+                if (!keepPriorVerified) {
+                    clearReceivedResults("");
+                }
+            } else if (offerMessage != null) {
                 // Declined, timed out, or stopped while the offer dialog was pending.
                 hideProgressCard();
                 status(offerMessage);
-                clearReceivedResults("");
+                if (!keepPriorVerified) {
+                    clearReceivedResults("");
+                }
             } else if (isReceiverStopped(detail)) {
                 hideProgressCard();
                 status("Receiver stopped — no file was received.");
-                clearReceivedResults("");
+                if (!keepPriorVerified) {
+                    clearReceivedResults("");
+                }
             } else {
                 showProgressFailure(detail.isEmpty() ? "The transfer did not complete." : detail);
                 status("transfer failed" + (detail.isEmpty() ? "" : " — " + detail));
-                clearReceivedResults("");
+                if (!keepPriorVerified) {
+                    clearReceivedResults("");
+                }
             }
             updateFooterAction();
             updateModeTabsEnabled();
@@ -8974,8 +9904,11 @@ public class MainActivity extends Activity {
             verification = verifyReceiveOutput(result, outDir);
         }
         if (verification == null) {
+            disarmReadyAfterAttempt();
             status("transfer complete — received result was not usable to save.");
-            clearReceivedResults("");
+            if (!keepPriorVerified) {
+                clearReceivedResults("");
+            }
             updateFooterAction();
             updateModeTabsEnabled();
             return;
@@ -8984,9 +9917,12 @@ public class MainActivity extends Activity {
             log(line);
         }
         if (verification.parseError != null) {
+            disarmReadyAfterAttempt();
             log("receive result rejected for saving: " + verification.parseError);
             status("transfer complete — received result was not usable to save: " + verification.parseError);
-            clearReceivedResults("");
+            if (!keepPriorVerified) {
+                clearReceivedResults("");
+            }
             updateFooterAction();
             updateModeTabsEnabled();
             return;
@@ -8996,23 +9932,48 @@ public class MainActivity extends Activity {
         int skipped = verification.skipped;
         int rejected = unavailable.size() - skipped;
         if (!verified.isEmpty()) {
+            // Successful approved verified delivery. Keep the signed receipt of
+            // this delivery exportable even when Ready rearms immediately below.
+            receivedReceiptProof = safeProofFileName(currentProof);
+            receivedReceiptPinned = wasTrustedReadyReceive;
             String headline = verified.size() == 1
                     ? "Received 1 verified file — ready to save."
                     : "Received " + verified.size() + " verified files — ready to save.";
             showReceivedResults(headline, verified, unavailable);
             completionStatus(result, "transfer complete — tap Save a copy to keep the received file.");
-        } else if (skipped > 0 && rejected == 0) {
-            showReceivedResults("No new file was saved because the destination already existed.", verified, unavailable);
-            status("transfer complete — no new file was saved (already existed).");
-        } else if (verification.noEntries) {
-            showReceivedResults("The receiver reported success but did not list a saved file.", verified, unavailable);
-            status("transfer complete — no received file was listed for saving.");
+            updateFooterAction();
+            updateModeTabsEnabled();
+            if (readySession.isArmed()) {
+                // Same trusted LAN receiver, same original absolute deadline, every
+                // offer still needs Accept; last verified result/receipt stay kept.
+                rearmReadyAfterVerifiedDelivery();
+            }
         } else {
-            showReceivedResults("No received file passed the local save check.", verified, unavailable);
-            status("transfer complete — no received file is available to save.");
+            // No verified file from this attempt: never rearm; keep the previous
+            // verified result when this was an automatic rearm attempt.
+            disarmReadyAfterAttempt();
+            if (keepPriorVerified) {
+                log("no new verified file; keeping the last verified result");
+                if (skipped > 0 && rejected == 0) {
+                    status("No new file was saved because the destination already existed. The last verified result is still available.");
+                } else if (verification.noEntries) {
+                    status("The receiver reported success but did not list a saved file. The last verified result is still available.");
+                } else {
+                    status("No received file passed the local save check. The last verified result is still available.");
+                }
+            } else if (skipped > 0 && rejected == 0) {
+                showReceivedResults("No new file was saved because the destination already existed.", verified, unavailable);
+                status("transfer complete — no new file was saved (already existed).");
+            } else if (verification.noEntries) {
+                showReceivedResults("The receiver reported success but did not list a saved file.", verified, unavailable);
+                status("transfer complete — no received file was listed for saving.");
+            } else {
+                showReceivedResults("No received file passed the local save check.", verified, unavailable);
+                status("transfer complete — no received file is available to save.");
+            }
+            updateFooterAction();
+            updateModeTabsEnabled();
         }
-        updateFooterAction();
-        updateModeTabsEnabled();
         if (wasManual && manualPin != null && PeerPin.isHex64(manualPin)) {
             promptRememberPeer(manualPin, "", "", "", true);
         }
@@ -9024,6 +9985,8 @@ public class MainActivity extends Activity {
         receivedHeadline = headline;
         receivedHasResult = false;
         receivedHasVerifiedResult = false;
+        receivedReceiptProof = null;
+        receivedReceiptPinned = false;
         receivedGeneration++;
         if (successCheckView != null) {
             successCheckView.reset();
@@ -9114,12 +10077,29 @@ public class MainActivity extends Activity {
 
         if (receivedActionsBox != null) {
             receivedActionsBox.removeAllViews();
+            boolean addedAbove = false;
+            // Persistent receipt export for the last verified result survives ready rearm.
+            String proofForCard = receivedHasVerifiedResult && receivedReceiptPinned
+                    ? safeProofFileName(receivedReceiptProof) : null;
+            if (proofForCard != null) {
+                Button receiptButton = FastShareUi.secondaryButton(this, "Export signed receipt…");
+                receiptButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+                receiptButton.setSingleLine(true);
+                receiptButton.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                receiptButton.setContentDescription("Export the signed receipt for the last verified transfer");
+                receiptButton.setOnClickListener(v -> launchReceiptExport(receivedReceiptProof));
+                LinearLayout.LayoutParams receiptLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                receiptLp.topMargin = dp(10);
+                receivedActionsBox.addView(receiptButton, receiptLp);
+                addedAbove = true;
+            }
             if (receivedExports.size() > 1 || (receivedExports.size() == 1
                     && receivedExports.get(0).committedPath.contains("/"))) {
                 Button saveAll = FastShareUi.secondaryButton(this, "Save all to folder…");
-                saveAll.setEnabled(!savingReceived && !receiving);
+                saveAll.setEnabled(receivedExportAllowed());
                 saveAll.setOnClickListener(v -> {
-                    if (savingReceived || receiving || receivedExports.isEmpty()) return;
+                    if (!receivedExportAllowed()) return;
                     pendingTreeGeneration = receivedGeneration;
                     try {
                         startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
@@ -9129,7 +10109,11 @@ public class MainActivity extends Activity {
                         toast("Folder picker unavailable");
                     }
                 });
-                receivedActionsBox.addView(saveAll);
+                LinearLayout.LayoutParams saveAllLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                saveAllLp.topMargin = addedAbove ? dp(8) : 0;
+                receivedActionsBox.addView(saveAll, saveAllLp);
+                addedAbove = true;
             }
             for (int index = 0; index < Math.min(10, receivedExports.size()); index++) {
                 ReceivedFiles.ExportFile export = receivedExports.get(index);
@@ -9143,15 +10127,33 @@ public class MainActivity extends Activity {
                 saveButton.setCompoundDrawablesRelativeWithIntrinsicBounds(
                         new Glyphs.SaveGlyph(this), null, null, null);
                 saveButton.setContentDescription("Save a copy of " + export.displayName);
-                saveButton.setEnabled(!savingReceived && !receiving);
+                saveButton.setEnabled(receivedExportAllowed());
                 saveButton.setOnClickListener(v -> launchSaveCopy(export));
                 LinearLayout.LayoutParams buttonLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                buttonLp.topMargin = index == 0 ? dp(10) : dp(8);
+                buttonLp.topMargin = addedAbove ? dp(8) : (index == 0 ? dp(10) : dp(8));
                 receivedActionsBox.addView(saveButton, buttonLp);
+                addedAbove = true;
             }
         }
         refreshDeviceUi();
+    }
+
+    /**
+     * Export of the last verified result stays available while Ready for files
+     * is listening again on the trusted LAN receiver. Manual or ordinary
+     * receives keep the existing block until they finish.
+     */
+    private boolean receivedExportAllowed() {
+        if (savingReceived || !receivedHasResult || receivedExports.isEmpty()) {
+            return false;
+        }
+        if (!receiving) {
+            return true;
+        }
+        return readySession.isArmed() && listeningToTrusted
+                && connectionMode == ConnectionMode.LAN
+                && !activeReceiveUsb && !activeReceiveOffline;
     }
 
     /**
@@ -9169,7 +10171,7 @@ public class MainActivity extends Activity {
             toast("A copy is already being saved");
             return;
         }
-        if (receiving) {
+        if (receiving && !receivedExportAllowed()) {
             toast("Wait for the current receive to finish");
             return;
         }
@@ -9206,7 +10208,8 @@ public class MainActivity extends Activity {
     }
 
     private void saveTree(Uri tree, int generation) {
-        if (generation != receivedGeneration || savingReceived || receiving || receivedExports.isEmpty()
+        if (generation != receivedGeneration || savingReceived || (receiving && !receivedExportAllowed())
+                || receivedExports.isEmpty()
                 || tree == null || !"content".equals(tree.getScheme())
                 || !android.provider.DocumentsContract.isTreeUri(tree)) return;
         List<ReceivedFiles.ExportFile> files = new ArrayList<>(receivedExports);
@@ -9268,7 +10271,7 @@ public class MainActivity extends Activity {
             toast("A copy is already being saved");
             return;
         }
-        if (receiving) {
+        if (receiving && !receivedExportAllowed()) {
             toast("Wait for the current receive to finish");
             return;
         }
@@ -9993,11 +10996,24 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        readyActivityStarted = false;
         dismissColorBlindPopup();
         if (transferPathView != null) {
             transferPathView.setAppActive(false);
         }
-        if (listeningToTrusted && receiving && !offerDialogActive && NativeBridge.preparation()[0] == 0) stopReceiving();
+        boolean pendingReadyPermission = readyPendingStart
+                && pendingLocalNetworkAction == PERMISSION_ANY_TRUSTED;
+        if (readySession.isArmed() || readyPendingStart) {
+            // Leaving the foreground always disarms Ready for files with no rearm.
+            // An idle trusted listener stops; an already authenticated transfer may
+            // finish, but advertising stops and nothing rearms afterwards.
+            stopReadyForFiles(false);
+        } else if (listeningToTrusted && receiving && !offerDialogActive && NativeBridge.preparation()[0] == 0) {
+            stopReceiving();
+        }
+        if (pendingReadyPermission && pendingLocalNetworkAction == PERMISSION_ANY_TRUSTED) {
+            clearPendingLocalNetwork();
+        }
         if (visibleNearby || activeReceiveAdvertised) {
             // Stop nearby visibility when backgrounded; never interrupt the pinned
             // receiver or any active authentication/transfer.
@@ -10121,11 +11137,19 @@ public class MainActivity extends Activity {
             startDetachedDelete(source);
         }
         pendingSaveFile = null;
+        readyActivityStarted = false;
+        readyPendingStart = false;
+        readySession.disarm();
+        readyLanFingerprint = "";
+        activeReceivePreservesResults = false;
+        receivedReceiptProof = null;
+        receivedReceiptPinned = false;
         receivedExports.clear();
         receivedUnavailable.clear();
         receivedGeneration++;
         exportExecutor.shutdownNow();
         mainHandler.removeCallbacks(scanTimeout);
+        mainHandler.removeCallbacks(readyTickRunnable);
         mainHandler.removeCallbacks(nearbyVisibilityTimeout);
         mainHandler.removeCallbacks(progressPoll);
         mainHandler.removeCallbacks(stagingPoll);

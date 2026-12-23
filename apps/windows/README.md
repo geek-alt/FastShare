@@ -8,7 +8,7 @@ FastShare 0.6.1 development build. Keep `FastShare.exe`, `fastshare_engine.dll` 
 - Remembers saved phones by public-key pin; a sole saved phone is selected automatically at startup, multiple saved phones restore the last explicit selection.
 - **Receive from any trusted device** accepts offers from the saved pin list for one session and identifies the actual sender before approval.
 - **Receive nearby** starts pinned TLS receive for a saved phone with a bounded ten-minute Wi-Fi advertisement; every incoming file still requires Accept/Decline. **Visible to nearby phones** is an explicit manual visibility option, never automatic.
-- Send flow: choose or drop files, select **Folder**, or use **Paste text**, then choose the saved phone, optionally **Find nearby** to refresh the address, review the file/device summary and confirm **Send now**.
+- For a saved Android phone on the same Wi-Fi, tap **Ready for files · 10 min** on the phone. Drop or pick files on Windows and click **Send to [phone name]**. Check the recipient on the button: clicking it sends the offer immediately. The phone asks you to accept each transfer. Folders and advanced transfers retain the review step.
 - Rate display uses decimal MB/s from actual rolling byte counts; stalled transfers do not show stale speed or ETA.
 - Shows the active Wi-Fi band and hardware capability popup; 2.4 GHz gets a yellow warning with a recommendation.
 - Color modes beside **My key**: Default, Red–green, Blue–yellow, High contrast.

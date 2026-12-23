@@ -357,25 +357,81 @@ namespace FastShare.WiFiDirect.Windows.Passive
             return true;
         }
 
-        private bool QueryAllowedWlan(Guid interfaceGuid, int opcode, out uint size, out IntPtr data)
+        // Shared with the diagnostic association source: runs the existing
+        // three allowed checks (interface state, channel, realtime quality)
+        // for one interface GUID on an already-open WLAN handle.
+        internal static bool CheckWifiInterface(IntPtr wlanHandle, Guid interfaceGuid)
         {
-            size = 0;
-            data = IntPtr.Zero;
-            if (!IsAllowedOpcode(opcode)) return false;
-            int valueType;
-            uint rc = WlanQueryInterface(_wlanHandle, ref interfaceGuid, opcode, IntPtr.Zero, out size, out data, out valueType);
-            if (rc != ERROR_SUCCESS || data == IntPtr.Zero || size == 0)
+            bool QueryAllowedWlan(Guid guid, int opcode, out uint size, out IntPtr data)
             {
-                if (data != IntPtr.Zero)
-                {
-                    try { WlanFreeMemory(data); }
-                    catch { }
-                }
-                data = IntPtr.Zero;
                 size = 0;
-                return false;
+                data = IntPtr.Zero;
+                if (!IsAllowedOpcode(opcode)) return false;
+                int valueType;
+                uint rc = WlanQueryInterface(wlanHandle, ref guid, opcode, IntPtr.Zero, out size, out data, out valueType);
+                if (rc != ERROR_SUCCESS || data == IntPtr.Zero || size == 0)
+                {
+                    if (data != IntPtr.Zero)
+                    {
+                        try { WlanFreeMemory(data); }
+                        catch { }
+                    }
+                    data = IntPtr.Zero;
+                    size = 0;
+                    return false;
+                }
+                return true;
             }
-            return true;
+
+            uint stateSize;
+            IntPtr stateData;
+            bool stateOk = false;
+            if (QueryAllowedWlan(interfaceGuid, AllowedInterfaceStateOpcode, out stateSize, out stateData))
+            {
+                try
+                {
+                    if (stateSize >= 4)
+                        stateOk = Marshal.ReadInt32(stateData, 0) == WlanInterfaceStateConnected;
+                }
+                finally { WlanFreeMemory(stateData); }
+            }
+
+            uint channelSize;
+            IntPtr channelData;
+            bool channelOk = false;
+            if (QueryAllowedWlan(interfaceGuid, AllowedChannelNumberOpcode, out channelSize, out channelData))
+            {
+                try
+                {
+                    if (channelSize >= 4)
+                    {
+                        uint channel = (uint)Marshal.ReadInt32(channelData, 0);
+                        channelOk = channel > 0 && channel <= 65535;
+                    }
+                }
+                finally { WlanFreeMemory(channelData); }
+            }
+
+            uint qualitySize;
+            IntPtr qualityData;
+            bool qualityOk = false;
+            if (QueryAllowedWlan(interfaceGuid, AllowedRealtimeQualityOpcode, out qualitySize, out qualityData))
+            {
+                try
+                {
+                    if (qualitySize >= QualityHeaderBytes)
+                    {
+                        uint links = (uint)Marshal.ReadInt32(qualityData, 20);
+                        uint linkQuality = (uint)Marshal.ReadInt32(qualityData, 4);
+                        qualityOk = links >= 1 && links <= 8
+                            && qualitySize >= QualityHeaderBytes + links * QualityLinkBytes
+                            && linkQuality <= 100;
+                    }
+                }
+                finally { WlanFreeMemory(qualityData); }
+            }
+
+            return stateOk && channelOk && qualityOk;
         }
 
         private bool? CaptureWifi()
@@ -398,55 +454,7 @@ namespace FastShare.WiFiDirect.Windows.Passive
                     if (state != WlanInterfaceStateConnected) continue;
                     anyConnected = true;
 
-                    uint stateSize;
-                    IntPtr stateData;
-                    bool stateOk = false;
-                    if (QueryAllowedWlan(interfaceGuid, AllowedInterfaceStateOpcode, out stateSize, out stateData))
-                    {
-                        try
-                        {
-                            if (stateSize >= 4)
-                                stateOk = Marshal.ReadInt32(stateData, 0) == WlanInterfaceStateConnected;
-                        }
-                        finally { WlanFreeMemory(stateData); }
-                    }
-
-                    uint channelSize;
-                    IntPtr channelData;
-                    bool channelOk = false;
-                    if (QueryAllowedWlan(interfaceGuid, AllowedChannelNumberOpcode, out channelSize, out channelData))
-                    {
-                        try
-                        {
-                            if (channelSize >= 4)
-                            {
-                                uint channel = (uint)Marshal.ReadInt32(channelData, 0);
-                                channelOk = channel > 0 && channel <= 65535;
-                            }
-                        }
-                        finally { WlanFreeMemory(channelData); }
-                    }
-
-                    uint qualitySize;
-                    IntPtr qualityData;
-                    bool qualityOk = false;
-                    if (QueryAllowedWlan(interfaceGuid, AllowedRealtimeQualityOpcode, out qualitySize, out qualityData))
-                    {
-                        try
-                        {
-                            if (qualitySize >= QualityHeaderBytes)
-                            {
-                                uint links = (uint)Marshal.ReadInt32(qualityData, 20);
-                                uint linkQuality = (uint)Marshal.ReadInt32(qualityData, 4);
-                                qualityOk = links >= 1 && links <= 8
-                                    && qualitySize >= QualityHeaderBytes + links * QualityLinkBytes
-                                    && linkQuality <= 100;
-                            }
-                        }
-                        finally { WlanFreeMemory(qualityData); }
-                    }
-
-                    if (!stateOk || !channelOk || !qualityOk) unknown = true;
+                    if (!CheckWifiInterface(_wlanHandle, interfaceGuid)) unknown = true;
                 }
                 if (unknown) return null;
                 return anyConnected ? (bool?)true : false;

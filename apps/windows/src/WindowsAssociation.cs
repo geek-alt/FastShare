@@ -24,11 +24,22 @@ namespace FastShare.WiFiDirect.Windows.Passive
         public int ConnectedStationCount;
         public bool ValidInfrastructureState;
         public string OpaqueAssociationToken;
+        // GUID of the infrastructure WLAN interface the snapshot describes.
+        public Guid InterfaceGuid;
     }
 
     public interface IWindowsAssociationSnapshotSource : IDisposable
     {
         WindowsAssociationSnapshot Capture();
+    }
+
+    // Optional capability for the diagnostic Windows-owner monitor: query the
+    // exact interface bound before the hosted network started, ignoring the
+    // additional phone-facing WFD interface on the same radio.
+    internal interface IWindowsAssociationPinnedSource
+    {
+        WindowsAssociationSnapshot CaptureStation();
+        WindowsAssociationSnapshot CapturePinned(Guid interfaceGuid);
     }
 
     /// <summary>
@@ -42,6 +53,7 @@ namespace FastShare.WiFiDirect.Windows.Passive
         private readonly IWindowsAssociationSnapshotSource _source;
         private bool _bound;
         private string _boundToken;
+        private Guid _boundGuid;
         private bool _latched;
         private bool? _latchedValue;
         private bool _disposed;
@@ -99,6 +111,7 @@ namespace FastShare.WiFiDirect.Windows.Passive
                 {
                     _bound = true;
                     _boundToken = snapshot.OpaqueAssociationToken;
+                    _boundGuid = snapshot.InterfaceGuid;
                     return true;
                 }
                 if (string.Equals(snapshot.OpaqueAssociationToken, _boundToken, StringComparison.Ordinal))
@@ -106,6 +119,54 @@ namespace FastShare.WiFiDirect.Windows.Passive
                 bool? changed = false;
                 Latch(changed);
                 return changed;
+            }
+        }
+
+        // Diagnostic Windows-owner only. After the initial bind, verify the exact
+        // infrastructure interface bound before the hosted network started. The
+        // hosted network's second WLAN interface appearing, leaving or passing
+        // through startup states is ignored; loss, roam, ambiguity or a denied
+        // query on the original interface still latches failure permanently.
+        public bool? ObservePinned()
+        {
+            lock (_gate)
+            {
+                if (_disposed) return null;
+                if (_latched) return _latchedValue;
+                IWindowsAssociationPinnedSource pinned = _source as IWindowsAssociationPinnedSource;
+                if (pinned == null) return null;
+                if (!_bound)
+                {
+                    // Bind once to the unique connected infrastructure station,
+                    // ignoring hosted-network/WFD interfaces and their states.
+                    WindowsAssociationSnapshot candidate;
+                    try { candidate = pinned.CaptureStation(); }
+                    catch { candidate = null; }
+                    if (candidate == null || candidate.Status != WindowsAssociationQueryStatus.Complete
+                        || candidate.ConnectedStationCount != 1 || !candidate.ValidInfrastructureState
+                        || string.IsNullOrEmpty(candidate.OpaqueAssociationToken)
+                        || candidate.InterfaceGuid == Guid.Empty)
+                        return null;
+                    _bound = true;
+                    _boundToken = candidate.OpaqueAssociationToken;
+                    _boundGuid = candidate.InterfaceGuid;
+                    return true;
+                }
+                WindowsAssociationSnapshot snapshot;
+                try { snapshot = pinned.CapturePinned(_boundGuid); }
+                catch { snapshot = null; }
+                if (snapshot == null || snapshot.Status != WindowsAssociationQueryStatus.Complete)
+                    return Latch(null);
+                if (snapshot.InterfaceGuid != _boundGuid)
+                    return Latch(null);
+                if (snapshot.ConnectedStationCount == 0)
+                    return Latch(false);
+                if (snapshot.ConnectedStationCount != 1 || !snapshot.ValidInfrastructureState
+                    || string.IsNullOrEmpty(snapshot.OpaqueAssociationToken))
+                    return Latch(null);
+                if (!string.Equals(snapshot.OpaqueAssociationToken, _boundToken, StringComparison.Ordinal))
+                    return Latch(false);
+                return true;
             }
         }
 
@@ -129,14 +190,15 @@ namespace FastShare.WiFiDirect.Windows.Passive
     }
 
     /// <summary>
-    /// Separate narrow read-only WLAN association source. Its only WLAN query
-    /// opcode is 7 (current connection) on the single connected interface.
+    /// Separate narrow read-only WLAN association source. It reads opcode 7
+    /// (current connection) and delegates the three allowed interface checks
+    /// (state, channel, realtime quality) to NativeWindowsPassiveSource.
     /// It never scans, changes profiles, registers notifications or writes
     /// network identifiers. Raw BSSID bytes are used transiently only to
     /// derive a per-run HMAC-SHA256 opaque token and are discarded immediately;
     /// SSID and profile fields are never read or copied.
     /// </summary>
-    internal sealed class NativeWindowsAssociationSnapshotSource : IWindowsAssociationSnapshotSource
+    internal sealed class NativeWindowsAssociationSnapshotSource : IWindowsAssociationSnapshotSource, IWindowsAssociationPinnedSource
     {
         internal static readonly int CurrentConnectionOpcode = 7;
         internal static readonly int WlanInterfaceInfoHeaderBytes = 8;
@@ -230,6 +292,18 @@ namespace FastShare.WiFiDirect.Windows.Passive
 
         public WindowsAssociationSnapshot Capture()
         {
+            return CaptureCore(Guid.Empty);
+        }
+
+        public WindowsAssociationSnapshot CapturePinned(Guid interfaceGuid)
+        {
+            if (interfaceGuid == Guid.Empty)
+                return new WindowsAssociationSnapshot { Status = WindowsAssociationQueryStatus.Ambiguous };
+            return CaptureCore(interfaceGuid);
+        }
+
+        private WindowsAssociationSnapshot CaptureCore(Guid onlyInterface)
+        {
             WindowsAssociationSnapshot result = new WindowsAssociationSnapshot();
             if (_disposed)
             {
@@ -264,6 +338,10 @@ namespace FastShare.WiFiDirect.Windows.Passive
                     IntPtr info = IntPtr.Add(list, WlanInterfaceInfoHeaderBytes + i * WlanInterfaceInfoStride);
                     Guid interfaceGuid = Marshal.PtrToStructure<Guid>(info);
                     int state = Marshal.ReadInt32(info, WlanInterfaceStateOffset);
+                    // Pinned mode ignores every other WLAN interface: the hosted
+                    // network's WFD interface shares the radio but is not the
+                    // original infrastructure association this guard preserves.
+                    if (onlyInterface != Guid.Empty && interfaceGuid != onlyInterface) continue;
                     if (state == WlanInterfaceStateConnected)
                     {
                         connectedCount++;
@@ -278,6 +356,9 @@ namespace FastShare.WiFiDirect.Windows.Passive
                         ambiguousState = true;
                     }
                 }
+                result.InterfaceGuid = onlyInterface != Guid.Empty
+                    ? onlyInterface
+                    : (connectedCount == 1 ? connectedGuid : Guid.Empty);
                 if (ambiguousState || connectedCount > 1)
                 {
                     result.Status = WindowsAssociationQueryStatus.Ambiguous;
@@ -287,6 +368,12 @@ namespace FastShare.WiFiDirect.Windows.Passive
                 result.Status = WindowsAssociationQueryStatus.Complete;
                 result.ConnectedStationCount = connectedCount;
                 if (connectedCount == 0) return result;
+                if (onlyInterface != Guid.Empty
+                    && !NativeWindowsPassiveSource.CheckWifiInterface(_wlanHandle, connectedGuid))
+                {
+                    result.Status = WindowsAssociationQueryStatus.Failed;
+                    return result;
+                }
 
                 uint size;
                 IntPtr data;
@@ -342,6 +429,149 @@ namespace FastShare.WiFiDirect.Windows.Passive
                     try { WlanFreeMemory(list); }
                     catch { }
                 }
+            }
+        }
+
+        // Pinned-mode bind candidate: the unique connected infrastructure AP
+        // interface. Connected interfaces that are not infrastructure stations
+        // (for example a hosted/WFD interface started by this diagnostic) and
+        // non-connected interfaces are ignored.
+        public WindowsAssociationSnapshot CaptureStation()
+        {
+            WindowsAssociationSnapshot result = new WindowsAssociationSnapshot();
+            if (_disposed)
+            {
+                result.Status = WindowsAssociationQueryStatus.Failed;
+                return result;
+            }
+            IntPtr list = IntPtr.Zero;
+            try
+            {
+                if (!EnsureWlanOpen())
+                {
+                    result.Status = WindowsAssociationQueryStatus.Failed;
+                    return result;
+                }
+                uint enumRc = WlanEnumInterfaces(_wlanHandle, IntPtr.Zero, out list);
+                if (enumRc != ERROR_SUCCESS || list == IntPtr.Zero)
+                {
+                    result.Status = IsDenied(enumRc) ? WindowsAssociationQueryStatus.AccessDenied : WindowsAssociationQueryStatus.Failed;
+                    return result;
+                }
+                int count = Marshal.ReadInt32(list, 0);
+                if (count < 0 || count > MaxWlanInterfaces)
+                {
+                    result.Status = WindowsAssociationQueryStatus.Ambiguous;
+                    return result;
+                }
+                int stations = 0;
+                bool unreadable = false;
+                Guid stationGuid = Guid.Empty;
+                string stationToken = null;
+                for (int i = 0; i < count; i++)
+                {
+                    IntPtr info = IntPtr.Add(list, WlanInterfaceInfoHeaderBytes + i * WlanInterfaceInfoStride);
+                    Guid interfaceGuid = Marshal.PtrToStructure<Guid>(info);
+                    int state = Marshal.ReadInt32(info, WlanInterfaceStateOffset);
+                    if (state != WlanInterfaceStateConnected) continue;
+                    string token;
+                    bool valid;
+                    if (!TryReadStation(interfaceGuid, out token, out valid))
+                    {
+                        unreadable = true;
+                        continue;
+                    }
+                    if (!valid) continue;
+                    if (!NativeWindowsPassiveSource.CheckWifiInterface(_wlanHandle, interfaceGuid))
+                    {
+                        unreadable = true;
+                        continue;
+                    }
+                    stations++;
+                    if (stations == 1)
+                    {
+                        stationGuid = interfaceGuid;
+                        stationToken = token;
+                    }
+                }
+                if (unreadable)
+                {
+                    result.Status = WindowsAssociationQueryStatus.Failed;
+                    result.ConnectedStationCount = stations;
+                    return result;
+                }
+                if (stations == 0)
+                {
+                    result.Status = WindowsAssociationQueryStatus.Complete;
+                    result.ConnectedStationCount = 0;
+                    return result;
+                }
+                if (stations > 1)
+                {
+                    result.Status = WindowsAssociationQueryStatus.Ambiguous;
+                    result.ConnectedStationCount = stations;
+                    return result;
+                }
+                result.Status = WindowsAssociationQueryStatus.Complete;
+                result.ConnectedStationCount = 1;
+                result.ValidInfrastructureState = true;
+                result.OpaqueAssociationToken = stationToken;
+                result.InterfaceGuid = stationGuid;
+                return result;
+            }
+            catch
+            {
+                return new WindowsAssociationSnapshot { Status = WindowsAssociationQueryStatus.Failed };
+            }
+            finally
+            {
+                if (list != IntPtr.Zero)
+                {
+                    try { WlanFreeMemory(list); }
+                    catch { }
+                }
+            }
+        }
+
+        // Reads opcode 7 on one connected interface and derives its per-run
+        // opaque association token. False means the query itself failed.
+        private bool TryReadStation(Guid interfaceGuid, out string token, out bool valid)
+        {
+            token = null;
+            valid = false;
+            uint size;
+            IntPtr data;
+            int valueType;
+            uint queryRc = WlanQueryInterface(
+                _wlanHandle, ref interfaceGuid, CurrentConnectionOpcode, IntPtr.Zero,
+                out size, out data, out valueType);
+            if (queryRc != ERROR_SUCCESS || data == IntPtr.Zero || size == 0)
+            {
+                if (data != IntPtr.Zero)
+                {
+                    try { WlanFreeMemory(data); }
+                    catch { }
+                }
+                return false;
+            }
+            try
+            {
+                if (size < ConnectionAttributesMinBytes) return true;
+                int state = Marshal.ReadInt32(data, ConnectionStateOffset);
+                int bssType = Marshal.ReadInt32(data, BssTypeOffset);
+                byte[] bssid = new byte[BssidLength];
+                Marshal.Copy(IntPtr.Add(data, BssidOffset), bssid, 0, BssidLength);
+                valid = state == WlanInterfaceStateConnected
+                    && bssType == Dot11BssTypeInfrastructure
+                    && IsValidBssid(bssid);
+                if (valid) token = ComputeAssociationToken(_tokenKey, interfaceGuid, bssid);
+                Array.Clear(bssid, 0, bssid.Length);
+                return true;
+            }
+            finally
+            {
+                try { WlanFreeMemory(data); }
+                catch { }
             }
         }
 

@@ -13,6 +13,7 @@ use std::net::{
 };
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -384,6 +385,12 @@ thread_local! {
     static AUTH_ADDRESS: std::cell::RefCell<String> = Default::default();
     static AUTH_PIN: std::cell::RefCell<String> = Default::default();
     static PROOF: std::cell::RefCell<String> = Default::default();
+    // Opt-in for exactly two consecutive approved Direct files on one pinned
+    // stream. Armed only on the receiver worker thread, consumed once by
+    // receiveOffline when pinned offer consent is present, and never used by
+    // ordinary LAN/USB/offline-host receive paths.
+    static DIRECT_TWO_FILES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static REUSE_LOGS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 #[no_mangle]
@@ -401,10 +408,134 @@ pub extern "system" fn Java_com_fastshare_app_NativeBridge_signedReceipt(mut env
     respond(&mut env, Ok(PROOF.with(|v|v.borrow().clone())))
 }
 
+fn proof_file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn record_proof(path: &Path) {
+    PROOF.with(|v| *v.borrow_mut() = proof_file_name(path));
+}
+
 fn save_proof(stream:&mut ftx_transport::TlsStream, id:&Identity, outcome:&TransferOutcome, dir:&str) {
     if let Ok(Some(path))=ftx_transport::receipt::finish(stream,id,outcome,Path::new(dir)) {
-        PROOF.with(|v|*v.borrow_mut()=path.file_name().unwrap().to_string_lossy().into_owned());
+        record_proof(&path);
     }
+}
+
+fn save_proof_required(
+    stream: &mut ftx_transport::TlsStream,
+    id: &Identity,
+    outcome: &TransferOutcome,
+    dir: &str,
+) -> Result<PathBuf, BridgeError> {
+    match ftx_transport::receipt::finish(stream, id, outcome, Path::new(dir)) {
+        Ok(Some(path)) => {
+            record_proof(&path);
+            Ok(path)
+        }
+        Ok(None) => Err(BridgeError("mandatory signed receipt unavailable".into())),
+        Err(error) => Err(BridgeError(format!("signed receipt failed: {error}"))),
+    }
+}
+
+fn reset_transfer_progress() {
+    PROGRESS_DONE.store(0, Ordering::SeqCst);
+    PROGRESS_TOTAL.store(0, Ordering::SeqCst);
+    PREP_HASHED.store(0, Ordering::SeqCst);
+    PREP_TOTAL.store(0, Ordering::SeqCst);
+}
+
+fn take_direct_two_files_flag() -> bool {
+    DIRECT_TWO_FILES.with(|flag| flag.replace(false))
+}
+
+fn validate_direct_two_file_opt_in(
+    armed: bool,
+    callback_present: bool,
+    peer_fingerprint: &str,
+) -> Result<bool, BridgeError> {
+    if !armed {
+        return Ok(false);
+    }
+    if !callback_present {
+        fail!("two-file Direct receive requires pinned offer consent");
+    }
+    if peer_fingerprint.is_empty() || peer_fingerprint.contains(',') {
+        fail!("two-file Direct receive requires one pinned sender");
+    }
+    Ok(true)
+}
+
+fn one_saved_file_complete(outcome: &TransferOutcome) -> bool {
+    match outcome.files.as_slice() {
+        [file] => {
+            !file.skipped
+                && file.size > 0
+                && outcome.committed_bytes == file.size
+                && !file.committed_path.is_empty()
+        }
+        _ => false,
+    }
+}
+
+fn format_reuse_log(
+    first_proof: &str,
+    second_proof: &str,
+    first_ms: u128,
+    second_ms: u128,
+    partial: bool,
+) -> String {
+    format!(
+        "direct_reuse=1 partial={} first_proof={} second_proof={} first_ms={} second_ms={}",
+        if partial { 1 } else { 0 },
+        first_proof,
+        second_proof,
+        first_ms,
+        second_ms
+    )
+}
+
+#[cfg(target_os = "android")]
+fn android_log_timing(vm: &JavaVM, line: &str) {
+    let Ok(mut env) = vm.attach_current_thread() else { return; };
+    let _ = env.exception_clear();
+    let Ok(tag) = env.new_string("FastShareTiming") else {
+        let _ = env.exception_clear();
+        return;
+    };
+    let Ok(message) = env.new_string(line) else {
+        let _ = env.exception_clear();
+        return;
+    };
+    let Ok(class) = env.find_class("android/util/Log") else {
+        let _ = env.exception_clear();
+        return;
+    };
+    let tag: JObject = tag.into();
+    let message: JObject = message.into();
+    if env
+        .call_static_method(
+            class,
+            "i",
+            "(Ljava/lang/String;Ljava/lang/String;)I",
+            &[JValue::Object(&tag), JValue::Object(&message)],
+        )
+        .is_err()
+    {
+        let _ = env.exception_clear();
+    }
+}
+
+fn log_reuse_timing(java_vm: Option<&JavaVM>, line: String) {
+    REUSE_LOGS.with(|logs| logs.borrow_mut().push(line.clone()));
+    #[cfg(target_os = "android")]
+    if let Some(vm) = java_vm {
+        android_log_timing(vm, &line);
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = java_vm;
 }
 
 fn reset_status() {
@@ -681,6 +812,19 @@ thread_local! {
     static DIRECT_TIMING: std::cell::RefCell<Option<Arc<ftx_core::Measure>>> = Default::default();
 }
 
+/// Arm (or clear) the thread-local single-use two-file Direct opt-in. Only
+/// receiveOffline consumes it, and only with pinned offer consent and one
+/// pinned sender. Every other JNI entry point ignores it, so the one-file
+/// default is unchanged.
+#[no_mangle]
+pub extern "system" fn Java_com_fastshare_app_NativeBridge_beginDirectTwoFiles(
+    _: JNIEnv,
+    _: JClass,
+    enabled: jni::sys::jboolean,
+) {
+    DIRECT_TWO_FILES.with(|flag| flag.set(enabled != 0));
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_fastshare_app_NativeBridge_beginDirectTransfer(_: JNIEnv, _: JClass, os_buffers: jni::sys::jboolean, timing: jni::sys::jboolean) {
     OS_BUFFERS.with(|v| v.set(os_buffers != 0));
@@ -711,6 +855,150 @@ pub extern "system" fn Java_com_fastshare_app_NativeBridge_endDirectTiming(mut e
     }).unwrap_or_default();
     respond(&mut env, Ok(text))
 }
+
+fn notify_first_transfer_complete(consent: &OfferConsent, proof_file: &str) -> bool {
+    let Ok(mut env) = consent.java_vm.attach_current_thread() else {
+        return false;
+    };
+    let name = match env.new_string(proof_file) {
+        Ok(value) => value,
+        Err(_) => {
+            let _ = env.exception_clear();
+            return false;
+        }
+    };
+    let name_object: JObject = name.into();
+    match env.call_method(
+        consent.callback.as_obj(),
+        "firstTransferComplete",
+        "(Ljava/lang/String;)Z",
+        &[JValue::Object(&name_object)],
+    ) {
+        Ok(value) => value.z().unwrap_or(false),
+        Err(_) => {
+            let _ = env.exception_clear();
+            false
+        }
+    }
+}
+
+type OfferApproval = Rc<dyn Fn(&str, u64, u64) -> bool>;
+
+fn receive_with_approval(
+    stream: &mut ftx_transport::TlsStream,
+    out_dir: &str,
+    journal: &Journal,
+    config: &ReceiveConfig,
+    approval: OfferApproval,
+) -> Result<TransferOutcome, BridgeError> {
+    progress_scope(|| {
+        ftx_core::with_offer_consent(
+            move |first_name, count, total_bytes| approval(first_name, count, total_bytes),
+            || receive_files_with_journal_policy(stream, Path::new(out_dir), journal, config),
+        )
+    })
+    .map_err(|error| BridgeError(format!("receive error: {error}")))
+}
+
+/// Receive exactly two consecutive ordinary FTX transfers from one pinned
+/// sender on the already-authenticated TLS stream, using the caller's journal
+/// and receive config. Each transfer uses the ordinary offer-consent hook for
+/// a fresh independent approval. The second transfer starts only after the
+/// first produced one complete saved file and its mandatory dual-signed
+/// receipt, the receipt's 8 s timeout was restored to the bounded transfer
+/// idle timeout, progress was reset, and the caller reset its offer/approval
+/// UI state. On second-file failure the error explicitly reports partial
+/// completion because the first file and receipt remain saved.
+#[allow(clippy::too_many_arguments)]
+fn receive_two_files_after_accept(
+    stream: &mut ftx_transport::TlsStream,
+    out_dir: &str,
+    identity_dir: &str,
+    identity: &Identity,
+    journal: &Journal,
+    config: &ReceiveConfig,
+    peer: [u8; 32],
+    approval: OfferApproval,
+    on_first_receipt: &dyn Fn(&str) -> bool,
+    java_vm: Option<&JavaVM>,
+) -> Result<String, BridgeError> {
+    let first_started = Instant::now();
+    let first = receive_with_approval(stream, out_dir, journal, config, Rc::clone(&approval))?;
+    if !one_saved_file_complete(&first) {
+        fail!("The first file did not complete as one saved file; the second file was not received.");
+    }
+    let first_proof = match save_proof_required(stream, identity, &first, identity_dir) {
+        Ok(path) => path,
+        Err(error) => {
+            log_reuse_timing(
+                java_vm,
+                format_reuse_log("none", "none", first_started.elapsed().as_millis(), 0, true),
+            );
+            fail!(
+                "Partial completion: the first file was saved, but its mandatory signed receipt was not completed; the second file was not received: {error}"
+            );
+        }
+    };
+    let first_proof_name = proof_file_name(&first_proof);
+    let first_ms = first_started.elapsed().as_millis();
+    // receipt::finish sets both timeouts to 8 s. Restore the bounded idle
+    // timeout before waiting for the sender's second file so its pre-hash of a
+    // large file (~2.5 GB) and the new Java approval can finish in time.
+    if let Err(error) = set_tls_io_timeouts(stream, TRANSFER_IDLE_TIMEOUT) {
+        log_reuse_timing(
+            java_vm,
+            format_reuse_log(&first_proof_name, "none", first_ms, 0, true),
+        );
+        fail!("Partial completion: the first file was saved with its signed receipt, but the second file could not start: {error}");
+    }
+    reset_transfer_progress();
+    if !on_first_receipt(&first_proof_name) {
+        log_reuse_timing(
+            java_vm,
+            format_reuse_log(&first_proof_name, "none", first_ms, 0, true),
+        );
+        fail!("Partial completion: the first file was saved with its signed receipt, but the second file was not started because the receiver state could not be reset.");
+    }
+    let second_started = Instant::now();
+    let second = match receive_with_approval(stream, out_dir, journal, config, Rc::clone(&approval)) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let second_ms = second_started.elapsed().as_millis();
+            log_reuse_timing(
+                java_vm,
+                format_reuse_log(&first_proof_name, "none", first_ms, second_ms, true),
+            );
+            fail!("Partial completion: the first file was saved with its signed receipt, but the second file failed: {error}");
+        }
+    };
+    if !one_saved_file_complete(&second) {
+        let second_ms = second_started.elapsed().as_millis();
+        log_reuse_timing(
+            java_vm,
+            format_reuse_log(&first_proof_name, "none", first_ms, second_ms, true),
+        );
+        fail!("Partial completion: the first file was saved with its signed receipt, but the second file did not complete as one saved file.");
+    }
+    let second_proof = match save_proof_required(stream, identity, &second, identity_dir) {
+        Ok(path) => path,
+        Err(error) => {
+            let second_ms = second_started.elapsed().as_millis();
+            log_reuse_timing(
+                java_vm,
+                format_reuse_log(&first_proof_name, "none", first_ms, second_ms, true),
+            );
+            fail!("Partial completion: the first file was saved with its signed receipt, and the second file was saved, but its mandatory signed receipt was not completed: {error}");
+        }
+    };
+    let second_proof_name = proof_file_name(&second_proof);
+    let second_ms = second_started.elapsed().as_millis();
+    log_reuse_timing(
+        java_vm,
+        format_reuse_log(&first_proof_name, &second_proof_name, first_ms, second_ms, false),
+    );
+    Ok(outcome_lines(&second, stream, peer))
+}
+
 fn receive_on(
     bind_host: &str,
     port: u16,
@@ -721,6 +1009,7 @@ fn receive_on(
     consent: Option<OfferConsent>,
     scope: SocketScope,
     offline: Option<OfflineNetwork>,
+    two_files: bool,
 ) -> Result<String, BridgeError> {
     if peer_fingerprint.contains(',') && (consent.is_none() || offline.is_some() || bind_host != "0.0.0.0") {
         fail!("multiple pins require LAN consent");
@@ -813,6 +1102,43 @@ fn receive_on(
     if offline.is_some() && consent.is_some() {
         config.measure = DIRECT_TIMING.with(|slot| slot.borrow().clone());
     }
+    if two_files {
+        if offline.is_none() {
+            fail!("two-file receive requires the Direct offline pinned listener");
+        }
+        let Some(consent) = consent else {
+            fail!("two-file receive requires pinned offer consent");
+        };
+        let consent = Rc::new(consent);
+        let approval: OfferApproval = {
+            let consent = Rc::clone(&consent);
+            Rc::new(move |first_name, count, total_bytes| {
+                confirm_offer(
+                    &consent.java_vm,
+                    &consent.callback,
+                    first_name,
+                    count,
+                    total_bytes,
+                )
+            })
+        };
+        let reset_approval = {
+            let consent = Rc::clone(&consent);
+            move |proof_file: &str| notify_first_transfer_complete(&consent, proof_file)
+        };
+        return receive_two_files_after_accept(
+            &mut stream,
+            out_dir,
+            identity_dir,
+            &identity,
+            &journal,
+            &config,
+            peer,
+            approval,
+            &reset_approval,
+            Some(&consent.java_vm),
+        );
+    }
     let outcome = match consent {
         Some(consent) => progress_scope(|| {
             ftx_core::with_offer_consent(
@@ -873,6 +1199,7 @@ pub extern "system" fn Java_com_fastshare_app_NativeBridge_receive(
             None,
             SocketScope::Normal,
             None,
+            false,
         )
     })));
     respond(&mut env, result)
@@ -909,6 +1236,7 @@ pub extern "system" fn Java_com_fastshare_app_NativeBridge_receiveUsb(
             None,
             SocketScope::Normal,
             None,
+            false,
         )
     })));
     respond(&mut env, result)
@@ -963,6 +1291,7 @@ pub extern "system" fn Java_com_fastshare_app_NativeBridge_receiveApproved(
             Some(consent),
             SocketScope::Normal,
             None,
+            false,
         )
     })));
     respond(&mut env, result)
@@ -1127,6 +1456,11 @@ pub extern "system" fn Java_com_fastshare_app_NativeBridge_receiveOffline(
     callback: JObject,
 ) -> jstring {
     let result = finish(catch_unwind(AssertUnwindSafe(|| {
+        // Single-use thread-local opt-in: consume it on every receiveOffline
+        // entry (success or failure) so a stale value can never leak to a later
+        // transfer on this worker thread. It is honored only with pinned offer
+        // consent and exactly one pinned sender (Direct receive).
+        let two_files_armed = take_direct_two_files_flag();
         reset_status();
         if callback.as_raw().is_null() {
             fail!("offer confirmation required");
@@ -1136,6 +1470,7 @@ pub extern "system" fn Java_com_fastshare_app_NativeBridge_receiveOffline(
         let identity_dir = text(&mut env, identity_dir)?;
         let journal_path = text(&mut env, journal)?;
         let peer_fingerprint = text(&mut env, peer_fingerprint)?;
+        let two_files = validate_direct_two_file_opt_in(two_files_armed, true, &peer_fingerprint)?;
         if !(1..=u16::MAX as i32).contains(&port) {
             fail!("invalid port {port}");
         }
@@ -1161,6 +1496,7 @@ pub extern "system" fn Java_com_fastshare_app_NativeBridge_receiveOffline(
             Some(consent),
             SocketScope::Offline,
             Some(network),
+            two_files,
         )
     })));
     respond(&mut env, result)
@@ -2378,6 +2714,7 @@ mod tests {
                 None,
                 SocketScope::Normal,
                 None,
+                false,
             );
             let _ = result_tx.send(result);
         });
@@ -2697,6 +3034,7 @@ mod tests {
                 None,
                 SocketScope::Normal,
                 None,
+                false,
             );
             let _ = result_tx.send(result);
         });
@@ -2792,6 +3130,7 @@ mod tests {
                 None,
                 SocketScope::Offline,
                 None,
+                false,
             );
             let _ = result_tx.send(result);
         });
@@ -3199,5 +3538,258 @@ mod tests {
         assert!(try_reserve_host_invitation().is_err());
         drop(next);
         SocketScope::Host.reset_stop();
+    }
+
+    #[test]
+    fn direct_two_file_flag_is_thread_local_and_single_use() {
+        let _serial = RECEIVER_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ = take_direct_two_files_flag();
+        assert!(!take_direct_two_files_flag());
+
+        DIRECT_TWO_FILES.with(|flag| flag.set(true));
+        let other = thread::spawn(take_direct_two_files_flag).join().unwrap();
+        assert!(!other, "another worker thread must not see this thread's opt-in");
+        assert!(take_direct_two_files_flag());
+        assert!(!take_direct_two_files_flag()); // consumed exactly once
+
+        let other = thread::spawn(|| {
+            DIRECT_TWO_FILES.with(|flag| flag.set(true));
+            take_direct_two_files_flag()
+        })
+        .join()
+        .unwrap();
+        assert!(other);
+        assert!(!take_direct_two_files_flag());
+    }
+
+    #[test]
+    fn direct_two_file_opt_in_requires_pinned_single_sender_consent() {
+        let pin = "ab".repeat(32);
+        assert!(!validate_direct_two_file_opt_in(false, false, "").unwrap());
+        assert!(!validate_direct_two_file_opt_in(false, true, &pin).unwrap());
+        assert!(validate_direct_two_file_opt_in(true, true, &pin).unwrap());
+        assert!(validate_direct_two_file_opt_in(true, false, &pin).is_err());
+        assert!(validate_direct_two_file_opt_in(true, true, "").is_err());
+        assert!(validate_direct_two_file_opt_in(
+            true,
+            true,
+            &format!("{pin},{pin}")
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn two_file_completion_requires_one_complete_saved_file_and_safe_log() {
+        let file = |name: &str, size: u64, skipped: bool| ftx_core::FileOutcome {
+            path: name.into(),
+            committed_path: name.into(),
+            size,
+            sha256: [0x11; 32],
+            skipped,
+        };
+        let outcome = |files: Vec<ftx_core::FileOutcome>, committed_bytes: u64| TransferOutcome {
+            transfer_id: [0x22; 16],
+            files,
+            committed_bytes,
+        };
+        assert!(one_saved_file_complete(&outcome(vec![file("a.bin", 3, false)], 3)));
+        assert!(!one_saved_file_complete(&outcome(vec![file("a.bin", 3, true)], 3)));
+        assert!(!one_saved_file_complete(&outcome(vec![file("a.bin", 0, false)], 0)));
+        assert!(!one_saved_file_complete(&outcome(vec![file("a.bin", 3, false)], 2)));
+        assert!(!one_saved_file_complete(&outcome(
+            vec![file("a.bin", 3, false), file("b.bin", 3, false)],
+            6
+        )));
+        assert!(!one_saved_file_complete(&outcome(vec![], 0)));
+
+        let first = format!("{}.fsreceipt", "11".repeat(32));
+        let second = format!("{}.fsreceipt", "22".repeat(32));
+        let line = format_reuse_log(&first, &second, 123, 456, false);
+        assert_eq!(
+            line,
+            format!("direct_reuse=1 partial=0 first_proof={first} second_proof={second} first_ms=123 second_ms=456")
+        );
+        assert!(!line.contains('/') && !line.contains('\\'));
+        assert!(format_reuse_log(&first, "none", 1, 0, true).contains("partial=1"));
+    }
+
+    fn run_two_file_transfer(approve_second: bool) -> (Result<String, String>, usize, usize, PathBuf, PathBuf) {
+        let root = test_temp_dir(if approve_second { "two-file-ok" } else { "two-file-partial" });
+        let receiver_dir = root.join("receiver-id");
+        let sender_dir = root.join("sender-id");
+        std::fs::create_dir_all(&receiver_dir).unwrap();
+        std::fs::create_dir_all(&sender_dir).unwrap();
+        let receiver_identity = Identity::load_or_generate(&receiver_dir).unwrap();
+        let sender_identity = Identity::load_or_generate(&sender_dir).unwrap();
+        let sender_pin = sender_identity.fingerprint();
+        let receiver_pin = receiver_identity.fingerprint();
+        let out_dir = root.join("out");
+        let first_path = root.join("first.bin");
+        let second_path = root.join("second.bin");
+        std::fs::write(&first_path, b"first direct file payload").unwrap();
+        std::fs::write(&second_path, b"second direct file payload").unwrap();
+        let receiver_journal_path = root.join("receiver.journal");
+        let sender_journal_path = root.join("sender.journal");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let out_dir_arg = out_dir.to_string_lossy().into_owned();
+        let receiver_dir_arg = receiver_dir.to_string_lossy().into_owned();
+        let first_path_client = first_path.clone();
+        let second_path_client = second_path.clone();
+        let sender_dir_arg = sender_dir.to_string_lossy().into_owned();
+
+        let server = thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            let (mut tls, peer) =
+                ftx_transport::receipt::accept(tcp, &receiver_identity, vec![sender_pin]).unwrap();
+            assert_eq!(peer, sender_pin);
+            let journal = Journal::open(&receiver_journal_path).unwrap();
+            let calls = Rc::new(std::cell::RefCell::new(0usize));
+            let calls_for_consent = Rc::clone(&calls);
+            let approval: OfferApproval = Rc::new(move |_name, count, bytes| {
+                assert_eq!(count, 1);
+                assert!(bytes > 0);
+                let mut value = calls_for_consent.borrow_mut();
+                *value += 1;
+                *value == 1 || approve_second
+            });
+            let reset_calls = Rc::new(std::cell::RefCell::new(0usize));
+            let reset_for_callback = Rc::clone(&reset_calls);
+            let on_first = move |proof: &str| {
+                assert!(proof.ends_with(".fsreceipt"));
+                *reset_for_callback.borrow_mut() += 1;
+                true
+            };
+            let result = receive_two_files_after_accept(
+                &mut tls,
+                &out_dir_arg,
+                &receiver_dir_arg,
+                &receiver_identity,
+                &journal,
+                &ReceiveConfig::default(),
+                peer,
+                approval,
+                &on_first,
+                None,
+            )
+            .map_err(|error| error.0);
+            let call_count = *calls.borrow();
+            let reset_count = *reset_calls.borrow();
+            let response = (
+                result,
+                call_count,
+                reset_count,
+                out_dir_arg,
+                receiver_dir_arg,
+            );
+            response
+        });
+        let client = thread::spawn(move || {
+            let tcp = TcpStream::connect(address).unwrap();
+            let mut tls = ftx_transport::receipt::connect(tcp, &sender_identity, receiver_pin).unwrap();
+            let journal = Journal::open(&sender_journal_path).unwrap();
+            let paths = [first_path_client, second_path_client];
+            let mut sent = 0usize;
+            let mut second_error = String::new();
+            for (index, path) in paths.iter().enumerate() {
+                let mut config = SendConfig::default();
+                config.rolling_ack = true;
+                let outcome = match ftx_core::send_files_with_journal(
+                    &mut tls,
+                    std::slice::from_ref(path),
+                    &config,
+                    &journal,
+                ) {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        assert_eq!(index, 1, "first send must succeed: {error}");
+                        second_error = error.to_string();
+                        break;
+                    }
+                };
+                let proof = ftx_transport::receipt::finish(
+                    &mut tls,
+                    &sender_identity,
+                    &outcome,
+                    Path::new(&sender_dir_arg),
+                )
+                .unwrap();
+                assert!(proof.is_some());
+                sent += 1;
+                if index == 0 {
+                    // The sender, like the receiver, restores a bounded wait
+                    // after receipt::finish set its 8 s socket timeouts.
+                    tls.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+                    tls.set_write_timeout(Some(Duration::from_secs(30))).unwrap();
+                }
+            }
+            (sent, second_error)
+        });
+        let (result, calls, resets, out, receiver_dir_out) = server.join().unwrap();
+        let (sent, _second_error) = client.join().unwrap();
+        if approve_second {
+            assert_eq!(sent, 2);
+        } else {
+            assert_eq!(sent, 1);
+        }
+        (result, calls, resets, PathBuf::from(out), PathBuf::from(receiver_dir_out))
+    }
+
+    #[test]
+    fn two_files_reuse_one_pinned_stream_journal_and_require_both_receipts() {
+        let _serial = RECEIVER_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (result, calls, resets, out_dir, receiver_dir) = run_two_file_transfer(true);
+        let root = out_dir.parent().unwrap().to_path_buf();
+        let output = result.expect("both files must complete");
+        assert!(output.starts_with("OK\n"), "unexpected output: {output}");
+        assert!(output.contains("second.bin"), "second verified UI result: {output}");
+        assert!(!output.contains("first.bin"), "first is not repeated in second UI: {output}");
+        assert_eq!(calls, 2, "two independent approvals");
+        assert_eq!(resets, 1, "one reset between files");
+        assert_eq!(
+            std::fs::read(out_dir.join("first.bin")).unwrap(),
+            b"first direct file payload"
+        );
+        assert_eq!(
+            std::fs::read(out_dir.join("second.bin")).unwrap(),
+            b"second direct file payload"
+        );
+        let receiver_pin = Identity::load_or_generate(&receiver_dir).unwrap().fingerprint();
+        let sender_pin = Identity::load_or_generate(&root.join("sender-id"))
+            .unwrap()
+            .fingerprint();
+        let proofs: Vec<_> = std::fs::read_dir(receiver_dir.join("receipts"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(proofs.len(), 2, "each file has its own signed receipt");
+        for path in &proofs {
+            let report = ftx_transport::receipt::verify(path, sender_pin, receiver_pin)
+                .expect("receipt must verify with both device pins");
+            assert!(report.contains("first.bin") || report.contains("second.bin"));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn second_file_decline_or_failure_reports_explicit_partial_completion() {
+        let _serial = RECEIVER_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (result, calls, resets, out_dir, receiver_dir) = run_two_file_transfer(false);
+        let error = result.expect_err("declined second file must fail closed");
+        assert!(error.starts_with("Partial completion:"), "explicit partial: {error}");
+        assert!(error.contains("first file was saved"), "first saved stated: {error}");
+        assert_eq!(calls, 2, "second offer still required its own approval");
+        assert_eq!(resets, 1);
+        assert!(out_dir.join("first.bin").is_file(), "first file stays saved");
+        assert!(!out_dir.join("second.bin").exists(), "declined second file not saved");
+        let proofs = std::fs::read_dir(receiver_dir.join("receipts")).unwrap().count();
+        assert_eq!(proofs, 1, "first receipt remains valid");
+        let _ = std::fs::remove_dir_all(out_dir.parent().unwrap());
     }
 }

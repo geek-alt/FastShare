@@ -10,6 +10,7 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -86,10 +87,27 @@ namespace FastShare.Windows.Tests
 
                 // Hero chooser unchanged.
                 Check.Equal(Visibility.Visible, Ui<StackPanel>(window, "ChooserEmptyPanel").Visibility, "empty chooser visible");
-                Check.Equal("Choose a file", Ui<TextBlock>(window, "EmptyTitleText").Text, "empty chooser title");
-                Check.Equal("Send files and folders directly", Ui<TextBlock>(window, "EmptySubtitleText").Text, "empty chooser subtitle");
+                Check.Equal("Drop files here", Ui<TextBlock>(window, "EmptyTitleText").Text, "empty chooser heading invites a drop");
+                Check.Equal("Files, folders, or pasted text", Ui<TextBlock>(window, "EmptySubtitleText").Text, "empty chooser subtitle names the three inputs");
                 Check.Equal("Browse files\u2026", Ui<Button>(window, "BrowseEmptyButton").Content as string, "browse action");
-                Check.Equal("Choose a file, then pick a phone. Nothing sends until you confirm.", Ui<TextBlock>(window, "ChooserPrivacyNote").Text, "friendly send tip");
+                Check.Equal("Nothing leaves this PC until you press Send.", Ui<TextBlock>(window, "ChooserPrivacyNote").Text, "accurate send trust note without a repeated confirm claim");
+                Check.False(Ui<TextBlock>(window, "ChooserPrivacyNote").Text.IndexOf("confirm", StringComparison.OrdinalIgnoreCase) >= 0, "send note never promises a second confirmation");
+                Check.Equal("Folder", Ui<Button>(window, "BundleFolder").Content as string, "Folder secondary action kept");
+                Check.Equal("Paste text", Ui<Button>(window, "BundleText").Content as string, "Paste text secondary action kept");
+                Check.Equal("InlineActionButton", Ui<Button>(window, "BundleFolder").Style == window.RootVisual.TryFindResource("InlineActionButton") ? "InlineActionButton" : "other", "Folder is a quiet secondary action next to Browse");
+                Check.Equal(Visibility.Collapsed, Ui<Border>(window, "ZipModeBadge").Visibility, "ZIP badge hidden while ZIP is off");
+                Check.False(Ui<CheckBox>(window, "UseZip").IsVisible, "ZIP option folded under More options before file selection");
+                // Two aligned numbered step captions, one per card.
+                Check.Equal("Choose a file", Ui<TextBlock>(window, "StepOneTitleText").Text, "step 1 caption");
+                Rect stepOneBounds = Bounds(Ui<Border>(window, "StepOneBadge"), root);
+                Rect stepTwoBounds = Bounds(Ui<Border>(window, "StepTwoBadge"), root);
+                Near(stepOneBounds.Top, stepTwoBounds.Top, 1.0, "numbered step circles align on one row");
+                Near(Bounds(Ui<Border>(window, "ChooserCard"), root).Top, Bounds(Ui<Border>(window, "FormCard"), root).Top, 1.0, "both step cards start on the same row");
+                Near(Bounds(Ui<Border>(window, "ChooserCard"), root).Bottom, Bounds(Ui<Border>(window, "FormCard"), root).Bottom, 1.0, "both step cards share one balanced height");
+                Check.Equal("1", FindFirstText(Ui<Border>(window, "StepOneBadge"), "1"), "step 1 circle shows 1");
+                Check.Equal("2", FindFirstText(Ui<Border>(window, "StepTwoBadge"), "2"), "step 2 circle shows 2");
+                Check.Equal(Visibility.Collapsed, Ui<Border>(window, "PhoneTipPanel").Visibility, "phone tip hidden when no phone is saved yet");
+                Check.False(Ui<Button>(window, "QuickListen").IsVisible, "Receive shortcut is never shown on Send");
                 Image back = Ui<Image>(window, "EmptyBackImage");
                 Image paper = Ui<Image>(window, "EmptyPaperImage");
                 Image front = Ui<Image>(window, "EmptyFrontImage");
@@ -102,9 +120,36 @@ namespace FastShare.Windows.Tests
                 Check.Equal(Visibility.Collapsed, Ui<StackPanel>(window, "AdvancedPanel").Visibility, "advanced panel collapsed by default");
                 Check.Equal("Send to", Ui<TextBlock>(window, "FormHeading").Text, "friendly send heading");
                 Check.Equal("Advanced", Ui<Button>(window, "AdvancedToggleButton").Content as string, "Advanced toggle collapsed label");
-                Check.True(Ui<Button>(window, "AdvancedToggleButton").IsVisible && Ui<Button>(window, "AdvancedToggleButton").IsEnabled, "Advanced toggle reachable without typing anything");
-                Check.True(Ui<Button>(window, "FindNearbyButton").IsVisible, "Find nearby available in send mode");
+                Check.False(Ui<Button>(window, "AdvancedToggleButton").IsVisible, "Advanced waits inside More options instead of sitting in the card header");
+                Check.Equal("On your phone", Ui<TextBlock>(window, "PhoneTipTitleText").Text, "compact phone tip title");
+                Check.Equal("Tap Ready for files, then accept the offer.", Ui<TextBlock>(window, "SimpleHintText").Text, "concise phone tip copy");
+                Check.Equal("Advanced", Ui<Button>(window, "AdvancedToggleButton").Content as string, "Advanced toggle still reads Advanced");
+                Check.False(Ui<Button>(window, "AdvancedToggleButton").IsVisible, "Advanced folded under More options by default");
+                Check.False(Ui<Button>(window, "NoRouterButton").IsVisible, "No router? folded under More options by default");
+                ToggleButton moreOptions = Ui<ToggleButton>(window, "MoreOptionsToggleButton");
+                Check.True(moreOptions.IsVisible && moreOptions.IsEnabled, "compact More options toggle reachable in simple send");
+                Check.Equal("More options", moreOptions.Content as string, "More options collapsed label");
+                Check.Equal("More options", AutomationProperties.GetName(moreOptions), "More options accessible name");
+                Check.False(Ui<Button>(window, "FindNearbyButton").IsVisible, "Find nearby folded under More options");
+                Check.False(Ui<Button>(window, "ChooseFastestButton").IsVisible, "Choose fastest folded under More options");
+                Check.False(Ui<Button>(window, "DirectSendButton").IsVisible, "Direct send folded under More options");
+                moreOptions.IsChecked = true;
+                Pump(window);
+                Check.Equal("Hide options", moreOptions.Content as string, "More options expanded label");
+                Check.True(Ui<Button>(window, "AdvancedToggleButton").IsVisible && Ui<Button>(window, "AdvancedToggleButton").IsEnabled, "Advanced settings available under More options");
+                Check.True(Ui<Button>(window, "NoRouterButton").IsVisible && Ui<Button>(window, "NoRouterButton").IsEnabled, "No router? Offline Wi-Fi available under More options");
+                Check.True(Ui<CheckBox>(window, "UseZip").IsVisible, "ZIP option reachable under More options before file selection");
+                Check.Equal("Prepare a ZIP instead", Ui<CheckBox>(window, "UseZip").Content as string, "ZIP copy kept");
+                Check.True(Ui<Button>(window, "FindNearbyButton").IsVisible, "Find nearby available under More options in send mode");
                 Check.Equal("Find nearby", Ui<Button>(window, "FindNearbyButton").Content as string, "Find nearby explicit label");
+                Check.True(Ui<Button>(window, "ChooseFastestButton").IsVisible, "Choose fastest available under More options");
+                Check.True(Ui<Button>(window, "DirectSendButton").IsVisible, "Direct send available under More options");
+                moreOptions.IsChecked = false;
+                Pump(window);
+                Check.False(Ui<Button>(window, "FindNearbyButton").IsVisible, "collapsing More options hides route extras");
+                Check.False(Ui<Button>(window, "AdvancedToggleButton").IsVisible, "collapsing More options also hides Advanced");
+                Check.False(Ui<Button>(window, "NoRouterButton").IsVisible, "collapsing More options also hides No router?");
+                Check.False(Ui<CheckBox>(window, "UseZip").IsVisible, "collapsing More options also hides ZIP");
                 Check.Equal(Visibility.Collapsed, Ui<StackPanel>(window, "DeviceCardsPanel").Visibility, "no fake device cards when nothing is saved");
                 Check.Equal(Visibility.Visible, Ui<Border>(window, "EmptyPairPanel").Visibility, "prominent Pair phone panel when empty");
                 Check.Equal("Pair phone", Ui<Button>(window, "PairPhoneEmptyButton").Content as string, "empty-state Pair phone button");
@@ -120,8 +165,12 @@ namespace FastShare.Windows.Tests
                 Check.Equal(Visibility.Collapsed, Ui<Canvas>(window, "SuccessBurst").Visibility, "celebration hidden at idle");
 
                 // Advanced still contains the complete working manual fallback with original design details.
+                moreOptions.IsChecked = true;
+                Pump(window);
                 window.SetAdvancedExpanded(true);
                 Pump(window);
+                Check.True(Ui<Button>(window, "AdvancedToggleButton").IsVisible, "More options shelf stays open while Advanced is showing so Hide advanced is reachable");
+                Check.True(Ui<Button>(window, "FindNearbyButton").IsVisible, "route shortcuts stay available beside Advanced");
                 Check.Equal(Visibility.Collapsed, Ui<StackPanel>(window, "SimplePanel").Visibility, "simple layer hidden in Advanced");
                 Check.Equal(Visibility.Visible, Ui<StackPanel>(window, "AdvancedPanel").Visibility, "advanced layer visible");
                 Check.Equal("Hide advanced", Ui<Button>(window, "AdvancedToggleButton").Content as string, "toggle label while expanded");
@@ -145,6 +194,8 @@ namespace FastShare.Windows.Tests
                 Check.Equal("Paste", paste.Content as string, "Paste action preserved in Advanced");
                 Check.True(paste.IsEnabled && paste.Focusable && paste.IsTabStop, "Paste keyboard accessible");
                 Check.Equal("Review send", Ui<Button>(window, "PrimaryButton").Content as string, "advanced primary copy");
+                Check.True(Ui<Button>(window, "DirectSendButton").IsVisible, "manual Direct remains available in Advanced");
+                Check.True(Ui<Button>(window, "ChooseFastestButton").IsVisible, "route choice remains available in Advanced");
                 Check.Equal(Visibility.Collapsed, Ui<CheckBox>(window, "VisibleCheckBox").IsVisible ? Visibility.Collapsed : Visibility.Collapsed, "visibility toggle is receive-only");
             }
             finally
@@ -217,8 +268,14 @@ namespace FastShare.Windows.Tests
             Border emptyPair = Ui<Border>(window, "EmptyPairPanel");
             Check.Equal(Visibility.Visible, emptyPair.Visibility, "Pair phone panel shown when no devices are saved");
             Check.Equal(Visibility.Visible, Ui<Button>(window, "PairPhoneEmptyButton").IsVisible ? Visibility.Visible : Visibility.Collapsed, "Pair phone button visible");
-            Check.Equal(Visibility.Visible, Ui<Button>(window, "AdvancedToggleButton").IsVisible ? Visibility.Visible : Visibility.Collapsed, "Advanced toggle visible");
-            Check.Equal(send, Ui<Button>(window, "FindNearbyButton").IsVisible, "Find nearby visible only in Send (Wi-Fi)");
+            ToggleButton moreOptions = Ui<ToggleButton>(window, "MoreOptionsToggleButton");
+            Check.True(moreOptions.IsVisible && moreOptions.IsEnabled, "More options toggle shown in Send and Receive");
+            Check.False(Ui<Button>(window, "AdvancedToggleButton").IsVisible, "Advanced folded under More options by default");
+            Check.False(Ui<Button>(window, "NoRouterButton").IsVisible, "No router? folded under More options by default");
+            Check.False(Ui<CheckBox>(window, "UseZip").IsVisible, "ZIP folded under More options by default");
+            Check.False(Ui<Button>(window, "FindNearbyButton").IsVisible, "Find nearby folded under More options by default");
+            Check.False(Ui<Button>(window, "ChooseFastestButton").IsVisible, "Choose fastest folded under More options by default");
+            Check.False(Ui<Button>(window, "DirectSendButton").IsVisible, "Direct send folded under More options by default");
             foreach (string hidden in new string[] { "PeerIpBox", "LocalIpBox", "ListenIpBox", "PinBox", "SavedDeviceAddressBox", "SendPortBox", "ListenPortBox" })
             {
                 Check.False(Ui<FrameworkElement>(window, hidden).IsVisible, hidden + " hidden by default");
@@ -231,12 +288,36 @@ namespace FastShare.Windows.Tests
             }
             EnsureReachable(window, "EmptyPairPanel", root);
             EnsureReachable(window, "PairPhoneEmptyButton", root);
+            EnsureReachable(window, "MoreOptionsToggleButton", root);
+            moreOptions.IsChecked = true;
+            Pump(window);
+            Check.True(Ui<Button>(window, "AdvancedToggleButton").IsVisible && Ui<Button>(window, "AdvancedToggleButton").IsEnabled, "More options reveals Advanced settings");
+            Check.True(Ui<Button>(window, "NoRouterButton").IsVisible && Ui<Button>(window, "NoRouterButton").IsEnabled, "More options reveals No router? Offline Wi-Fi");
             EnsureReachable(window, "AdvancedToggleButton", root);
+            EnsureReachable(window, "NoRouterButton", root);
             if (send)
             {
+                Check.True(Ui<Button>(window, "FindNearbyButton").IsVisible, "More options reveals Find nearby");
+                Check.True(Ui<Button>(window, "ChooseFastestButton").IsVisible, "More options reveals Choose fastest");
+                Check.True(Ui<Button>(window, "DirectSendButton").IsVisible, "More options reveals Direct send");
+                Check.True(Ui<CheckBox>(window, "UseZip").IsVisible, "More options reveals the ZIP option before file selection");
                 EnsureReachable(window, "FindNearbyButton", root);
+                EnsureReachable(window, "ChooseFastestButton", root);
+                EnsureReachable(window, "DirectSendButton", root);
+                EnsureReachable(window, "UseZip", root);
             }
             else
+            {
+                Check.False(Ui<Button>(window, "FindNearbyButton").IsVisible, "Find nearby stays send-only inside More options");
+                Check.False(Ui<Button>(window, "ChooseFastestButton").IsVisible, "Choose fastest stays send-only inside More options");
+                Check.False(Ui<Button>(window, "DirectSendButton").IsVisible, "Direct send stays send-only inside More options");
+                Check.False(Ui<CheckBox>(window, "UseZip").IsVisible, "ZIP stays send-only inside More options");
+            }
+            moreOptions.IsChecked = false;
+            Pump(window);
+            Check.False(Ui<Button>(window, "FindNearbyButton").IsVisible, "route extras fold away again");
+            Check.False(Ui<Button>(window, "AdvancedToggleButton").IsVisible, "Advanced folds away with More options");
+            if (!send)
             {
                 EnsureReachable(window, "VisibleCheckBox", root);
                 Check.False(Ui<CheckBox>(window, "VisibleCheckBox").IsChecked == true, "LAN visibility off by default");
@@ -321,10 +402,10 @@ namespace FastShare.Windows.Tests
                 Check.False(Ui<TextBox>(window, "ListenPortBox").IsVisible, "inactive receive port not visible");
                 Check.Equal("Send to", Ui<TextBlock>(window, "FormHeading").Text, "send form heading");
                 Check.Equal("Receiver fingerprint", Ui<TextBlock>(window, "PeerPinLabel").Text, "send fingerprint label");
-                Check.Equal("Choose a file", Ui<TextBlock>(window, "EmptyTitleText").Text, "send chooser title");
-                Check.Equal("Send files and folders directly", Ui<TextBlock>(window, "EmptySubtitleText").Text, "send chooser subtitle");
+                Check.Equal("Drop files here", Ui<TextBlock>(window, "EmptyTitleText").Text, "send chooser title");
+                Check.Equal("Files, folders, or pasted text", Ui<TextBlock>(window, "EmptySubtitleText").Text, "send chooser subtitle");
                 Check.Equal("Browse files\u2026", Ui<Button>(window, "BrowseEmptyButton").Content as string, "send chooser button");
-                Check.Equal("Choose a file, then pick a phone. Nothing sends until you confirm.", Ui<TextBlock>(window, "ChooserPrivacyNote").Text, "send chooser tip");
+                Check.Equal("Nothing leaves this PC until you press Send.", Ui<TextBlock>(window, "ChooserPrivacyNote").Text, "send chooser tip");
                 Check.Equal("Receiver IP", Ui<TextBlock>(window, "ReceiverIpLabel").Text, "send receiver label");
                 Check.Equal("This PC\u2019s IP", Ui<TextBlock>(window, "LocalIpLabel").Text, "send local label");
             }
@@ -342,7 +423,7 @@ namespace FastShare.Windows.Tests
                 Check.Equal("Choose a folder", Ui<TextBlock>(window, "EmptyTitleText").Text, "receive chooser title");
                 Check.Equal("Keep this screen open while waiting.", Ui<TextBlock>(window, "EmptySubtitleText").Text, "receive chooser subtitle");
                 Check.Equal("Browse folders\u2026", Ui<Button>(window, "BrowseEmptyButton").Content as string, "receive chooser button");
-                Check.Equal("Pick who may send to you, then choose a folder.", Ui<TextBlock>(window, "ChooserPrivacyNote").Text, "receive chooser tip");
+                Check.Equal("Nothing is saved until you accept.", Ui<TextBlock>(window, "ChooserPrivacyNote").Text, "receive chooser tip");
                 Check.Equal("IPv4 address", Ui<TextBlock>(window, "ListenIpLabel").Text, "receive address label");
             }
             Check.False(Ui<TextBlock>(window, "ChooserPrivacyNote").Text.IndexOf("advertis", StringComparison.OrdinalIgnoreCase) >= 0, "chooser tip makes no advertising claim");
@@ -487,7 +568,8 @@ namespace FastShare.Windows.Tests
                 Check.Equal("Choose a folder", Ui<TextBlock>(window, "EmptyTitleText").Text, "receive chooser title");
                 Check.Equal("Keep this screen open while waiting.", Ui<TextBlock>(window, "EmptySubtitleText").Text, "receive chooser subtitle");
                 Check.Equal("Browse folders\u2026", Ui<Button>(window, "BrowseEmptyButton").Content as string, "receive chooser button");
-                Check.Equal("Pick who may send to you, then choose a folder.", Ui<TextBlock>(window, "ChooserPrivacyNote").Text, "receive chooser tip");
+                Check.Equal("Nothing is saved until you accept.", Ui<TextBlock>(window, "ChooserPrivacyNote").Text, "receive chooser tip");
+                Check.Equal("Choose a folder", Ui<TextBlock>(window, "StepOneTitleText").Text, "step 1 caption follows the mode");
                 Check.Equal("IPv4 address", Ui<TextBlock>(window, "ListenIpLabel").Text, "receive form address label");
                 Check.Equal(14.0, Ui<TextBlock>(window, "ListenIpLabel").FontSize, "receive field label size");
                 Check.True(Ui<Image>(window, "EmptyFrontImage").Source is DrawingImage, "receive front art is vector");
@@ -511,10 +593,11 @@ namespace FastShare.Windows.Tests
                 Check.Equal("Send to", Ui<TextBlock>(window, "FormHeading").Text, "send heading restored");
                 Check.Equal("Receiver fingerprint", Ui<TextBlock>(window, "PeerPinLabel").Text, "send fingerprint label restored");
                 Check.Equal("Review send", Ui<Button>(window, "PrimaryButton").Content as string, "send primary copy restored");
-                Check.Equal("Choose a file", Ui<TextBlock>(window, "EmptyTitleText").Text, "send chooser title restored");
-                Check.Equal("Send files and folders directly", Ui<TextBlock>(window, "EmptySubtitleText").Text, "send chooser subtitle restored");
+                Check.Equal("Drop files here", Ui<TextBlock>(window, "EmptyTitleText").Text, "send chooser title restored");
+                Check.Equal("Files, folders, or pasted text", Ui<TextBlock>(window, "EmptySubtitleText").Text, "send chooser subtitle restored");
                 Check.Equal("Browse files\u2026", Ui<Button>(window, "BrowseEmptyButton").Content as string, "send chooser button restored");
-                Check.Equal("Choose a file, then pick a phone. Nothing sends until you confirm.", Ui<TextBlock>(window, "ChooserPrivacyNote").Text, "send chooser tip restored");
+                Check.Equal("Nothing leaves this PC until you press Send.", Ui<TextBlock>(window, "ChooserPrivacyNote").Text, "send chooser tip restored");
+                Check.Equal("Choose a file", Ui<TextBlock>(window, "StepOneTitleText").Text, "step 1 caption follows the mode back");
                 Check.Equal("Receiver IP", Ui<TextBlock>(window, "ReceiverIpLabel").Text, "Receiver IP label restored");
                 Check.Equal("This PC\u2019s IP", Ui<TextBlock>(window, "LocalIpLabel").Text, "This PC IP label restored");
                 Check.True(ReferenceEquals(sendFront, Ui<Image>(window, "EmptyFrontImage").Source), "send front art restored");
@@ -621,7 +704,7 @@ namespace FastShare.Windows.Tests
                     Check.True(GetPrivateField(window, "_filePath") == null, "Remove clears only the selected file");
                     Check.Equal(Visibility.Visible, Ui<StackPanel>(window, "ChooserEmptyPanel").Visibility, "empty chooser restored after Remove");
                     Check.Equal(Visibility.Collapsed, Ui<StackPanel>(window, "ChooserSelectedPanel").Visibility, "selected view hidden after Remove");
-                    Check.Equal("Choose a file", Ui<TextBlock>(window, "EmptyTitleText").Text, "empty title restored after Remove");
+                    Check.Equal("Drop files here", Ui<TextBlock>(window, "EmptyTitleText").Text, "empty drop heading restored after Remove");
                     Check.Equal("Browse files\u2026", Ui<Button>(window, "BrowseEmptyButton").Content as string, "empty browse action restored after Remove");
                     Check.Equal("Ready", Ui<TextBlock>(window, "StatusTitle").Text, "idle status restored after Remove");
                     Check.Equal(Visibility.Collapsed, Ui<TextBlock>(window, "StatusDetail").Visibility, "idle footer remains single-line after Remove");
@@ -644,7 +727,7 @@ namespace FastShare.Windows.Tests
 
                     window.SelectMode(OperationKind.Send);
                     Pump(window);
-                    Check.Equal("Choose a file", Ui<TextBlock>(window, "EmptyTitleText").Text, "removed file does not reappear on mode switch");
+                    Check.Equal("Drop files here", Ui<TextBlock>(window, "EmptyTitleText").Text, "removed file does not reappear on mode switch");
                     window.SelectMode(OperationKind.Receive);
                     Pump(window);
                     Check.Equal(Visibility.Visible, Ui<StackPanel>(window, "ChooserSelectedPanel").Visibility, "selected folder persists across mode switches");
@@ -1255,9 +1338,14 @@ namespace FastShare.Windows.Tests
             Check.False(window.IsBusy, "preview must be idle");
             Check.Equal(OperationKind.Send, window.CurrentMode, "preview shows default Send mode");
             Check.False(window.IsKeyOpen, "preview does not open My key");
-            Check.Equal("Choose a file", Ui<TextBlock>(window, "EmptyTitleText").Text, "preview shows empty hero heading");
+            Check.Equal("Drop files here", Ui<TextBlock>(window, "EmptyTitleText").Text, "preview shows drop heading");
             Check.Equal("Browse files\u2026", Ui<Button>(window, "BrowseEmptyButton").Content as string, "preview shows non-redundant browse action");
-            Check.Equal("Choose a file, then pick a phone. Nothing sends until you confirm.", Ui<TextBlock>(window, "ChooserPrivacyNote").Text, "preview shows friendly send tip");
+            Check.Equal("Nothing leaves this PC until you press Send.", Ui<TextBlock>(window, "ChooserPrivacyNote").Text, "preview shows accurate send trust note");
+            Check.Equal("Choose a file", Ui<TextBlock>(window, "StepOneTitleText").Text, "preview shows step 1 caption");
+            Check.False(Ui<Button>(window, "QuickListen").IsVisible, "preview hides the Receive-only shortcut on Send");
+            Check.Equal(Visibility.Collapsed, Ui<Border>(window, "PhoneTipPanel").Visibility, "preview hides the saved-phone tip when no phone is saved");
+            Check.Equal("On your phone", Ui<TextBlock>(window, "PhoneTipTitleText").Text, "preview keeps the concise phone tip copy ready");
+            Check.Equal("Tap Ready for files, then accept the offer.", Ui<TextBlock>(window, "SimpleHintText").Text, "preview phone tip text");
             Check.Equal("Send to", Ui<TextBlock>(window, "FormHeading").Text, "preview shows friendly Send to heading");
             Check.Equal(Visibility.Visible, Ui<Border>(window, "EmptyPairPanel").Visibility, "preview shows the prominent Pair phone panel");
             Check.Equal("Pair phone", Ui<Button>(window, "PairPhoneEmptyButton").Content as string, "preview shows Pair phone entry");
@@ -1318,8 +1406,7 @@ namespace FastShare.Windows.Tests
             int pngWidth = (png[16] << 24) | (png[17] << 16) | (png[18] << 8) | png[19];
             int pngHeight = (png[20] << 24) | (png[21] << 16) | (png[22] << 8) | png[23];
             Check.Equal(920, pngWidth, "preview.png width");
-            Check.Equal(740, pngHeight, "preview.png height");
-        }
+            Check.Equal(740, pngHeight, "preview.png height");        }
 
         // ---- Shared helpers --------------------------------------------------------------
 

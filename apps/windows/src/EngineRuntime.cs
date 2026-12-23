@@ -568,11 +568,19 @@ namespace FastShare.Windows
         private static readonly Regex OfferLineRegex = new Regex(
             "^FTX_OFFER ([0-9]{1,7}) ([0-9]{1,18}) ([0-9A-Fa-f]{2,4096})$",
             RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex ReusedLineRegex = new Regex(
+            "\\AFTX_REUSED ([a-f0-9]{64}\\.fsreceipt)\\z",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
         private readonly List<EngineFileResult> _files = new List<EngineFileResult>();
 
         private string authenticatedPin;
         public string SignedReceipt { get; private set; }
+        public string FirstSignedReceipt { get; private set; }
+        public string SecondSignedReceipt { get; private set; }
+        public bool ReusedSeen { get; private set; }
+        public string ReusedReceipt { get; private set; }
+        public string PairProtocolError { get; private set; }
         private string exchange;
         private string digest;
         public string Receipt { get; private set; }
@@ -585,6 +593,23 @@ namespace FastShare.Windows
         public long LastPreparingTotal { get; private set; }
         public bool OfferSeen { get; private set; }
         public bool WaitingForReceiverSeen { get; private set; }
+
+        /// <summary>True only after the strict reuse marker confirms the first signed receipt.</summary>
+        public bool PairFirstVerified
+        {
+            get { return ReusedSeen && FirstSignedReceipt != null && ReusedReceipt == FirstSignedReceipt; }
+        }
+
+        /// <summary>True only for a complete reused session with distinct receipts and second-transfer completion.</summary>
+        public bool PairSecondVerified
+        {
+            get
+            {
+                return PairFirstVerified && PairProtocolError == null && SecondSignedReceipt != null &&
+                    SignedReceipt == SecondSignedReceipt && SecondSignedReceipt != FirstSignedReceipt &&
+                    TransferCompleteSeen;
+            }
+        }
 
         public IList<EngineFileResult> Files
         {
@@ -601,9 +626,11 @@ namespace FastShare.Windows
                 return null;
             }
             if (Regex.IsMatch(line, @"\AFTX_RECEIPT [a-f0-9]{64}\.fsreceipt\z")) {
-                SignedReceipt = line.Substring("FTX_RECEIPT ".Length);
+                RecordReceipt(line.Substring("FTX_RECEIPT ".Length));
                 return null;
             }
+            Match reused = ReusedLineRegex.Match(line);
+            if (reused.Success) return HandleReused(reused.Groups[1].Value);
             if (line == "key-exchange X25519MLKEM768" || line == "key-exchange X25519" || line == "key-exchange other")
             {
                 exchange = line.Substring("key-exchange ".Length);
@@ -732,6 +759,57 @@ namespace FastShare.Windows
                 };
             }
             return null;
+        }
+
+        private void RecordReceipt(string receipt)
+        {
+            if (!ReusedSeen)
+            {
+                if (FirstSignedReceipt == null) FirstSignedReceipt = receipt;
+                else if (PairProtocolError == null) PairProtocolError = "more than one signed receipt arrived before the reuse marker";
+                SignedReceipt = receipt;
+                return;
+            }
+            if (SecondSignedReceipt == null)
+            {
+                SecondSignedReceipt = receipt;
+                if (receipt == FirstSignedReceipt && PairProtocolError == null)
+                    PairProtocolError = "both transfers reported the same signed receipt";
+            }
+            else if (PairProtocolError == null)
+            {
+                PairProtocolError = "more than one signed receipt arrived after the reuse marker";
+            }
+            SignedReceipt = receipt;
+        }
+
+        private EngineEvent HandleReused(string markerReceipt)
+        {
+            if (ReusedSeen)
+            {
+                if (PairProtocolError == null) PairProtocolError = "more than one reuse marker arrived";
+                return null;
+            }
+            if (FirstSignedReceipt == null)
+                PairProtocolError = "the reuse marker arrived before the first signed receipt";
+            else if (markerReceipt != FirstSignedReceipt)
+                PairProtocolError = "the reuse marker does not match the first signed receipt";
+            ReusedSeen = true;
+            ReusedReceipt = markerReceipt;
+            // Reset every transfer/progress field so only the second transfer is reported after this marker.
+            SignedReceipt = null;
+            SecondSignedReceipt = null;
+            LastProgressDone = 0;
+            LastProgressTotal = 0;
+            LastPreparingDone = 0;
+            LastPreparingTotal = 0;
+            TransferCompleteSeen = false;
+            WaitingForReceiverSeen = false;
+            OfferSeen = false;
+            digest = null;
+            Receipt = null;
+            _files.Clear();
+            return new EngineEvent { Kind = EngineEventKind.Reused, Text = markerReceipt };
         }
 
         private static EngineEvent AddressEvent(EngineEventKind kind, string address)
@@ -900,6 +978,101 @@ namespace FastShare.Windows
 
     public static class EngineActions
     {
+        private static string SafeFileLabel(string path, long bytes)
+        {
+            string name = null;
+            try
+            {
+                string trimmed = (path ?? string.Empty).TrimEnd('\\', '/');
+                name = Path.GetFileName(trimmed);
+            }
+            catch (Exception) { name = null; }
+            if (string.IsNullOrEmpty(name)) name = "file";
+            return "\"" + name + "\" (" + FormatBytes(bytes) + ")";
+        }
+
+        /// <summary>
+        /// Two Direct files share one authenticated session. Success requires the strict reuse marker,
+        /// two distinct signed receipts, and second-transfer completion; a verified first file is still
+        /// reported honestly when the second transfer fails.
+        /// </summary>
+        public static OperationResult InterpretDirectPairOutcome(ProcessOutcome outcome, EngineOutputParser parser,
+            string firstPath, string secondPath, long firstBytes, long secondBytes)
+        {
+            if (outcome == null) throw new ArgumentNullException("outcome");
+            string firstLabel = SafeFileLabel(firstPath, firstBytes);
+            string secondLabel = SafeFileLabel(secondPath, secondBytes);
+            // A first signed receipt is emitted only after the first transfer verified; the strict
+            // reuse marker is additionally required below before the pair can ever report success.
+            bool firstVerified = parser != null && parser.FirstSignedReceipt != null;
+            string firstLine = firstVerified
+                ? "First file verified: " + firstLabel + " (receipt " + parser.FirstSignedReceipt + "). "
+                : string.Empty;
+            if (!outcome.Started)
+            {
+                return new OperationResult
+                {
+                    Kind = StatusKind.Error,
+                    Title = "ftx.exe could not be started",
+                    Detail = "Make sure the existing ftx.exe is next to FastShare.exe, then try again."
+                };
+            }
+            if (outcome.WasCancelled)
+            {
+                return new OperationResult
+                {
+                    Kind = StatusKind.Warning,
+                    Title = firstVerified ? "Stopped after the first file was verified" : "Cancelled",
+                    Detail = firstLine + "The second file was not sent. Any partial staging data remains in your per-user FastShare journal."
+                };
+            }
+            if (outcome.ExitCode != 0)
+            {
+                return new OperationResult
+                {
+                    Kind = StatusKind.Error,
+                    Title = firstVerified ? "First file verified; second file failed" : "Could not send the two files",
+                    Detail = firstLine + "Second file not verified: " + FriendlyErrors.ForTransfer(outcome.DiagnosticSummary, outcome.ExitCode, OperationKind.Send)
+                };
+            }
+            if (parser == null || !parser.TransferCompleteSeen)
+            {
+                return new OperationResult
+                {
+                    Kind = StatusKind.Error,
+                    Title = firstVerified ? "First file verified; second file not confirmed" : "Second file not confirmed",
+                    Detail = firstLine + "ftx.exe exited without confirming that the second file completed. Nothing is reported as verified for the second file."
+                };
+            }
+            if (!parser.PairSecondVerified)
+            {
+                string reason = parser.PairProtocolError;
+                if (string.IsNullOrEmpty(reason))
+                {
+                    if (!parser.ReusedSeen) reason = "the two-file reuse marker (FTX_REUSED) was missing";
+                    else if (parser.FirstSignedReceipt == null) reason = "the first signed receipt was missing";
+                    else if (parser.SecondSignedReceipt == null) reason = "the second signed receipt was missing";
+                    else if (parser.SecondSignedReceipt == parser.FirstSignedReceipt) reason = "both files reported the same signed receipt";
+                    else reason = "two distinct signed receipts were not both confirmed";
+                }
+                return new OperationResult
+                {
+                    Kind = StatusKind.Error,
+                    Title = firstVerified ? "First file verified; second file not verified" : "Could not verify both files",
+                    Detail = firstLine + "The second file is not reported as verified: " + reason + "."
+                };
+            }
+            return new OperationResult
+            {
+                Kind = StatusKind.Success,
+                Title = "2 files sent \u2014 Verified",
+                Detail = "Both files were sent over one authenticated Wi-Fi Direct connection and verified. Receiver saved " +
+                    firstLabel + " and " + secondLabel + ".\nFirst receipt: " + parser.FirstSignedReceipt +
+                    "\nSecond receipt: " + parser.SecondSignedReceipt +
+                    (parser.Receipt == null ? string.Empty : "\n" + parser.Receipt)
+            };
+        }
+
         public static OperationResult InterpretTransferOutcome(OperationKind kind, ProcessOutcome outcome, EngineOutputParser parser)
         {
             if (outcome == null) throw new ArgumentNullException("outcome");

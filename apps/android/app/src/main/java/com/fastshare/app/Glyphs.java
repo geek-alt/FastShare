@@ -417,6 +417,24 @@ final class Glyphs {
         }
     }
 
+    /** White check mark inside the filled selection badge on the chosen device card. */
+    static final class SelectionCheckGlyph extends TintGlyph {
+        SelectionCheckGlyph(Context context) {
+            super(context, FastShareUi.WHITE, FastShareUi.WHITE, FastShareUi.WHITE);
+            paint.setStrokeWidth(2.8f);
+        }
+
+        @Override
+        void drawGlyph(Canvas canvas, Paint paint) {
+            paint.setStyle(Paint.Style.STROKE);
+            path.reset();
+            path.moveTo(5.2f, 12.6f);
+            path.lineTo(10.1f, 17.4f);
+            path.lineTo(19.2f, 7.2f);
+            canvas.drawPath(path, paint);
+        }
+    }
+
     /** Header-only circular half-filled contrast symbol (vector drawn, no text). */
     static final class ContrastGlyph extends TintGlyph {
         ContrastGlyph(Context context) {

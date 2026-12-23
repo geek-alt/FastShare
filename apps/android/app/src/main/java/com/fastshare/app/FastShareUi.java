@@ -423,7 +423,7 @@ final class FastShareUi {
         return quietButton(context, text, PRIMARY, PRIMARY_PRESSED);
     }
 
-    /** Explicit LAN/USB connection chip; selected state is visually and semantically distinct. */
+    /** Compact LAN/USB connection chip; selected state is visually and semantically distinct. */
     static Button connectionChip(Context context, String text) {
         Button button = new Button(context);
         button.setAllCaps(false);
@@ -432,12 +432,13 @@ final class FastShareUi {
         button.setText(text);
         button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         button.setTypeface(medium());
+        button.setSingleLine(true);
         button.setMinHeight(dp(context, 48));
         button.setMinimumHeight(dp(context, 48));
-        button.setMinWidth(dp(context, 64));
-        button.setMinimumWidth(dp(context, 64));
-        button.setPadding(dp(context, 14), dp(context, 6), dp(context, 16), dp(context, 6));
-        button.setCompoundDrawablePadding(dp(context, 6));
+        button.setMinWidth(dp(context, 48));
+        button.setMinimumWidth(dp(context, 48));
+        button.setPadding(dp(context, 10), dp(context, 6), dp(context, 12), dp(context, 6));
+        button.setCompoundDrawablePadding(dp(context, 5));
         button.setElevation(0f);
         button.setStateListAnimator(null);
         button.setClickable(true);
@@ -451,9 +452,11 @@ final class FastShareUi {
 
     static Drawable connectionChipBackground(Context context) {
         StateListDrawable list = new StateListDrawable();
-        float selectedStroke = Math.max(1.5f, BORDER_DP);
-        add(list, states(ENABLED, SELECTED, PRESSED), roundRect(context, MINT_PRESSED, 16f, selectedStroke, PRIMARY));
-        add(list, states(ENABLED, SELECTED), roundRect(context, MINT, 16f, selectedStroke, PRIMARY));
+        // A single soft periwinkle edge (strong in color-blind/high-contrast
+        // palettes) keeps the selected chip clear without a second heavy blue outline.
+        float selectedStroke = Math.max(1.25f, BORDER_DP);
+        add(list, states(ENABLED, SELECTED, PRESSED), roundRect(context, MINT_PRESSED, 16f, selectedStroke, BORDER_SELECTED));
+        add(list, states(ENABLED, SELECTED), roundRect(context, MINT, 16f, selectedStroke, BORDER_SELECTED));
         add(list, states(ENABLED, FOCUSED), roundRect(context, WHITE, 16f, 2f, PRIMARY));
         add(list, states(ENABLED, PRESSED), roundRect(context, MINT_PRESSED, 16f, BORDER_DP, BORDER_SELECTED));
         add(list, states(ENABLED), roundRect(context, WHITE, 16f, BORDER_DP, RULE));
@@ -527,9 +530,11 @@ final class FastShareUi {
     /** Clean white PC card with a soft periwinkle selected/focused state. */
     static Drawable deviceCardBackground(Context context) {
         StateListDrawable list = new StateListDrawable();
-        float selectedStroke = Math.max(1.5f, BORDER_DP);
-        add(list, states(ENABLED, SELECTED, PRESSED), roundRect(context, MINT_PRESSED, 17f, selectedStroke, PRIMARY));
-        add(list, states(ENABLED, SELECTED), roundRect(context, MINT, 17f, selectedStroke, PRIMARY));
+        // Selection is reinforced by the filled check badge on the card; the
+        // outline stays soft here and remains strong in accessible palettes.
+        float selectedStroke = Math.max(1.25f, BORDER_DP);
+        add(list, states(ENABLED, SELECTED, PRESSED), roundRect(context, MINT_PRESSED, 17f, selectedStroke, BORDER_SELECTED));
+        add(list, states(ENABLED, SELECTED), roundRect(context, MINT, 17f, selectedStroke, BORDER_SELECTED));
         add(list, states(ENABLED, FOCUSED), roundRect(context, WHITE, 17f, 2f, PRIMARY));
         add(list, states(ENABLED, PRESSED), roundRect(context, MINT, 17f, BORDER_DP, BORDER_SELECTED));
         add(list, states(ENABLED), roundRect(context, WHITE, 17f, BORDER_DP, RULE));

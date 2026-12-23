@@ -39,6 +39,10 @@ namespace FastShare.Windows.Tests
             suite.Add("WPF USB: conflicts, missing or multiple devices, listener failure and cancel fail closed with scoped cleanup", UsbFailClosedAndCleanup);
             suite.Add("WPF Wi-Fi suggestion and layout: real suggestion fills empty fields only, saved/USB forms stay compact and reachable", WifiSuggestionAndLayout);
             suite.Add("WPF simple default: named phone cards replace technical inputs; Choose a file then Send to; Receive from picker; empty state shows Pair phone QR entry; nothing auto-connects", SimpleDefaultFlow);
+            suite.Add("WPF Send polish: two numbered aligned steps, clear Drop files here heading with accurate trust note, concise On your phone tip below saved phone, checked Selected card, More options shelf holding Advanced/No router/Find/route/ZIP, ZIP badge never hidden, Receive-only shortcut", SendPolishFlow);
+            suite.Add("WPF Choose fastest: LAN/Android/opt-in Windows-hosted estimates, Windows starts unchecked, sparse data keeps success ranking, opting in never connects", ChooseFastestRoutesFlow);
+            suite.Add("WPF everyday LAN send: named Send to <phone> primary sends directly for one/multiple files to a sole or explicitly chosen saved phone; folders, duplicate names, manual/advanced/USB/offline stay guarded; missing address does one bounded lookup; named card send; no auto-send; unreachable guidance", SimpleEverydaySendFlow);
+            suite.Add("WPF Direct two-file reuse: startup/drop two-path preselection, review shows both paths, sizes, same-connection and Receive two files guidance with unchanged labels; second-stage timing reset, second-only CSV, first verified shown on second failure", DirectTwoFileReuseFlow);
             suite.Add("WPF nearby search: explicit bounded discover refreshes Seen nearby hints for known private same-subnet pins only, used for one send and never persisted", NearbySearchFlow);
             suite.Add("WPF receive consent: visibility opt-in advertises only Wi-Fi receive; FTX_OFFER shows saved sender + sanitized bounded details; Accept/Decline/timeout fail closed", ReceiveConsentFlow);
             suite.Add("WPF drop and launch polish: dropping or launching with one local file selects only, unsafe inputs ignored, locks respected, subtle cue and hint", DropAndLaunchFlow);
@@ -50,6 +54,132 @@ namespace FastShare.Windows.Tests
             suite.Add("WPF Receive nearby: one-tap pinned --confirm-offer listener with --advertise --name FastShare-PC, clear 10-minute Wi-Fi/trusted-phone/Accept helper, default Downloads\\FastShare destination with rename-only collisions, visibility timeout only while listening and never during authenticated transfer, visibility always off after, explicit Pair phone guidance with no saved phone", ReceiveNearbyFlow);
             suite.Add("WPF saved-phone restore + remembered persistence: sole saved phone selected at startup and both modes, explicit last saved pin restored, manual entry preserved across mode switches and restart, remembered peers persist after verified send and receive without startup engine activity", SavedPhoneRestoreAndPersistenceFlow);
             suite.Add("WPF Wi-Fi band readout: compact Wi-Fi · 5 GHz header readout on normal Wi-Fi Send/Receive, accessible detail popup (model, active band, driver bands, P2P GO 5/6 GHz), yellow 2.4 GHz warning with triangle and 6-if-strong-else-5 suggestion, verified 2.4-only, dynamic color modes, startup/activation refresh, trustworthy netsh parsing with no netsh execution in tests", WiFiBandFlow);
+        }
+
+        private static void SendPolishFlow()
+        {
+            using (TempDir temp = new TempDir("wpf-send-polish"))
+            {
+                string file = Path.Combine(temp.Path, "holiday-photo.jpg");
+                File.WriteAllBytes(file, new byte[4096]);
+                EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "Local AppData"));
+                DeviceStore seed = new DeviceStore(paths);
+                DeviceProfile pixel = seed.SavePairedPeer("Pixel 9", Pin, "192.168.1.77");
+                Check.True(seed.Save(), "seed saved");
+                using (CaptureScope capture = new CaptureScope(temp.Path))
+                {
+                    MainWindow window = OpenWindow(paths, new StaticSuggester("192.168.1.10"), SelfExe(), false, 920, 740);
+                    try
+                    {
+                        // Default 920x740 Send: two aligned steps, balanced cards, no extra scrolling, concise tip, no Receive shortcut.
+                        ScrollViewer scroll = Ui<ScrollViewer>(window, "MainScroll");
+                        Check.True(scroll.ScrollableWidth < 1.0 && scroll.ScrollableHeight < 1.0, "default Send fits 920x740 without scrolling; h=" + scroll.ScrollableHeight);
+                        Check.False(Ui<Button>(window, "QuickListen").IsVisible, "Receive shortcut is absent from Send even with a saved phone");
+                        Check.Equal(Visibility.Visible, Ui<Border>(window, "PhoneTipPanel").Visibility, "phone tip is visible below the saved phone");
+                        Check.Equal("On your phone", Ui<TextBlock>(window, "PhoneTipTitleText").Text, "phone tip title");
+                        Check.Equal("Tap Ready for files, then accept the offer.", Ui<TextBlock>(window, "SimpleHintText").Text, "concise phone tip copy");
+                        Check.True(Ui<Button>(window, "PairAnotherPhoneButton").IsVisible, "quiet Pair another phone entry available when a phone is already saved");
+                        RadioButton pixelCard = FindSimpleCard(window, pixel.Id);
+                        Check.Equal("Selected \u00b7 Saved", FindMetaText(pixelCard), "sole saved phone is clearly marked Selected");
+                        Check.Contains("selected", AutomationProperties.GetName(pixelCard), "accessible card name announces selection");
+                        Border badge = FindCardCheckBadge(pixelCard, pixel.Id);
+                        Check.True(badge != null && badge.IsVisible && badge.ActualWidth >= 20.0, "selected check badge is visibly rendered");
+                        Border chooserCard = Ui<Border>(window, "ChooserCard");
+                        Border formCard = Ui<Border>(window, "FormCard");
+                        Check.True(chooserCard.ActualHeight >= 350.0 && Math.Abs(chooserCard.ActualHeight - formCard.ActualHeight) < 1.0, "both cards share one balanced height; left=" + chooserCard.ActualHeight + " right=" + formCard.ActualHeight);
+                        Rect stepOne = BoundsIn(Ui<Border>(window, "StepOneBadge"), window.RootVisual);
+                        Rect stepTwo = BoundsIn(Ui<Border>(window, "StepTwoBadge"), window.RootVisual);
+                        Check.True(Math.Abs(stepOne.Top - stepTwo.Top) < 1.0, "numbered step circles align; step1=" + stepOne.Top + " step2=" + stepTwo.Top);
+                        Check.Equal("Drop files here", Ui<TextBlock>(window, "EmptyTitleText").Text, "clear drop heading");
+                        Check.Equal("Browse files\u2026", Ui<Button>(window, "BrowseEmptyButton").Content as string, "browse action");
+                        Check.Equal("Folder", Ui<Button>(window, "BundleFolder").Content as string, "Folder stays as a secondary action");
+                        Check.Equal("Paste text", Ui<Button>(window, "BundleText").Content as string, "Paste text stays as a secondary action");
+                        Check.False(Ui<TextBlock>(window, "ChooserPrivacyNote").Text.IndexOf("confirm", StringComparison.OrdinalIgnoreCase) >= 0, "trust note never promises a repeated confirm");
+                        Check.Equal(Visibility.Collapsed, Ui<Border>(window, "ZipModeBadge").Visibility, "ZIP badge hidden until ZIP is chosen");
+                        Check.False(File.Exists(capture.Path), "idle polish view starts no child");
+
+                        // More options is the single door: Advanced, No router?, Find nearby, Choose fastest, Direct and ZIP.
+                        ToggleButton more = Ui<ToggleButton>(window, "MoreOptionsToggleButton");
+                        Check.False(Ui<Button>(window, "AdvancedToggleButton").IsVisible || Ui<Button>(window, "NoRouterButton").IsVisible || Ui<CheckBox>(window, "UseZip").IsVisible || Ui<Button>(window, "FindNearbyButton").IsVisible, "advanced, offline, route and ZIP options start folded");
+                        OpenMoreOptions(window);
+                        Check.Equal("Hide options", more.Content as string, "open label");
+                        foreach (string name in new string[] { "AdvancedToggleButton", "NoRouterButton", "FindNearbyButton", "ChooseFastestButton", "DirectSendButton", "UseZip" })
+                        {
+                            Check.True(Ui<FrameworkElement>(window, name).IsVisible, name + " is available under More options before choosing a file");
+                        }
+                        Check.Equal("Advanced", Ui<Button>(window, "AdvancedToggleButton").Content as string, "Advanced entry label");
+                        Check.Equal("No router?", Ui<Button>(window, "NoRouterButton").Content as string, "Offline Wi-Fi entry label");
+                        Check.True(Ui<TextBlock>(window, "NearbyLabel").IsVisible, "saved phones label visible");
+
+                        // ZIP lives under More options, works before choosing a file, and its checked state never becomes hidden.
+                        CheckBox zip = Ui<CheckBox>(window, "UseZip");
+                        zip.IsChecked = true;
+                        Pump(window);
+                        Check.Equal(Visibility.Visible, Ui<Border>(window, "ZipModeBadge").Visibility, "ZIP badge appears as soon as ZIP is checked");
+                        Check.Equal("ZIP copy will be prepared", Ui<TextBlock>(window, "ZipModeBadgeText").Text, "ZIP badge explains the active state");
+                        CollapseMoreOptions(window);
+                        Check.Equal("More options", more.Content as string, "options collapse again");
+                        Check.False(zip.IsVisible, "ZIP checkbox is folded away");
+                        Check.True(zip.IsChecked == true, "ZIP preference stays checked");
+                        Check.True(Ui<Border>(window, "ZipModeBadge").IsVisible, "ZIP badge keeps the checked state visible while More options is folded");
+                        OpenMoreOptions(window);
+                        zip.IsChecked = false;
+                        Pump(window);
+                        Check.Equal(Visibility.Collapsed, Ui<Border>(window, "ZipModeBadge").Visibility, "ZIP badge clears when unchecked");
+                        CollapseMoreOptions(window);
+                        Check.Equal(Visibility.Collapsed, Ui<Border>(window, "ZipModeBadge").Visibility, "folded ZIP stays unmarked when off");
+                        Check.False(File.Exists(capture.Path), "ZIP option interactions start no child");
+
+                        // Advanced opens from the shelf and Hide advanced stays visible in that same open shelf.
+                        OpenMoreOptions(window);
+                        Button advanced = Ui<Button>(window, "AdvancedToggleButton");
+                        Click(advanced);
+                        Pump(window);
+                        Check.True(window.AdvancedExpanded, "Advanced expands from More options");
+                        Check.True(advanced.IsVisible && (advanced.Content as string) == "Hide advanced", "Hide advanced stays reachable in the open shelf");
+                        Check.Equal(Visibility.Visible, Ui<StackPanel>(window, "AdvancedPanel").Visibility, "advanced form visible");
+                        Check.False(Ui<Border>(window, "PhoneTipPanel").IsVisible, "phone tip hides in Advanced with the rest of the simple layer");
+                        Click(advanced);
+                        Pump(window);
+                        Check.False(window.AdvancedExpanded, "Advanced collapses back to the simple view");
+                        Check.Equal("Advanced", advanced.Content as string, "entry label restored");
+                        Check.Equal(Visibility.Visible, Ui<StackPanel>(window, "SimplePanel").Visibility, "simple view restored");
+                        CollapseMoreOptions(window);
+
+                        // Mode switch folds More options and brings the Receive shortcut only on Receive.
+                        window.SelectMode(OperationKind.Receive);
+                        Pump(window);
+                        Check.False(more.IsChecked == true, "mode switch folds More options");
+                        Check.True(Ui<Button>(window, "QuickListen").IsVisible, "Receive shortcut appears on Receive");
+                        Check.Equal("Receive from any trusted device \u00b7 10 min", Ui<Button>(window, "QuickListen").Content as string, "Receive shortcut copy preserved on Receive");
+                        Check.Equal(Visibility.Collapsed, Ui<Border>(window, "PhoneTipPanel").Visibility, "normal Wi-Fi Receive relies on nearby guidance, not a duplicate tip");
+                        Check.False(Ui<Button>(window, "PairAnotherPhoneButton").IsVisible, "Pair another phone entry stays send-only in the simple view");
+                        Check.True(scroll.ScrollableHeight < 1.0, "simple Receive also fits 920x740 without scrolling; h=" + scroll.ScrollableHeight);
+                        OpenMoreOptions(window);
+                        Check.True(Ui<Button>(window, "NoRouterButton").IsVisible && Ui<Button>(window, "AdvancedToggleButton").IsVisible, "Receive keeps Advanced and Offline Wi-Fi under More options");
+                        Check.False(Ui<Button>(window, "FindNearbyButton").IsVisible || Ui<Button>(window, "ChooseFastestButton").IsVisible || Ui<Button>(window, "DirectSendButton").IsVisible || Ui<CheckBox>(window, "UseZip").IsVisible, "send-only options stay hidden on Receive");
+                        CollapseMoreOptions(window);
+                        window.SelectMode(OperationKind.Send);
+                        Pump(window);
+                        Check.False(Ui<Button>(window, "QuickListen").IsVisible, "Receive shortcut is gone again on Send");
+                        Check.Equal("Selected \u00b7 Saved", FindMetaText(FindSimpleCard(window, pixel.Id)), "selected phone stays marked on Send");
+                        Check.Equal(Visibility.Visible, Ui<Border>(window, "PhoneTipPanel").Visibility, "phone tip returns on Send");
+                        Check.False(window.IsBusy || window.IsConfirmationOpen || File.Exists(capture.Path), "polish interactions never send, review or start a child");
+                        // The quiet pairing entry opens the existing pairing overlay without starting anything.
+                        Click(Ui<Button>(window, "PairAnotherPhoneButton"));
+                        Pump(window);
+                        Check.True(window.IsPairOpen, "Pair another phone opens the pairing overlay");
+                        Check.False(window.IsBusy || File.Exists(capture.Path), "opening pairing starts nothing");
+                        Click(Ui<Button>(window, "PairCloseButton"));
+                        Pump(window);
+                        Check.False(window.IsPairOpen, "pairing overlay closes cleanly");
+                    }
+                    finally
+                    {
+                        window.Close();
+                    }
+                }
+            }
         }
 
         // ---- New simple UX, nearby search, receive consent -------------------------------
@@ -94,31 +224,58 @@ namespace FastShare.Windows.Tests
                         Check.False(firstTexts.Concat(secondTexts).Any(t => t.IndexOf("online", StringComparison.OrdinalIgnoreCase) >= 0 || t.IndexOf("nearby", StringComparison.OrdinalIgnoreCase) >= 0), "no fake online/nearby state before a real user action");
                         Check.True(window.SelectedDeviceId == null, "no device auto-selected");
 
+                        // Compact phone tip below the saved phones and folded route/discovery extras.
+                        Check.Equal(Visibility.Visible, Ui<Border>(window, "PhoneTipPanel").Visibility, "compact phone tip shown below saved phones");
+                        Check.Equal("On your phone", Ui<TextBlock>(window, "PhoneTipTitleText").Text, "phone tip title");
+                        Check.Equal("Tap Ready for files, then accept the offer.", Ui<TextBlock>(window, "SimpleHintText").Text, "clear concise phone tip");
+                        Check.False(Ui<Button>(window, "QuickListen").IsVisible, "Receive shortcut never appears on Send before a file is chosen");
+                        Check.False(Ui<Button>(window, "FindNearbyButton").IsVisible, "Find nearby folded under More options");
+                        Check.False(Ui<Button>(window, "ChooseFastestButton").IsVisible, "Choose fastest folded under More options");
+                        Check.False(Ui<Button>(window, "DirectSendButton").IsVisible, "Direct send folded under More options");
+
                         // Choose a file, then the primary asks for a phone; no autoconnect.
                         SetField(window, "_filePath", file);
                         InvokePrivate(window, "UpdateChooserState");
                         Pump(window);
-                        var grid = (Grid)FindSimpleCard(window, pixel.Id).Content;
-                        Check.True(grid.Children.OfType<Button>().Any(b => (string)b.Content == "Send now"), "saved card offers explicit direct send after selection");
+                        Button pixelCardSend = FindCardSendButton(window, pixel.Id);
+                        Button kitchenCardSend = FindCardSendButton(window, kitchen.Id);
+                        Check.True(pixelCardSend != null && kitchenCardSend != null, "each saved card offers a one-click named send when no phone is selected");
+                        Check.Equal("Send to Pixel 9", AutomationProperties.GetName(pixelCardSend), "card send names its recipient accessibly");
+                        Check.Equal("Send to Kitchen phone", AutomationProperties.GetName(kitchenCardSend), "second card send names its recipient");
+                        Check.True(CollectTexts(pixelCardSend).Contains("Send to Pixel 9"), "card send is visibly named");
                         Check.Equal("Choose a phone", Ui<Button>(window, "PrimaryButton").Content as string, "after choosing a file the primary asks for a phone");
+                        Check.Equal("Choose a phone", AutomationProperties.GetName(Ui<Button>(window, "PrimaryButton")), "accessible primary name matches");
                         Click(Ui<Button>(window, "PrimaryButton"));
                         Pump(window);
                         Check.False(window.IsConfirmationOpen, "no review before choosing a phone");
                         Check.Equal("Choose a phone", Ui<TextBlock>(window, "StatusTitle").Text, "choosing without a phone is explained");
                         Check.False(window.IsBusy, "nothing started");
+                        Check.False(File.Exists(capture.Path), "choosing without a phone starts no child");
 
                         // Tap the saved phone card: selects only; still no process, no review, no address shown.
                         ClickSimpleCard(window, pixel.Id);
                         Pump(window);
                         Check.Equal(pixel.Id, window.SelectedDeviceId, "tap selects saved phone");
+                        Check.Equal("Selected \u00b7 Saved", FindMetaText(FindSimpleCard(window, pixel.Id)), "selected card says Selected before Saved");
+                        Check.True(FindCardCheckBadge(FindSimpleCard(window, pixel.Id), pixel.Id) != null, "selected card shows a checked badge");
+                        Check.False(FindMetaText(FindSimpleCard(window, kitchen.Id)).StartsWith("Selected", StringComparison.Ordinal), "other saved card stays unselected");
+                        Check.False(FindMetaText(FindSimpleCard(window, pixel.Id)).IndexOf("online", StringComparison.OrdinalIgnoreCase) >= 0 || FindMetaText(FindSimpleCard(window, pixel.Id)).IndexOf("nearby", StringComparison.OrdinalIgnoreCase) >= 0, "selected text never fakes online or nearby presence");
                         Check.False(window.IsConfirmationOpen, "tap never auto-connects or opens review");
                         Check.False(window.IsBusy, "tap starts no child");
                         Check.False(File.Exists(capture.Path), "no ftx.exe child was started by tapping a card");
                         Check.Equal("Send to Pixel 9", Ui<Button>(window, "PrimaryButton").Content as string, "primary becomes Send to <name>");
+                        Check.Equal("Send to Pixel 9", AutomationProperties.GetName(Ui<Button>(window, "PrimaryButton")), "named primary exposes the recipient to accessibility");
+                        Check.Contains("Ready for files", AutomationProperties.GetHelpText(Ui<Button>(window, "PrimaryButton")), "named primary explains the phone step");
+                        Check.True(FindCardSendButton(window, pixel.Id) == null, "selected phone is not duplicated by a card send button");
+                        Check.True(FindCardSendButton(window, kitchen.Id) != null, "other saved phone keeps one-click named send");
                         Check.Equal(Visibility.Visible, Ui<StackPanel>(window, "SimplePanel").Visibility, "still in simple view");
                         Check.False(Ui<TextBox>(window, "PinBox").IsVisible || Ui<TextBox>(window, "SavedDeviceAddressBox").IsVisible || Ui<TextBox>(window, "LocalIpBox").IsVisible, "no technical inputs appear after selection");
+                        Check.False(File.Exists(capture.Path), "selecting the phone never sends automatically");
 
-                        // The automatic choice must still reach the existing review before connecting.
+                        // Route comparison stays behind More options and still opens explicit review only.
+                        OpenMoreOptions(window);
+                        Check.True(Ui<Button>(window, "ChooseFastestButton").IsVisible && Ui<Button>(window, "FindNearbyButton").IsVisible && Ui<Button>(window, "DirectSendButton").IsVisible, "More options reveals route and discovery actions");
+                        window.DirectPairedAvailableOverride = delegate { return Task.FromResult(false); };
                         bool reviewedLan = false;
                         window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(delegate {
                             foreach (Window dialog in window.OwnedWindows)
@@ -139,22 +296,31 @@ namespace FastShare.Windows.Tests
                         Check.False(File.Exists(capture.Path), "no connection while estimating");
                         window.DismissConfirmation();
                         Pump(window);
+                        CollapseMoreOptions(window);
+                        Check.False(Ui<Button>(window, "FindNearbyButton").IsVisible, "More options folds route extras away again");
 
-                        // Review still separates user consent; the saved pin + address are used behind the scenes.
+                        // ONE obvious named primary click sends directly through existing PrepareRequest(directPin):
+                        // pin, saved target and validation still apply; no separate review and nothing sent on selection/tap.
+                        Check.False(capture.ReadAll().Contains("--connect"), "no transfer before the explicit named Send click");
                         Click(Ui<Button>(window, "PrimaryButton"));
                         Pump(window);
-                        Check.True(window.IsConfirmationOpen, "Send to opens the explicit review");
-                        Check.Contains("192.168.1.77:9440", Ui<TextBlock>(window, "ConfirmAddressValue").Text, "review targets the saved address");
-                        Check.Equal(FastShareValidation.FormatPinRows(Pin), Ui<TextBlock>(window, "ConfirmPinValue").Text, "review uses the saved pin");
-                        Check.False(window.IsBusy, "review alone starts nothing");
-                        window.DismissConfirmation();
+                        Check.False(window.IsConfirmationOpen, "named Send to <phone> skips the extra review");
+                        Check.True(WaitFor(window, delegate { return !window.IsBusy && Ui<TextBlock>(window, "StatusTitle").Text.Contains("Verified"); }, 12000), "named primary sends directly and verifies; title=" + Ui<TextBlock>(window, "StatusTitle").Text + " detail=" + Ui<TextBlock>(window, "StatusDetail").Text);
                         Pump(window);
+                        string directSend = capture.ReadAll();
+                        Check.Contains("scenario=send-quick", directSend, "direct send ran the fake engine");
+                        Check.Contains("args=send\u001f--connect\u001f192.168.1.77:9440\u001f--bind\u001f192.168.1.10\u001f--peer\u001f" + Pin + "\u001f--tls", directSend, "direct send uses saved pin and saved private address with TLS");
+                        Check.Equal("Send to Pixel 9", AutomationProperties.GetName(Ui<Button>(window, "PrimaryButton")), "named primary remains named after the transfer");
 
                         // Receive from picker + folder.
                         window.SelectMode(OperationKind.Receive);
                         Pump(window);
                         Check.Equal("Receive from", Ui<TextBlock>(window, "FormHeading").Text, "friendly Receive from heading");
                         Check.Equal(pixel.Id, window.SelectedDeviceId, "role-independent selection persists into Receive");
+                        Check.True(Ui<Button>(window, "QuickListen").IsVisible, "Receive from any trusted device shortcut stays on Receive");
+                        Check.Equal("Receive from any trusted device \u00b7 10 min", Ui<Button>(window, "QuickListen").Content as string, "Receive shortcut copy preserved on Receive");
+                        Check.False(Ui<CheckBox>(window, "UseZip").IsVisible, "ZIP option stays hidden on Receive");
+                        Check.Equal("Selected \u00b7 Saved", FindMetaText(FindSimpleCard(window, pixel.Id)), "selected card keeps its Selected text on Receive");
                         Check.Equal("Choose a folder", Ui<Button>(window, "PrimaryButton").Content as string, "receive primary asks for a folder first");
                         Check.Equal(Visibility.Visible, Ui<CheckBox>(window, "VisibleCheckBox").IsVisible ? Visibility.Visible : Visibility.Collapsed, "visibility choice available for Wi-Fi receive");
                         Check.False(Ui<CheckBox>(window, "VisibleCheckBox").IsChecked == true, "visibility off by default");
@@ -170,14 +336,15 @@ namespace FastShare.Windows.Tests
                         Pump(window);
                         Check.Equal("Receive from Kitchen phone", Ui<Button>(window, "PrimaryButton").Content as string, "primary becomes Receive from <name>");
                         Check.False(window.IsConfirmationOpen, "picking sender+folder does not auto-start listening");
-                        Check.Equal("", capture.ReadAll(), "no child started yet");
+                        Check.Equal(directSend, capture.ReadAll(), "selecting sender+folder does not start another child");
                         Click(Ui<Button>(window, "PrimaryButton"));
                         Pump(window);
                         Check.True(window.IsConfirmationOpen, "Receive from opens explicit review");
                         Check.Contains("not advertised", Ui<TextBlock>(window, "ConfirmAddressValue").Text, "review states this receive is not advertised");
                         window.DismissConfirmation();
 
-                        // Advanced toggle round-trip keeps the same selection and manual controls.
+                        // Advanced toggle round-trip lives under More options and keeps the same selection and manual controls.
+                        OpenMoreOptions(window);
                         Click(Ui<Button>(window, "AdvancedToggleButton"));
                         Pump(window);
                         Check.True(window.AdvancedExpanded, "Advanced expands");
@@ -212,6 +379,8 @@ namespace FastShare.Windows.Tests
                 try
                 {
                     Check.Equal(Visibility.Visible, Ui<Border>(window, "EmptyPairPanel").Visibility, "prominent Pair phone panel when empty");
+                    Check.Equal(Visibility.Collapsed, Ui<Border>(window, "PhoneTipPanel").Visibility, "phone tip hidden until a phone is saved");
+                    Check.Equal("Tap Ready for files, then accept the offer.", Ui<TextBlock>(window, "SimpleHintText").Text, "phone tip copy kept concise");
                     Check.Equal(Visibility.Collapsed, Ui<StackPanel>(window, "DeviceCardsPanel").Visibility, "no fake phone cards");
                     Check.True(Ui<Button>(window, "PairPhoneEmptyButton").IsVisible && Ui<Button>(window, "PairPhoneEmptyButton").IsEnabled, "Pair phone QR entry available before typing anything");
                     Check.False(window.IsPairOpen, "pair invite never starts automatically");
@@ -232,6 +401,419 @@ namespace FastShare.Windows.Tests
                 finally
                 {
                     window.Close();
+                }
+            }
+        }
+
+        private static T FindDialogControl<T>(DependencyObject root, string automationId) where T : FrameworkElement
+        {
+            if (root == null) return null;
+            FrameworkElement element = root as FrameworkElement;
+            if (element is T && AutomationProperties.GetAutomationId(element) == automationId) return element as T;
+            foreach (object child in LogicalTreeHelper.GetChildren(root))
+            {
+                T found = FindDialogControl<T>(child as DependencyObject, automationId);
+                if (found != null) return found;
+            }
+            if (root is Visual || root is System.Windows.Media.Media3D.Visual3D)
+            {
+                int count = VisualTreeHelper.GetChildrenCount(root);
+                for (int i = 0; i < count; i++)
+                {
+                    T found = FindDialogControl<T>(VisualTreeHelper.GetChild(root, i), automationId);
+                    if (found != null) return found;
+                }
+            }
+            return null;
+        }
+
+        private static void InspectChooseFastest(MainWindow window, Action<Window> inspect)
+        {
+            OpenMoreOptions(window);
+            Exception failure = null;
+            bool seen = false;
+            window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(delegate {
+                foreach (Window owned in window.OwnedWindows)
+                {
+                    if (owned.Title != "Choose fastest") continue;
+                    seen = true;
+                    try { inspect(owned); }
+                    catch (Exception error) { failure = error; }
+                    finally { try { if (owned.IsVisible) owned.Close(); } catch (Exception) { } }
+                    break;
+                }
+            }));
+            Click(Ui<Button>(window, "ChooseFastestButton"));
+            Pump(window);
+            if (failure != null) throw new Exception("Choose fastest inspection failed: " + failure.Message, failure);
+            Check.True(seen, "Choose fastest dialog opened");
+        }
+
+        private static MainWindow.DirectReviewChoice RunDirectReview(MainWindow window, string savedName, string pin,
+            string firstPath, long firstLength, string secondPath, long secondLength,
+            MainWindow.DirectReviewPeer[] peers, MainWindow.DirectReviewPeer[] pairedPeers, Action<Window> inspect)
+        {
+            Exception failure = null;
+            bool seen = false;
+            window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(delegate {
+                foreach (Window owned in window.OwnedWindows)
+                {
+                    if (owned.Title != "Send via Wi-Fi Direct") continue;
+                    seen = true;
+                    try { inspect(owned); }
+                    catch (Exception error) { failure = error; }
+                    finally { try { if (owned.IsVisible) owned.Close(); } catch (Exception) { } }
+                    break;
+                }
+            }));
+            MainWindow.DirectReviewChoice choice = window.ShowDirectReviewDialog(savedName, pin, firstPath, firstLength,
+                secondPath, secondLength, peers, pairedPeers, null);
+            if (failure != null) throw new Exception("Direct review inspection failed: " + failure.Message, failure);
+            Check.True(seen, "Direct review dialog opened");
+            return choice;
+        }
+
+        private static void DirectTwoFileReuseFlow()
+        {
+            string first = null, second = null, timingDir = null;
+            EnginePaths paths = null;
+            using (TempDir temp = new TempDir("wpf-direct-reuse"))
+            {
+                first = Path.Combine(temp.Path, "first 报告.bin");
+                second = Path.Combine(temp.Path, "second.bin");
+                string empty = Path.Combine(temp.Path, "empty.bin");
+                string third = Path.Combine(temp.Path, "third.bin");
+                File.WriteAllBytes(first, new byte[4096]);
+                File.WriteAllBytes(second, new byte[2048]);
+                File.WriteAllBytes(empty, new byte[0]);
+                File.WriteAllBytes(third, new byte[64]);
+                paths = new EnginePaths(Path.Combine(temp.Path, "Local AppData"));
+                DeviceStore seed = new DeviceStore(paths);
+                DeviceProfile pixel = seed.SavePairedPeer("OnePlus 12", Pin, "192.168.1.77");
+                Check.True(seed.Save(), "seed saved phone");
+                timingDir = Path.Combine(temp.Path, "timing");
+                using (CaptureScope capture = new CaptureScope(temp.Path))
+                {
+                    MainWindow window = OpenWindow(paths, new StaticSuggester("192.168.49.6"), SelfExe(), false, 920, 740);
+                    try
+                    {
+                        // Startup with exactly two quoted positional local files only preselects; nothing connects.
+                        window.ApplyStartupArguments(new string[] { first, second });
+                        Pump(window);
+                        Check.Equal(first, GetField(window, "_filePath") as string, "two-path startup first file");
+                        string[] startupExtra = GetField(window, "_extraFiles") as string[];
+                        Check.True(startupExtra != null && startupExtra.Length == 1 && startupExtra[0] == second, "two-path startup single extra");
+                        Check.Contains("2 files", Ui<TextBlock>(window, "SelectedMetaText").Text, "two files shown in chooser");
+                        Check.False(window.IsBusy || window.IsConfirmationOpen, "startup preselection never sends or reviews");
+                        Check.False(File.Exists(capture.Path), "startup preselection starts no child");
+
+                        // Drop also enters as the same first file plus one _extraFiles entry.
+                        Check.True(window.ApplyDrop(new DataObject(DataFormats.FileDrop, new string[] { second, first })), "two-file drop accepted");
+                        Pump(window);
+                        Check.Equal(second, GetField(window, "_filePath") as string, "drop first path");
+                        string[] dropExtra = GetField(window, "_extraFiles") as string[];
+                        Check.True(dropExtra != null && dropExtra.Length == 1 && dropExtra[0] == first, "drop exactly one extra");
+                        Check.False(File.Exists(capture.Path), "drop starts no child");
+                        window.ApplyStartupArguments(new string[] { first, second });
+                        Pump(window);
+                        ClickSimpleCard(window, pixel.Id);
+                        Pump(window);
+                        Check.Equal(pixel.Id, window.SelectedDeviceId, "saved phone selected for Direct");
+
+                        // Validation happens before any discovery/connection: empty second and three-file selection fail closed.
+                        window.ApplyStartupArguments(new string[] { first, empty });
+                        Pump(window);
+                        OpenMoreOptions(window);
+                        Check.True(Ui<Button>(window, "DirectSendButton").IsVisible, "manual Wi-Fi Direct is reachable under More options");
+                        Click(Ui<Button>(window, "DirectSendButton"));
+                        Pump(window);
+                        Check.Equal("Check the selected files", Ui<TextBlock>(window, "StatusTitle").Text, "empty second rejected before connection");
+                        Check.Contains("1 byte and 100 GB", Ui<TextBlock>(window, "StatusDetail").Text, "size bounds shown");
+                        Check.False(window.IsBusy, "rejected pair never becomes busy");
+                        Check.False(File.Exists(capture.Path), "rejected pair starts no child");
+                        window.ApplyDrop(new DataObject(DataFormats.FileDrop, new string[] { first, second, third }));
+                        Pump(window);
+                        Click(Ui<Button>(window, "DirectSendButton"));
+                        Pump(window);
+                        Check.Equal("Use standard Send", Ui<TextBlock>(window, "StatusTitle").Text, "three files refused for Direct");
+                        Check.Contains("exactly two preselected files", Ui<TextBlock>(window, "StatusDetail").Text, "exact two-file explanation");
+                        Check.False(window.IsBusy || File.Exists(capture.Path), "third file rejection starts nothing");
+
+                        // Two-file Direct review: both full paths and sizes in accessible text plus explicit same-connection guidance.
+                        MainWindow.DirectReviewPeer unpaired = new MainWindow.DirectReviewPeer { Id = "oneplus-a", Name = "OnePlus 12", IsPaired = false, CanPair = true };
+                        MainWindow.DirectReviewPeer paired = new MainWindow.DirectReviewPeer { Id = "oneplus-b", Name = "OnePlus 14", IsPaired = true, CanPair = true };
+                        MainWindow.DirectReviewPeer[] peers = new MainWindow.DirectReviewPeer[] { unpaired, paired };
+                        MainWindow.DirectReviewPeer[] pairedPeers = new MainWindow.DirectReviewPeer[] { paired };
+                        RunDirectReview(window, "OnePlus 12", Pin, first, 4096, second, 2048, peers, pairedPeers, delegate(Window dialog) {
+                            TextBlock details = FindDialogControl<TextBlock>(dialog, "DirectReviewDetails");
+                            TextBlock guidance = FindDialogControl<TextBlock>(dialog, "DirectReviewTwoFileGuidance");
+                            ListBox picker = FindDialogControl<ListBox>(dialog, "DirectReviewPeerPicker");
+                            Button approve = FindDialogControl<Button>(dialog, "DirectReviewApproveButton");
+                            CheckBox owner = FindDialogControl<CheckBox>(dialog, "DirectReviewOwnerOption");
+                            Check.True(details != null && guidance != null && picker != null && approve != null && owner != null, "review controls present");
+                            Check.Contains(first, details.Text, "first full path shown");
+                            Check.Contains(second, details.Text, "second full path shown");
+                            Check.Contains("4,096 bytes", details.Text, "first size shown");
+                            Check.Contains("2,048 bytes", details.Text, "second size shown");
+                            Check.Contains(first, AutomationProperties.GetName(details), "first full path in accessible name");
+                            Check.Contains(second, AutomationProperties.GetName(details), "second full path in accessible name");
+                            Check.Contains("same authenticated Wi-Fi Direct connection", guidance.Text, "same connection guidance explicit");
+                            Check.Contains("Receive two files on one connection", guidance.Text, "phone setting named exactly");
+                            Check.Contains("Receive two files on one connection", AutomationProperties.GetName(guidance), "guidance accessible text");
+                            Check.Equal(2, picker.Items.Count, "both nearby phones listed");
+                            picker.SelectedIndex = 0;
+                            Check.Equal("Pair and send", approve.Content as string, "Pair and send label unchanged for unpaired phone");
+                            picker.SelectedIndex = 1;
+                            Check.Equal("Send", approve.Content as string, "Send label unchanged for paired phone");
+                            owner.IsChecked = true;
+                            Check.Equal(1, picker.Items.Count, "diagnostic owner lists only paired phone");
+                            picker.SelectedIndex = 0;
+                            Check.Equal("Advertise and send", approve.Content as string, "group owner approve label unchanged");
+                            Check.True(FindDialogControl<CheckBox>(dialog, "DirectReviewRepairConsent") != null, "repair consent still present");
+                            owner.IsChecked = false;
+                            picker.SelectedIndex = 0;
+                            Check.Equal("Pair and send", approve.Content as string, "normal unpaired label restored");
+                        });
+
+                        // Approving returns the selected peer without changing labels or starting a child.
+                        MainWindow.DirectReviewChoice chosen = RunDirectReview(window, "OnePlus 12", Pin, first, 4096, second, 2048, peers, pairedPeers, delegate(Window dialog) {
+                            ListBox picker = FindDialogControl<ListBox>(dialog, "DirectReviewPeerPicker");
+                            Button approve = FindDialogControl<Button>(dialog, "DirectReviewApproveButton");
+                            picker.SelectedIndex = 1;
+                            Check.Equal("Send", approve.Content as string, "approved label remains Send");
+                            Click(approve);
+                        });
+                        Check.True(chosen != null && chosen.Peer != null && chosen.Peer.Id == paired.Id && !chosen.GroupOwnerMode, "approved review returns exact peer");
+                        Check.False(File.Exists(capture.Path), "review approval alone starts no child");
+
+                        // Single-file Direct review keeps one path and no two-file guidance/labels.
+                        RunDirectReview(window, "OnePlus 12", Pin, first, 4096, null, 0, peers, pairedPeers, delegate(Window dialog) {
+                            TextBlock details = FindDialogControl<TextBlock>(dialog, "DirectReviewDetails");
+                            Check.True(details != null && details.Text.Contains(first) && !details.Text.Contains(second), "single details only first file");
+                            Check.True(FindDialogControl<TextBlock>(dialog, "DirectReviewTwoFileGuidance") == null, "single review has no two-file guidance");
+                        });
+
+                        // End-to-end fake CLI pair over a monitor-disabled Direct object: args, second-stage timing, CSV and route history.
+                        string previousOverride = DirectSend.RecordDirectoryOverride;
+                        DirectSend.RecordDirectoryOverride = timingDir;
+                        try
+                        {
+                            var request = new TransferRequest { Kind = OperationKind.Send, Transport = TransportKind.Wifi,
+                                LocalIp = "192.168.49.6", PeerIp = "192.168.49.1", Port = 45000, PeerPin = Pin,
+                                Offline = true, OfflinePrefix = 24, DirectStream = true, FilePath = first, ExtraFiles = new string[] { second } };
+                            using (new EnvScope("FAKEFTX_SCENARIO", "send-direct-pair"))
+                            {
+                                RunFakeDirectTransfer(window, request, 4096, 2048, true);
+                                Check.Contains("Verified", Ui<TextBlock>(window, "StatusTitle").Text, "pair verified title");
+                                Check.Contains("2 files sent", Ui<TextBlock>(window, "StatusTitle").Text, "pair title counts both files");
+                                string detail = Ui<TextBlock>(window, "StatusDetail").Text;
+                                Check.Contains("first \u62a5\u544a.bin", detail, "first file in success detail");
+                                Check.Contains("second.bin", detail, "second file in success detail");
+                                string r1 = new string('1', 64) + ".fsreceipt";
+                                string r2 = new string('2', 64) + ".fsreceipt";
+                                Check.Contains(r1, detail, "first receipt in detail");
+                                Check.Contains(r2, detail, "second receipt in detail");
+                                Check.Contains("Second file:", detail, "second-file timing summary");
+                                Check.Equal(r2, GetField(window, "_signedReceipt") as string, "pair success exports second/final receipt");
+                                string captured = capture.ReadAll();
+                                Check.Contains("scenario=send-direct-pair", captured, "pair scenario invoked");
+                                Check.Contains("--direct-stream\u001f--direct-reuse\u001f--\u001f" + first + "\u001f" + second, captured, "CLI args pass reuse flag and both files");
+                                string log = Path.Combine(timingDir, "direct-send-times.csv");
+                                Check.True(File.Exists(log), "second-only timing CSV written");
+                                string[] rows = File.ReadAllLines(log);
+                                Check.Equal(1, rows.Length, "one CSV row for the pair");
+                                string[] columns = rows[0].Split(',');
+                                Check.Equal(12, columns.Length, "pair CSV has marker columns");
+                                Check.Equal("2048", columns[1], "CSV logs second file bytes only");
+                                double verifiedSeconds, markerSeconds, markerToPrep, progressRate;
+                                Check.True(double.TryParse(columns[2], NumberStyles.Float, CultureInfo.InvariantCulture, out verifiedSeconds) && verifiedSeconds > 0.05, "CSV verified seconds are measured");
+                                Check.True(double.TryParse(columns[9], NumberStyles.Float, CultureInfo.InvariantCulture, out progressRate) && progressRate > 0, "CSV keeps second progress MB/s");
+                                Check.True(double.TryParse(columns[10], NumberStyles.Float, CultureInfo.InvariantCulture, out markerSeconds) && markerSeconds > 0, "CSV keeps precise marker stopwatch time");
+                                Check.True(double.TryParse(columns[11], NumberStyles.Float, CultureInfo.InvariantCulture, out markerToPrep) && markerToPrep >= 0.05, "CSV keeps time from marker to second preparation");
+                                Check.True(markerToPrep < 5.0 && verifiedSeconds < 15.0, "timing values bounded to the real flow");
+                                Check.Equal(0, Directory.GetFiles(paths.AppDataRoot, "route-*.csv").Length, "pair success never contaminates single route history");
+                            }
+
+                            // A second failure after the verified first both keep the CSV at one row and display the first verified.
+                            if (File.Exists(capture.Path)) File.Delete(capture.Path);
+                            using (new EnvScope("FAKEFTX_SCENARIO", "send-direct-pair-fail-second"))
+                            {
+                                RunFakeDirectTransfer(window, request, 4096, 2048, false);
+                                string title = Ui<TextBlock>(window, "StatusTitle").Text;
+                                string detail = Ui<TextBlock>(window, "StatusDetail").Text;
+                                Check.Contains("First file verified", title, "second failure title shows first verified");
+                                Check.Contains("First file verified", detail, "second failure detail shows first verified");
+                                Check.Contains("first \u62a5\u544a.bin", detail, "first file named on second failure");
+                                Check.Contains(new string('1', 64) + ".fsreceipt", detail, "first receipt shown on second failure");
+                                Check.Contains("Second file not verified", detail, "second failure honestly named");
+                                Check.Equal(new string('1', 64) + ".fsreceipt", GetField(window, "_signedReceipt") as string, "first receipt remains exportable after second failure");
+                            }
+                            Check.Equal(1, File.ReadAllLines(Path.Combine(timingDir, "direct-send-times.csv")).Length, "failed second adds no timing row");
+                            Check.Equal(0, Directory.GetFiles(paths.AppDataRoot, "route-*.csv").Length, "pair failure never contaminates single route history");
+                        }
+                        finally
+                        {
+                            DirectSend.RecordDirectoryOverride = previousOverride;
+                        }
+                    }
+                    finally
+                    {
+                        window.Close();
+                    }
+                }
+            }
+        }
+
+        private static void RunFakeDirectTransfer(MainWindow window, TransferRequest request, long firstLength, long secondLength, bool expectSuccess)
+        {
+            CancellationTokenSource cancel = new CancellationTokenSource();
+            SetField(window, "_directSend", new DirectSend(false));
+            SetField(window, "_directSendCancel", cancel);
+            SetField(window, "_directLength", firstLength);
+            SetField(window, "_directSecondLength", secondLength);
+            Task task;
+            try
+            {
+                task = (Task)InvokePrivate(window, "RunTransferAsync", request);
+                Check.True(WaitFor(window, delegate { return task.IsCompleted; }, 15000), "fake direct transfer finished");
+                task.GetAwaiter().GetResult();
+                Check.Equal(expectSuccess ? StatusKind.Success : StatusKind.Error, LastStatusKind(window), "transfer result kind");
+            }
+            finally
+            {
+                SetField(window, "_directSend", null);
+                SetField(window, "_directSendCancel", null);
+                cancel.Dispose();
+                Pump(window);
+            }
+        }
+
+        private static StatusKind LastStatusKind(MainWindow window)
+        {
+            string title = Ui<TextBlock>(window, "StatusTitle").Text;
+            if (title.Contains("Verified")) return StatusKind.Success;
+            if (title.Contains("First file verified") || title.Contains("failed") || title.Contains("Could not") || title.Contains("not verified")) return StatusKind.Error;
+            return StatusKind.Warning;
+        }
+
+        private static void ChooseFastestRoutesFlow()
+        {
+            using (TempDir temp = new TempDir("wpf-choose-fastest"))
+            {
+                // 10 GB determines Android-hosted Direct from the priors alone; SetLength allocates no payload up front.
+                string file = Path.Combine(temp.Path, "archive.bin");
+                using (FileStream sparse = File.Create(file)) sparse.SetLength(10000000000L);
+                EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "Local AppData"));
+                DeviceStore seed = new DeviceStore(paths);
+                // No saved LAN address keeps the comparison on the two Direct roles with their priors.
+                DeviceProfile pixel = seed.SavePairedPeer("Pixel 9", Pin, "");
+                Check.True(seed.Save(), "seed saved");
+                using (CaptureScope capture = new CaptureScope(temp.Path))
+                {
+                    MainWindow window = OpenWindow(paths, new StaticSuggester("192.168.1.10"), SelfExe(), false, 920, 740);
+                    try
+                    {
+                        SetField(window, "_filePath", file);
+                        InvokePrivate(window, "UpdateChooserState");
+                        ClickSimpleCard(window, pixel.Id);
+                        Pump(window);
+                        Check.Equal(pixel.Id, window.SelectedDeviceId, "saved phone selected for route selection");
+                        Check.False(File.Exists(capture.Path), "nothing starts before estimating");
+
+                        // No paired phone yet: Windows-hosting is visible, unchecked, unavailable, and clearly labeled.
+                        window.DirectPairedAvailableOverride = delegate { return Task.FromResult(false); };
+                        InspectChooseFastest(window, delegate(Window dialog) {
+                            CheckBox android = FindDialogControl<CheckBox>(dialog, "ChooseFastestIncludeDirect");
+                            CheckBox windowsHost = FindDialogControl<CheckBox>(dialog, "ChooseFastestIncludeWindowsDirect");
+                            CheckBox fallback = FindDialogControl<CheckBox>(dialog, "ChooseFastestModelFallback");
+                            TextBlock heading = FindDialogControl<TextBlock>(dialog, "ChooseFastestHeading");
+                            TextBlock windowsEstimate = FindDialogControl<TextBlock>(dialog, "ChooseFastestWindowsEstimate");
+                            TextBlock fallbackInfo = FindDialogControl<TextBlock>(dialog, "ChooseFastestFallbackInfo");
+                            Button review = FindDialogControl<Button>(dialog, "ChooseFastestReviewButton");
+                            Check.True(android != null && windowsHost != null && fallback != null && heading != null &&
+                                windowsEstimate != null && fallbackInfo != null && review != null, "stable automation names present");
+                            ScrollViewer scroll = FindDialogControl<ScrollViewer>(dialog, "ChooseFastestScroll");
+                            Check.True(scroll != null && scroll.MaxHeight > 0 && scroll.MaxHeight <= Math.Max(170.0, SystemParameters.WorkArea.Height),
+                                "body is scrollable within the work area while the footer stays outside the scroll region");
+                            Check.True(android.IsEnabled && android.IsChecked == true, "Android-hosted Direct included by default");
+                            Check.False(windowsHost.IsChecked == true, "Windows-hosting starts unchecked");
+                            Check.False(windowsHost.IsEnabled, "Windows-hosting unavailable without a previously paired phone");
+                            Check.Contains("40", windowsEstimate.Text, "conservative 40 s Windows setup prior shown");
+                            Check.Contains("35", windowsEstimate.Text, "conservative 35 MB/s Windows rate prior shown");
+                            Check.Contains("conservative cold-start estimate", windowsEstimate.Text, "cold-start label present");
+                            Check.Contains("requires a previously paired phone", windowsEstimate.Text, "paired-phone requirement explained");
+                            Check.Equal("Fastest estimate: Android-hosted Direct", heading.Text, "success times compared when sparse");
+                            Check.Equal("Review Android-hosted Direct", review.Content as string, "review follows the success-time estimate");
+                            Check.False(fallback.IsEnabled, "sparse data does not enable failure ranking");
+                            Check.False(fallback.IsChecked == true, "fallback modeling starts off");
+                            fallback.IsChecked = true; // Even forced programmatically, sparse data never switches to failure ranking.
+                            Check.Equal("Fastest estimate: Android-hosted Direct", heading.Text, "sparse data ignores failure ranking");
+                            Check.False(fallback.IsChecked == true, "sparse fallback option resets to off");
+                        });
+                        Check.False(File.Exists(capture.Path), "estimating never starts a child process");
+                        Check.False(window.IsBusy || window.IsConfirmationOpen, "estimating never connects or opens review");
+
+                        // Paired phone available: opt-in stays unchecked, and checking it alone starts nothing.
+                        window.DirectPairedAvailableOverride = delegate { return Task.FromResult(true); };
+                        InspectChooseFastest(window, delegate(Window dialog) {
+                            CheckBox android = FindDialogControl<CheckBox>(dialog, "ChooseFastestIncludeDirect");
+                            CheckBox windowsHost = FindDialogControl<CheckBox>(dialog, "ChooseFastestIncludeWindowsDirect");
+                            CheckBox fallback = FindDialogControl<CheckBox>(dialog, "ChooseFastestModelFallback");
+                            TextBlock heading = FindDialogControl<TextBlock>(dialog, "ChooseFastestHeading");
+                            TextBlock windowsEstimate = FindDialogControl<TextBlock>(dialog, "ChooseFastestWindowsEstimate");
+                            Button review = FindDialogControl<Button>(dialog, "ChooseFastestReviewButton");
+                            Check.True(windowsHost.IsEnabled, "Windows-hosting available with a previously paired phone");
+                            Check.False(windowsHost.IsChecked == true, "Windows-hosting still starts unchecked");
+                            Check.Contains("excluded until you opt in", windowsEstimate.Text, "opt-in required and shown");
+                            Check.Contains("conservative cold-start estimate", windowsEstimate.Text, "cold-start label remains visible");
+                            Check.False(fallback.IsEnabled, "sparse data keeps failure ranking off after opt-in");
+                            windowsHost.IsChecked = true; // Explicit opt-in only.
+                            Check.Equal("Fastest estimate: Android-hosted Direct", heading.Text, "opt-in alone does not override faster estimates");
+                            Check.False(File.Exists(capture.Path), "opting in starts no connection");
+                            Check.False(window.IsBusy || window.IsConfirmationOpen, "opting in starts no transfer or review");
+                            android.IsChecked = false;
+                            Check.Equal("Fastest estimate: Windows-hosted Direct", heading.Text, "opted-in Windows route can be recommended");
+                            Check.Equal("Review Windows-hosted Direct", review.Content as string, "review names the Windows-hosted route");
+                            Check.False(fallback.IsEnabled, "one eligible route cannot model a fallback");
+                            fallback.IsChecked = true;
+                            Check.Equal("Fastest estimate: Windows-hosted Direct", heading.Text, "single eligible route stays on success time");
+                            Check.False(fallback.IsChecked == true, "fallback option resets when unavailable");
+                            Check.Contains("No automatic retry or fallback on another route", FindDialogControl<TextBlock>(dialog, "ChooseFastestInstructions").Text, "no automatic retry or fallback stated");
+                        });
+                        Check.False(File.Exists(capture.Path), "choosing and opting in still starts no child process");
+                        Check.False(window.IsBusy || window.IsConfirmationOpen, "route selection never auto-connects");
+                        Check.Equal(0, Directory.GetFiles(paths.AppDataRoot, "route-*.csv").Length, "estimating and opting in write no timing history");
+
+                        // Reliable histories on both eligible Direct roles: fallback modeling becomes available but stays opt-in.
+                        RouteHistory androidHistory = new RouteHistory(paths.AppDataRoot, Pin, ShareRoute.AndroidDirect);
+                        RouteHistory windowsHistory = new RouteHistory(paths.AppDataRoot, Pin, ShareRoute.WindowsDirect);
+                        for (int i = 0; i < 29; i++) androidHistory.RecordEstablished();
+                        for (int i = 0; i < 29; i++) windowsHistory.RecordEstablished();
+                        androidHistory.Record(new RouteEstimate(17, 58, 1));
+                        windowsHistory.Record(new RouteEstimate(40, 35, 1));
+                        window.DirectPairedAvailableOverride = delegate { return Task.FromResult(true); };
+                        InspectChooseFastest(window, delegate(Window dialog) {
+                            CheckBox windowsHost = FindDialogControl<CheckBox>(dialog, "ChooseFastestIncludeWindowsDirect");
+                            CheckBox fallback = FindDialogControl<CheckBox>(dialog, "ChooseFastestModelFallback");
+                            TextBlock heading = FindDialogControl<TextBlock>(dialog, "ChooseFastestHeading");
+                            TextBlock fallbackInfo = FindDialogControl<TextBlock>(dialog, "ChooseFastestFallbackInfo");
+                            windowsHost.IsChecked = true;
+                            Check.True(fallback.IsEnabled, "reliable samples on every eligible route enable fallback modeling");
+                            Check.False(fallback.IsChecked == true, "fallback modeling still waits for explicit user opt-in");
+                            Check.Equal("Fastest estimate: Android-hosted Direct", heading.Text, "success time is compared until the user opts in");
+                            fallback.IsChecked = true;
+                            Check.Equal("Failure-adjusted estimate: Android-hosted Direct", heading.Text, "explicit opt-in uses failure-adjusted scores");
+                            Check.Contains("Failure-adjusted scores", fallbackInfo.Text, "score explained");
+                            Check.Contains("one fallback via Windows-hosted Direct", fallbackInfo.Text, "fastest other eligible success used as fallback");
+                            Check.False(File.Exists(capture.Path), "failure-adjusted estimates never start a connection");
+                            Check.False(window.IsBusy || window.IsConfirmationOpen, "failure-adjusted estimates never auto-fallback or retry");
+                        });
+                        Check.False(File.Exists(capture.Path), "closing the route dialog starts no child process");
+                    }
+                    finally
+                    {
+                        window.Close();
+                    }
                 }
             }
         }
@@ -258,6 +840,7 @@ namespace FastShare.Windows.Tests
                         Check.Equal(0, window.NearbyHintCount, "no hints before an explicit search");
                         Check.False(File.Exists(capture.Path), "nothing run before clicking Find nearby");
                         Check.Equal("Saved", FindMetaText(FindSimpleCard(window, pixel.Id)), "card starts labelled Saved");
+                        OpenMoreOptions(window);
 
                         Click(Ui<Button>(window, "FindNearbyButton"));
                         Check.True(WaitFor(window, delegate
@@ -272,7 +855,7 @@ namespace FastShare.Windows.Tests
 
                         // Only the known saved pin on this PC's private subnet is accepted.
                         Check.Equal(1, window.NearbyHintCount, "only the valid known-device hint is kept");
-                        Check.Equal("Ready nearby", FindMetaText(FindSimpleCard(window, kitchen.Id)), "matched saved phone card now labelled Ready nearby");
+                        Check.Equal("Selected \u00b7 Ready nearby", FindMetaText(FindSimpleCard(window, kitchen.Id)), "selected matched saved phone card is labelled Selected and Ready nearby");
                         Check.Equal("Saved", FindMetaText(FindSimpleCard(window, pixel.Id)), "unmatched saved phone stays Saved");
                         string[] cardTexts = CollectTexts(Ui<StackPanel>(window, "DeviceCardsPanel"));
                         Check.False(cardTexts.Any(t => t.Contains("192.168.1.44") || t.Contains("192.168.1.50") || t.Contains("8.8.8.8")), "cards never show discovered addresses");
@@ -292,12 +875,8 @@ namespace FastShare.Windows.Tests
                         Check.False(File.Exists(capture.Path) && capture.ReadAll().Contains("--connect"), "tapping a seen-nearby phone never autoconnects");
                         Click(Ui<Button>(window, "PrimaryButton"));
                         Pump(window);
-                        Check.True(window.IsConfirmationOpen, "explicit review still required");
-                        Check.Contains("192.168.1.44:9555", Ui<TextBlock>(window, "ConfirmAddressValue").Text, "send target uses the refreshed address hint and discovered port");
-                        Check.Contains("192.168.1.10", Ui<TextBlock>(window, "ConfirmAddressValue").Text, "local bind unchanged");
-                        Check.Equal(FastShareValidation.FormatPinRows(Pin2), Ui<TextBlock>(window, "ConfirmPinValue").Text, "saved pin matched by full fingerprint");
-                        Click(Ui<Button>(window, "ConfirmApproveButton"));
-                        Check.True(WaitFor(window, delegate { return !window.IsBusy && Ui<TextBlock>(window, "StatusTitle").Text.Contains("Verified"); }, 12000), "explicit send to the nearby hint succeeds");
+                        Check.False(window.IsConfirmationOpen, "named primary sends directly using the fresh nearby hint");
+                        Check.True(WaitFor(window, delegate { return !window.IsBusy && Ui<TextBlock>(window, "StatusTitle").Text.Contains("Verified"); }, 12000), "direct send to the nearby hint succeeds");
                         Pump(window);
                         string after = capture.ReadAll();
                         Check.Contains("scenario=send-quick|env=1|args=send\u001f--connect\u001f192.168.1.44:9555\u001f--bind\u001f192.168.1.10\u001f--peer\u001f" + Pin2 + "\u001f--tls", after, "transfer used the ephemeral hint target with TLS and saved pin");
@@ -307,6 +886,7 @@ namespace FastShare.Windows.Tests
                         // A new explicit search replaces hints; cancelling a hanging search clears them and stops cleanly.
                         using (new EnvScope("FAKEFTX_SCENARIO", "discover-hang"))
                         {
+                            OpenMoreOptions(window);
                             Click(Ui<Button>(window, "FindNearbyButton"));
                             Check.True(WaitFor(window, delegate { return window.IsDiscovering; }, 4000), "second search running");
                             Check.Equal("Stop search", Ui<Button>(window, "CancelButton").Content as string, "bounded search offers an explicit stop");
@@ -316,7 +896,7 @@ namespace FastShare.Windows.Tests
                             Check.True(WaitFor(window, delegate { return !window.IsDiscovering && Ui<TextBlock>(window, "StatusTitle").Text == "Nearby search stopped"; }, 6000), "search stops on request; status=" + Ui<TextBlock>(window, "StatusTitle").Text);
                             Pump(window);
                             Check.Equal(0, window.NearbyHintCount, "cancelled search leaves no hint");
-                            Check.Equal("Saved", FindMetaText(FindSimpleCard(window, kitchen.Id)), "cards return to Saved");
+                            Check.Equal("Selected \u00b7 Saved", FindMetaText(FindSimpleCard(window, kitchen.Id)), "selected card returns to Selected and Saved");
                             Check.False(Ui<StackPanel>(window, "AdvancedPanel").IsVisible, "nearby search never force-opens Advanced");
                         }
                     }
@@ -531,8 +1111,8 @@ namespace FastShare.Windows.Tests
                     MainWindow window = OpenWindow(paths, new StaticSuggester("192.168.1.10"), SelfExe(), false, 920, 740);
                     try
                     {
-                        Check.Equal(Visibility.Visible, Ui<TextBlock>(window, "ChooserDropHint").Visibility, "subtle drop hint shown on the empty Send chooser");
-                        Check.Equal("or drop files here", Ui<TextBlock>(window, "ChooserDropHint").Text, "drop hint copy");
+                        Check.Equal(Visibility.Visible, Ui<StackPanel>(window, "ChooserEmptyPanel").Visibility, "empty drop panel shown on the empty Send chooser");
+                        Check.Equal("Drop files here", Ui<TextBlock>(window, "EmptyTitleText").Text, "clear drop heading with no duplicate drop hint");
                         Check.Equal(Visibility.Collapsed, Ui<Border>(window, "DropCue").Visibility, "drop cue hidden at rest");
                         Check.True(Ui<Border>(window, "ChooserCard").AllowDrop, "Send chooser accepts drops");
 
@@ -556,7 +1136,7 @@ namespace FastShare.Windows.Tests
                         Pump(window);
                         Check.Equal(file, GetField(window, "_filePath") as string, "launch argument selects the one local file");
                         Check.Equal("Holiday video.mp4", Ui<TextBlock>(window, "SelectedBaseNameText").Text, "selected hero shows the basename");
-                        Check.Equal(Visibility.Collapsed, Ui<TextBlock>(window, "ChooserDropHint").Visibility, "drop hint hidden once a file is selected");
+                        Check.Equal(Visibility.Collapsed, Ui<StackPanel>(window, "ChooserEmptyPanel").Visibility, "empty drop panel hidden once a file is selected");
                         Check.Equal(Visibility.Collapsed, Ui<Border>(window, "DropCue").Visibility, "cue stays hidden after drop");
                         Check.Equal("Choose a phone", Ui<Button>(window, "PrimaryButton").Content as string, "primary asks for a phone; nothing else");
                         Check.False(window.IsConfirmationOpen, "launch never opens review or approves");
@@ -573,7 +1153,7 @@ namespace FastShare.Windows.Tests
                         Check.False(window.ApplyDrop(new DataObject(DataFormats.FileDrop, new string[] { "\\\\server\\share\\x.bin" })), "network share drop ignored");
                         Check.True(window.ApplyDrop(new DataObject(DataFormats.FileDrop, new string[] { file2 })), "valid single drop accepted");
                         Check.Equal(file2, GetField(window, "_filePath") as string, "valid single drop selects that file");
-                        Check.Equal(Visibility.Collapsed, Ui<TextBlock>(window, "ChooserDropHint").Visibility, "hint hidden with selected dropped file");
+                        Check.Equal(Visibility.Collapsed, Ui<StackPanel>(window, "ChooserEmptyPanel").Visibility, "empty drop panel hidden with selected dropped file");
                         Check.Equal(Visibility.Collapsed, Ui<Border>(window, "DropCue").Visibility, "cue hidden after drop");
                         Check.False(window.IsBusy || window.IsConfirmationOpen, "drop selects only, never sends or approves");
                         Check.False(File.Exists(capture.Path), "drop never spawned a child");
@@ -582,6 +1162,18 @@ namespace FastShare.Windows.Tests
                         Check.False(window.TryAcceptDroppedFile(file), "drop ignored while My key overlay is open");
                         Check.Equal(file2, GetField(window, "_filePath") as string, "selection unchanged under My key lock");
                         window.CloseKey();
+                        // Two quoted positional startup paths are a validated preselection only.
+                        window.ApplyStartupArguments(new string[] { file, file2 });
+                        Pump(window);
+                        Check.Equal(file, GetField(window, "_filePath") as string, "two-path launch keeps the first path");
+                        string[] startedExtras = GetField(window, "_extraFiles") as string[];
+                        Check.True(startedExtras != null && startedExtras.Length == 1 && startedExtras[0] == file2, "two-path launch stores exactly one extra file");
+                        Check.Equal(Visibility.Collapsed, Ui<StackPanel>(window, "ChooserEmptyPanel").Visibility, "two files hide the empty drop panel");
+                        Check.Contains("2 files", Ui<TextBlock>(window, "SelectedMetaText").Text, "two preselected files are shown");
+                        Check.False(window.IsConfirmationOpen, "two-path launch never opens review");
+                        Check.False(window.IsBusy, "two-path launch never starts a process or connection");
+                        Check.False(File.Exists(capture.Path), "two-path launch starts no ftx.exe child");
+
                         window.OpenConfirmation(new TransferRequest { Kind = OperationKind.Send, LocalIp = "192.168.1.10", PeerIp = "192.168.1.50", Port = 9440, PeerPin = Pin, FilePath = file });
                         Check.False(window.TryAcceptDroppedFile(file), "drop ignored while confirmation overlay is open");
                         window.DismissConfirmation();
@@ -590,7 +1182,8 @@ namespace FastShare.Windows.Tests
                         SetField(window, "_busy", false);
                         window.SelectMode(OperationKind.Receive);
                         Pump(window);
-                        Check.Equal(Visibility.Collapsed, Ui<TextBlock>(window, "ChooserDropHint").Visibility, "no drop hint on Receive chooser");
+                        Check.Equal(Visibility.Visible, Ui<StackPanel>(window, "ChooserEmptyPanel").Visibility, "Receive empty chooser uses its own folder prompt");
+                        Check.Equal("Choose a folder", Ui<TextBlock>(window, "EmptyTitleText").Text, "no Send drop prompt on Receive chooser");
                         Check.False(window.TryAcceptDroppedFile(file), "drop ignored in Receive mode");
                         Check.False(window.IsBusy, "still idle");
                     }
@@ -601,8 +1194,10 @@ namespace FastShare.Windows.Tests
 
                     string[][] invalidArgs = new string[][]
                     {
-                        null, new string[0], new string[] { file, file2 }, new string[] { "https://example.com/a.bin" },
-                        new string[] { "\\\\server\\share\\a.bin" }, new string[] { folder }, new string[] { "relative.bin" }, new string[] { Path.Combine(temp.Path, "missing.bin") }
+                        null, new string[0], new string[] { file, folder },
+                        new string[] { file, file2, file }, new string[] { "https://example.com/a.bin" },
+                        new string[] { "\\\\server\\share\\a.bin" }, new string[] { folder }, new string[] { "relative.bin" }, new string[] { Path.Combine(temp.Path, "missing.bin") },
+                        new string[] { file, "relative.bin" }, new string[] { file, Path.Combine(temp.Path, "missing.bin") }
                     };
                     foreach (string[] argsValue in invalidArgs)
                     {
@@ -611,7 +1206,8 @@ namespace FastShare.Windows.Tests
                         {
                             empty.ApplyStartupArguments(argsValue);
                             Check.True(GetField(empty, "_filePath") == null, "unsafe or multi launch arguments are ignored");
-                            Check.Equal(Visibility.Visible, Ui<TextBlock>(empty, "ChooserDropHint").Visibility, "hint still visible when launch arg ignored");
+                            Check.Equal(Visibility.Visible, Ui<StackPanel>(empty, "ChooserEmptyPanel").Visibility, "empty drop panel still visible when launch arg ignored");
+                            Check.Equal("Drop files here", Ui<TextBlock>(empty, "EmptyTitleText").Text, "drop heading kept when launch arg ignored");
                             Check.False(empty.IsBusy || empty.IsConfirmationOpen, "ignored launch arg starts nothing");
                         }
                         finally
@@ -643,6 +1239,10 @@ namespace FastShare.Windows.Tests
                 File.WriteAllBytes(file, new byte[2048]);
                 string folder = Path.Combine(temp.Path, "Shared Inbox");
                 Directory.CreateDirectory(folder);
+                // Guarded folder selection keeps the friendly review path (single regular files send directly now).
+                string sendFolder = Path.Combine(temp.Path, "Shared Photos");
+                Directory.CreateDirectory(sendFolder);
+                File.WriteAllBytes(Path.Combine(sendFolder, "photo.jpg"), new byte[64]);
                 EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "Local AppData"));
                 DeviceStore seed = new DeviceStore(paths);
                 DeviceProfile pixel = seed.SavePairedPeer("Pixel 9", Pin, "192.168.1.77");
@@ -652,22 +1252,23 @@ namespace FastShare.Windows.Tests
                     MainWindow window = OpenWindow(paths, new StaticSuggester("192.168.1.10"), SelfExe(), false, 920, 740);
                     try
                     {
-                        SetField(window, "_filePath", file);
+                        SetField(window, "_filePath", sendFolder);
+                        SetField(window, "_sendFolder", true);
                         InvokePrivate(window, "UpdateChooserState");
                         ClickSimpleCard(window, pixel.Id);
                         Pump(window);
                         Click(Ui<Button>(window, "PrimaryButton"));
                         Pump(window);
-                        Check.True(window.IsConfirmationOpen && window.IsFriendlyConfirmation, "friendly review opens for the selected saved phone");
+                        Check.True(window.IsConfirmationOpen && window.IsFriendlyConfirmation, "friendly review opens for the selected saved phone and folder");
                         FrameworkElement root = window.RootVisual;
                         ScrollViewer scroll = Ui<ScrollViewer>(window, "ConfirmScroll");
                         Check.Equal("Send to Pixel 9?", Ui<TextBlock>(window, "ConfirmHeadline").Text, "headline names the saved phone");
                         Check.Contains("One file from this PC to Pixel 9.", Ui<TextBlock>(window, "ConfirmIntro").Text, "intro names the saved phone");
                         Check.True(Ui<Border>(window, "ConfirmFriendlyPanel").IsVisible, "friendly summary panel visible");
-                        Check.Equal("FILE TO SEND", Ui<TextBlock>(window, "ConfirmFriendlyKindText").Text, "file label");
-                        Check.Equal("Holiday video 2026.mp4", Ui<TextBlock>(window, "ConfirmFriendlyPrimaryText").Text, "file basename front and center");
-                        Check.Equal(file, Ui<TextBlock>(window, "ConfirmFriendlyPathText").Text, "full file path shown in friendly panel");
-                        Check.Equal(file, Ui<TextBlock>(window, "ConfirmFriendlyPrimaryText").ToolTip as string, "full path available as tooltip");
+                        Check.Equal("FOLDER AND CONTENTS", Ui<TextBlock>(window, "ConfirmFriendlyKindText").Text, "folder label");
+                        Check.Equal("Shared Photos", Ui<TextBlock>(window, "ConfirmFriendlyPrimaryText").Text, "selection basename front and center");
+                        Check.Equal(sendFolder, Ui<TextBlock>(window, "ConfirmFriendlyPathText").Text, "full selection path shown in friendly panel");
+                        Check.Equal(sendFolder, Ui<TextBlock>(window, "ConfirmFriendlyPrimaryText").ToolTip as string, "full path available as tooltip");
                         Check.Contains("Over Wi-Fi", Ui<TextBlock>(window, "ConfirmFriendlyTransportText").Text, "transport front and center");
                         Check.Contains("Saved connection for Pixel 9", Ui<TextBlock>(window, "ConfirmFriendlyTransportText").Text, "transport references the saved phone");
                         Check.Contains("Approve only if you meant to send this file to Pixel 9", Ui<TextBlock>(window, "ConfirmConsentText").Text, "explicit consent line");
@@ -788,6 +1389,7 @@ namespace FastShare.Windows.Tests
                         window.SelectMode(OperationKind.Send);
                         Pump(window);
                         SetField(window, "_filePath", file);
+                        SetField(window, "_sendFolder", false);
                         InvokePrivate(window, "UpdateChooserState");
                         Pump(window);
                         Click(Ui<Button>(window, "PrimaryButton"));
@@ -884,6 +1486,7 @@ namespace FastShare.Windows.Tests
 
         private static void EnterOffline(MainWindow window, MockOfflineDetector detector)
         {
+            OpenMoreOptions(window);
             Click(Ui<Button>(window, "NoRouterButton"));
             Pump(window);
             Check.True(window.IsOfflineDialogOpen, "Offline Wi-Fi dialog opens from No router?");
@@ -908,19 +1511,23 @@ namespace FastShare.Windows.Tests
                     try
                     {
                         Button noRouter = Ui<Button>(window, "NoRouterButton");
-                        Check.True(noRouter.IsVisible && noRouter.IsEnabled, "quiet No router? entry visible in normal Send");
+                        Check.False(noRouter.IsVisible, "quiet No router? entry stays folded under More options by default");
+                        OpenMoreOptions(window);
+                        Check.True(noRouter.IsVisible && noRouter.IsEnabled, "quiet No router? entry visible under More options in normal Send");
                         Check.Equal("No router?", noRouter.Content as string, "quiet entry copy");
                         Check.True(noRouter.ActualHeight >= 30.0 && noRouter.ActualWidth >= 60.0, "quiet entry usable hit area");
                         Check.Equal("No router? Offline Wi-Fi", AutomationProperties.GetName(noRouter), "No router accessible name");
                         Check.Equal(Visibility.Collapsed, Ui<Border>(window, "OfflineBar").Visibility, "no active offline state at idle");
                         Check.False(window.IsOfflineMode, "offline mode off by default");
                         Check.False(window.IsOfflineDialogOpen, "offline dialog never auto-opens");
-                        Check.True(noRouter.IsVisible, "offline entry stays available in Receive too");
                         window.SelectMode(OperationKind.Receive);
                         Pump(window);
-                        Check.True(noRouter.IsVisible, "No router? visible in Receive");
+                        Check.False(noRouter.IsVisible, "mode switch folds More options away again");
+                        OpenMoreOptions(window);
+                        Check.True(noRouter.IsVisible, "offline entry stays available under More options in Receive");
                         window.SelectMode(OperationKind.Send);
                         Pump(window);
+                        OpenMoreOptions(window);
 
                         Click(noRouter);
                         Pump(window);
@@ -983,6 +1590,15 @@ namespace FastShare.Windows.Tests
                         Check.False(Ui<Button>(window, "FindNearbyButton").IsVisible, "Find nearby hidden offline (no multicast scanning)");
                         Check.Contains("Offline Wi-Fi", FindMetaText(FindSimpleCard(window, pixel.Id)), "selected/visible phone card shows Offline Wi-Fi state with Saved");
                         Check.Contains("Saved", FindMetaText(FindSimpleCard(window, pixel.Id)), "device card still labelled Saved");
+                        Check.True(Ui<ToggleButton>(window, "MoreOptionsToggleButton").IsVisible, "More options stays available offline for Advanced");
+                        Check.False(Ui<Border>(window, "MoreOptionsPanel").IsVisible, "offline activation folds the shelf away");
+                        OpenMoreOptions(window);
+                        Check.True(Ui<Button>(window, "AdvancedToggleButton").IsVisible, "Advanced remains reachable offline");
+                        Check.False(Ui<Button>(window, "NoRouterButton").IsVisible, "No router? hidden while Offline Wi-Fi is active");
+                        Check.False(Ui<Button>(window, "FindNearbyButton").IsVisible, "Find nearby hidden offline (no multicast scanning)");
+                        Check.False(Ui<Button>(window, "ChooseFastestButton").IsVisible, "Choose fastest hidden offline");
+                        Check.False(Ui<Button>(window, "DirectSendButton").IsVisible, "Direct hidden offline");
+                        CollapseMoreOptions(window);
                         Check.False(File.Exists(capture.Path), "activation alone starts no process");
                         Check.True(Ui<Button>(window, "OfflineExitButton").IsVisible && Ui<Button>(window, "OfflineExitButton").IsEnabled, "Exit control visible and enabled");
                         Check.Equal("Exit", Ui<Button>(window, "OfflineExitButton").Content as string, "Exit label");
@@ -992,7 +1608,10 @@ namespace FastShare.Windows.Tests
                         Pump(window);
                         Check.False(Ui<StackPanel>(window, "VisibilityPanel").IsVisible, "visibility opt-in hidden offline");
                         Check.False(Ui<CheckBox>(window, "VisibleCheckBox").IsEnabled, "visibility checkbox disabled offline");
-                        Check.Contains("Offline Wi-Fi", Ui<TextBlock>(window, "SimpleHintText").Text, "simple hint reflects offline state");
+                        Check.Equal("Offline Wi-Fi", Ui<TextBlock>(window, "PhoneTipTitleText").Text, "phone tip title reflects offline state");
+                        Check.Contains("Pick who may send on this network", Ui<TextBlock>(window, "SimpleHintText").Text, "offline Receive tip stays concise");
+                        Check.Equal(Visibility.Visible, Ui<Border>(window, "PhoneTipPanel").Visibility, "offline Receive keeps the compact tip because Receive nearby is hidden");
+                        Check.False(Ui<CheckBox>(window, "UseZip").IsVisible, "ZIP option hidden on Receive offline");
                         Check.Equal(Visibility.Visible, Ui<Border>(window, "OfflineBar").Visibility, "offline state stays visible in Receive");
 
                         // USB is blocked while offline; no transport auto-switch.
@@ -1016,7 +1635,11 @@ namespace FastShare.Windows.Tests
                         window.SelectMode(OperationKind.Send);
                         Pump(window);
                         Check.False(FindMetaText(FindSimpleCard(window, pixel.Id)).Contains("Offline Wi-Fi"), "device card returns to normal Saved label");
-                        Check.True(Ui<Button>(window, "FindNearbyButton").IsVisible, "Find nearby available again in normal LAN mode");
+                        Check.True(Ui<ToggleButton>(window, "MoreOptionsToggleButton").IsVisible, "More options available again in normal LAN mode");
+                        Check.False(Ui<Button>(window, "FindNearbyButton").IsVisible, "Find nearby stays folded by default in simple Send");
+                        OpenMoreOptions(window);
+                        Check.True(Ui<Button>(window, "FindNearbyButton").IsVisible, "Find nearby available again under More options in normal LAN mode");
+                        Check.True(noRouter.IsVisible && noRouter.IsEnabled, "No router? available again after Exit");
                         Check.False(File.Exists(capture.Path), "offline dialog and Exit started no process");
                     }
                     finally
@@ -1287,14 +1910,28 @@ namespace FastShare.Windows.Tests
                         Check.Equal("192.168.1.77", Ui<TextBox>(window, "SavedDeviceAddressBox").Text, "Advanced shows the original home LAN address after Exit");
                         window.SelectMode(OperationKind.Send);
                         Pump(window);
+                        // Advanced is still open from fresh QR pairing: it keeps the guarded review path.
+                        Check.True(window.AdvancedExpanded, "Advanced remains open after offline pairing");
                         Click(Ui<Button>(window, "PrimaryButton"));
                         Pump(window);
-                        Check.True(window.IsConfirmationOpen, "normal LAN review opens after Exit");
+                        Check.True(window.IsConfirmationOpen, "Advanced normal LAN review opens after Exit");
                         Check.Contains("192.168.1.77:9440", Ui<TextBlock>(window, "ConfirmAddressValue").Text, "normal LAN review targets the restored home LAN address");
                         Check.NotContains("--offline-prefix", Ui<TextBlock>(window, "ConfirmAddressValue").Text, "offline guard flags gone after Exit");
-                        Check.NotContains("Offline Wi-Fi", Ui<TextBlock>(window, "ConfirmAddressValue").Text, "normal LAN review has no offline wording");
                         window.DismissConfirmation();
                         Pump(window);
+                        // Back in the simple view the same saved phone and file send directly from the named primary.
+                        window.SetAdvancedExpanded(false);
+                        Pump(window);
+                        Check.Equal("Send to Pixel 9", Ui<Button>(window, "PrimaryButton").Content as string, "simple primary names the restored saved phone");
+                        Click(Ui<Button>(window, "PrimaryButton"));
+                        Pump(window);
+                        Check.False(window.IsConfirmationOpen, "normal simple LAN Send to the restored saved address sends directly after Exit");
+                        Check.True(WaitFor(window, delegate { return !window.IsBusy && Ui<TextBlock>(window, "StatusTitle").Text.Contains("Verified"); }, 12000), "normal LAN direct send verifies after Exit");
+                        Pump(window);
+                        string normalSendLine = capture.ReadAll().Split('\n').FirstOrDefault(line => line.Contains("--connect\u001f192.168.1.77:9440")) ?? string.Empty;
+                        Check.Contains("args=send\u001f--connect\u001f192.168.1.77:9440\u001f--bind\u001f192.168.1.10\u001f--peer\u001f" + FakeFtx.PairedPin + "\u001f--tls", normalSendLine, "normal LAN send targets the restored home LAN address with TLS and no offline guard");
+                        Check.NotContains("--offline-prefix", normalSendLine, "offline guard flags gone after Exit");
+                        Check.NotContains("--require-local-ip", normalSendLine, "offline local guard gone after Exit");
                     }
                     finally
                     {
@@ -1546,7 +2183,7 @@ namespace FastShare.Windows.Tests
                         PreviewLayout(window);
                         Click(Ui<Button>(window, "PrimaryButton"));
                         PreviewLayout(window);
-                        Click(Ui<Button>(window, "ConfirmApproveButton"));
+                        Check.False(window.IsConfirmationOpen, "named Send to <phone> starts directly without a separate review");
                         bool sawChecking = false, captured = false;
                         Stopwatch watch = Stopwatch.StartNew();
                         while (watch.ElapsedMilliseconds < 12000 && !captured)
@@ -1736,20 +2373,17 @@ namespace FastShare.Windows.Tests
 
             RadioButton card = FindSimpleCard(window, phoneIdForPaletteAssert);
             card.ApplyTemplate();
+            card.UpdateLayout();
             Border chrome = card.Template.FindName("Chrome", card) as Border;
             Check.True(chrome != null, "selected saved card chrome present");
             Check.Equal(p.Soft, ((SolidColorBrush)chrome.Background).Color, mode + " selected saved card background");
             Check.Equal(p.Primary, ((SolidColorBrush)chrome.BorderBrush).Color, mode + " selected saved card boundary");
             string meta = FindMetaText(card);
-            if (accessible)
-            {
-                Check.True(meta.StartsWith("\u2713", StringComparison.Ordinal), mode + " selected saved card check glyph");
-                Check.Contains("selected", meta, mode + " selected saved card text");
-            }
-            else
-            {
-                Check.False(meta.Contains("\u2713") || meta.Contains("selected"), "default mode saved card has no color-blind extra marks");
-            }
+            Check.True(meta.StartsWith("Selected \u00b7 ", StringComparison.Ordinal), mode + " selected saved card text");
+            Border selectedBadge = FindCardCheckBadge(card, phoneIdForPaletteAssert);
+            Check.True(selectedBadge != null && selectedBadge.Visibility == Visibility.Visible && selectedBadge.Width >= 20.0, mode + " selected saved card shows its checked badge");
+            Check.Equal(p.Primary, ((SolidColorBrush)selectedBadge.Background).Color, mode + " checked badge uses the palette primary");
+            Check.False(meta.IndexOf("online", StringComparison.OrdinalIgnoreCase) >= 0 || meta.IndexOf("nearby", StringComparison.OrdinalIgnoreCase) >= 0, mode + " selected text never claims online or nearby");
 
             // Status recipes in each palette: shapes plus text, never hue alone.
             InvokePrivate(window, "SetStatus", StatusKind.Warning, "Offline Wi-Fi changed", "Warning detail text.");
@@ -2617,17 +3251,20 @@ namespace FastShare.Windows.Tests
                         Check.Equal(stored.Id, reopened.SelectedDeviceId, "remembered receiver stays selected back in Send");
                         Check.Equal(captureBefore, capture.ReadAll(), "startup and mode restore start no engine child");
 
-                        // Saved remembered receiver is used directly in a Send review, without manual pin entry and without starting work.
+                        // Saved remembered receiver is used directly by the named Send primary, without manual pin entry or review.
                         SetField(reopened, "_filePath", file);
                         InvokePrivate(reopened, "UpdateChooserState");
+                        Pump(reopened);
+                        Check.Equal("Send to Desk receiver", Ui<Button>(reopened, "PrimaryButton").Content as string, "sole remembered receiver is named on the primary");
+                        Check.Equal("Send to Desk receiver", AutomationProperties.GetName(Ui<Button>(reopened, "PrimaryButton")), "accessible primary names the remembered receiver");
+                        Check.Equal(captureBefore, capture.ReadAll(), "selecting the file starts no child before the explicit click");
                         Click(Ui<Button>(reopened, "PrimaryButton"));
                         Pump(reopened);
-                        Check.True(reopened.IsConfirmationOpen, "saved remembered receiver opens Send review");
-                        Check.Contains("192.168.1.50:9440", Ui<TextBlock>(reopened, "ConfirmAddressValue").Text, "review targets the remembered receiver address");
-                        Check.Equal(FastShareValidation.FormatPinRows(Pin), Ui<TextBlock>(reopened, "ConfirmPinValue").Text, "review uses the remembered pin");
-                        reopened.DismissConfirmation();
+                        Check.False(reopened.IsConfirmationOpen, "saved remembered receiver sends directly without extra review");
+                        Check.True(WaitFor(reopened, delegate { return !reopened.IsBusy && Ui<TextBlock>(reopened, "StatusTitle").Text.Contains("Verified"); }, 12000), "remembered receiver direct send verifies");
                         Pump(reopened);
-                        Check.Equal(captureBefore, capture.ReadAll(), "review alone starts no child");
+                        string rememberedSend = capture.ReadAll();
+                        Check.Contains("send\u001f--connect\u001f192.168.1.50:9440\u001f--bind\u001f192.168.1.10\u001f--peer\u001f" + Pin + "\u001f--tls", rememberedSend, "direct send uses the remembered receiver address and pin with TLS");
                     }
                     finally
                     {
@@ -2977,6 +3614,326 @@ namespace FastShare.Windows.Tests
             Check.True(popupBounds.Top >= -0.5 && popupBounds.Bottom <= root.ActualHeight + 0.5, label + " stays inside vertically");
         }
 
+        private static void SimpleEverydaySendFlow()
+        {
+            // 1. Sole saved phone: drop/pick selects only; ONE named Send to <phone> click sends directly (no review).
+            using (TempDir temp = new TempDir("wpf-everyday-single"))
+            {
+                string file1 = Path.Combine(temp.Path, "photo one.jpg");
+                string file2 = Path.Combine(temp.Path, "photo two.jpg");
+                string folder = Path.Combine(temp.Path, "Album folder");
+                File.WriteAllBytes(file1, new byte[2048]);
+                File.WriteAllBytes(file2, new byte[1024]);
+                Directory.CreateDirectory(folder);
+                File.WriteAllBytes(Path.Combine(folder, "inside.bin"), new byte[32]);
+                EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "Local AppData"));
+                DeviceStore seed = new DeviceStore(paths);
+                DeviceProfile pixel = seed.SavePairedPeer("Pixel 9", Pin2, "192.168.1.77");
+                Check.True(seed.Save(), "seed sole saved phone");
+                using (CaptureScope capture = new CaptureScope(temp.Path))
+                {
+                    MainWindow window = OpenWindow(paths, new StaticSuggester("192.168.1.10"), SelfExe(), false, 920, 740);
+                    try
+                    {
+                        Check.Equal(pixel.Id, window.SelectedDeviceId, "sole saved phone is unambiguous and selected at startup");
+                        Check.Equal("Choose a file", Ui<Button>(window, "PrimaryButton").Content as string, "primary asks for a file first");
+                        Check.False(window.IsBusy || window.IsConfirmationOpen, "startup selects but never sends");
+                        Check.False(File.Exists(capture.Path), "startup starts no child");
+                        Check.Equal(Visibility.Visible, Ui<Border>(window, "PhoneTipPanel").Visibility, "phone tip sits below the saved phone");
+                        Check.Equal("On your phone", Ui<TextBlock>(window, "PhoneTipTitleText").Text, "phone tip title");
+                        Check.Equal("Tap Ready for files, then accept the offer.", Ui<TextBlock>(window, "SimpleHintText").Text, "simple hint states the everyday phone step");
+                        Check.Equal("Selected \u00b7 Saved", FindMetaText(FindSimpleCard(window, pixel.Id)), "sole saved phone card is clearly marked selected");
+                        Check.True(FindCardCheckBadge(FindSimpleCard(window, pixel.Id), pixel.Id) != null, "sole selected phone shows its checked badge");
+                        Check.False(Ui<Button>(window, "QuickListen").IsVisible, "Receive shortcut stays out of Send");
+                        Check.True(Ui<ToggleButton>(window, "MoreOptionsToggleButton").IsVisible, "More options toggle available");
+                        Check.False(Ui<Button>(window, "FindNearbyButton").IsVisible || Ui<Button>(window, "ChooseFastestButton").IsVisible || Ui<Button>(window, "DirectSendButton").IsVisible, "route and discovery extras are folded by default");
+                        Check.True(FindCardSendButton(window, pixel.Id) == null, "sole selected phone uses only the named footer primary, not a duplicate card button");
+
+                        // Drop selects only; no automatic send, review, discovery or child.
+                        Check.True(window.ApplyDrop(new DataObject(DataFormats.FileDrop, new string[] { file1 })), "drop accepted");
+                        Pump(window);
+                        Check.Equal("Send to Pixel 9", Ui<Button>(window, "PrimaryButton").Content as string, "named primary names the recipient");
+                        Check.Equal("Send to Pixel 9", AutomationProperties.GetName(Ui<Button>(window, "PrimaryButton")), "primary AutomationName includes the recipient");
+                        Check.Contains("No extra review", AutomationProperties.GetHelpText(Ui<Button>(window, "PrimaryButton")), "primary help explains direct send");
+                        Check.False(window.IsBusy || window.IsConfirmationOpen, "drop never sends or opens review");
+                        Check.False(File.Exists(capture.Path), "drop starts no child");
+
+                        // Enter alone never sends automatically.
+                        KeyEventArgs enter = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window), 0, Key.Enter) { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+                        window.RaiseEvent(enter);
+                        Pump(window);
+                        Check.False(window.IsBusy || window.IsConfirmationOpen, "Enter alone never sends");
+                        Check.False(File.Exists(capture.Path), "Enter alone starts no child");
+
+                        Click(Ui<Button>(window, "PrimaryButton"));
+                        Pump(window);
+                        Check.False(window.IsConfirmationOpen, "named Send to <phone> starts directly without a review overlay");
+                        Check.True(WaitFor(window, delegate { return !window.IsBusy && Ui<TextBlock>(window, "StatusTitle").Text.Contains("Verified"); }, 12000), "direct send verifies; status=" + Ui<TextBlock>(window, "StatusTitle").Text + " detail=" + Ui<TextBlock>(window, "StatusDetail").Text);
+                        Pump(window);
+                        string sentOne = capture.ReadAll();
+                        Check.Contains("scenario=send-quick", sentOne, "fake send child ran");
+                        Check.Contains("args=send\u001f--connect\u001f192.168.1.77:9440\u001f--bind\u001f192.168.1.10\u001f--peer\u001f" + Pin2 + "\u001f--tls", sentOne, "direct send used saved pin, saved address, TLS");
+                        Check.Contains("\u001f--\u001f" + file1, sentOne, "direct send passed the selected file");
+
+                        // 2. Multiple regular files: one named click sends the whole validated selection directly.
+                        Check.True(window.ApplyDrop(new DataObject(DataFormats.FileDrop, new string[] { file1, file2 })), "multi-file drop accepted");
+                        Pump(window);
+                        Check.Equal("Send to Pixel 9", Ui<Button>(window, "PrimaryButton").Content as string, "primary still names the recipient for several files");
+                        Check.False(window.IsBusy || window.IsConfirmationOpen, "multi-file drop selects only");
+                        Click(Ui<Button>(window, "PrimaryButton"));
+                        Pump(window);
+                        Check.False(window.IsConfirmationOpen, "multi-file simple send skips the extra review");
+                        Check.True(WaitFor(window, delegate { return !window.IsBusy && Ui<TextBlock>(window, "StatusTitle").Text.Contains("Verified"); }, 12000), "multi-file direct send verifies");
+                        Pump(window);
+                        string sentTwo = capture.ReadAll();
+                        Check.Contains("args=send\u001f--connect\u001f192.168.1.77:9440", sentTwo, "multi-file send targeted the saved phone");
+                        Check.Contains("\u001f--\u001f" + file1 + "\u001f" + file2, sentTwo, "both selected regular files were passed to the engine");
+
+                        // 3. Folder stays on the existing guarded review path and never sends on selection or first click.
+                        int sendsBeforeFolder = sentTwo.Split('\n').Count(line => line.StartsWith("scenario=send", StringComparison.Ordinal));
+                        SetField(window, "_filePath", folder);
+                        SetField(window, "_extraFiles", null);
+                        SetField(window, "_sendFolder", true);
+                        InvokePrivate(window, "UpdateChooserState");
+                        Pump(window);
+                        Check.Equal("Send to Pixel 9", Ui<Button>(window, "PrimaryButton").Content as string, "folder primary still names the recipient");
+                        Check.Contains("Review", AutomationProperties.GetHelpText(Ui<Button>(window, "PrimaryButton")), "folder primary explains review is required");
+                        Check.False(window.IsBusy || window.IsConfirmationOpen, "selecting a folder never sends");
+                        Click(Ui<Button>(window, "PrimaryButton"));
+                        Pump(window);
+                        Check.True(window.IsConfirmationOpen && window.IsFriendlyConfirmation, "folder send keeps the explicit friendly review");
+                        Check.False(window.IsBusy, "folder review alone starts nothing");
+                        Check.Equal(sendsBeforeFolder, capture.ReadAll().Split('\n').Count(line => line.StartsWith("scenario=send", StringComparison.Ordinal)), "no child started before folder approval");
+                        window.DismissConfirmation();
+                        Pump(window);
+                        SetField(window, "_sendFolder", false);
+                        SetField(window, "_filePath", null);
+                        InvokePrivate(window, "UpdateChooserState");
+                        Pump(window);
+                    }
+                    finally
+                    {
+                        window.Close();
+                    }
+                }
+            }
+
+            // 4. Duplicate saved names stay on the guarded review path (no direct primary or card send).
+            using (TempDir temp = new TempDir("wpf-everyday-duplicate"))
+            {
+                string file = Path.Combine(temp.Path, "dup.bin");
+                File.WriteAllBytes(file, new byte[256]);
+                EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "Local AppData"));
+                DeviceStore seed = new DeviceStore(paths);
+                DeviceProfile first = seed.SavePairedPeer("Pixel 9", Pin, "192.168.1.77");
+                seed.RememberVerified("Kitchen phone", Pin2, "192.168.1.50");
+                Check.True(seed.Save(), "seed duplicate names");
+                File.WriteAllText(paths.DevicesFile, File.ReadAllText(paths.DevicesFile).Replace("Kitchen phone", "Pixel 9"));
+                using (CaptureScope capture = new CaptureScope(temp.Path))
+                {
+                    MainWindow window = OpenWindow(paths, new StaticSuggester("192.168.1.10"), SelfExe(), false, 920, 740);
+                    try
+                    {
+                        Check.Equal(2, window.DeviceStore.Devices.Count(d => d.Name == "Pixel 9"), "two saved devices share the same visible name");
+                        Check.True(window.SelectedDeviceId == null, "duplicate names are not auto-selected");
+                        Check.True(window.ApplyDrop(new DataObject(DataFormats.FileDrop, new string[] { file })), "drop accepted");
+                        Pump(window);
+                        Check.True(FindCardSendButton(window, first.Id) == null, "no one-click card send for ambiguous duplicate names");
+                        ClickSimpleCard(window, first.Id);
+                        Pump(window);
+                        Check.Equal("Send to Pixel 9", Ui<Button>(window, "PrimaryButton").Content as string, "primary names the chosen saved phone");
+                        Click(Ui<Button>(window, "PrimaryButton"));
+                        Pump(window);
+                        Check.True(window.IsConfirmationOpen, "duplicate-name send stays on the explicit review path");
+                        Check.False(window.IsBusy || File.Exists(capture.Path), "review starts no child for duplicate names");
+                        window.DismissConfirmation();
+                        Pump(window);
+                    }
+                    finally
+                    {
+                        window.Close();
+                    }
+                }
+            }
+
+            // 5. Missing usable saved address: explicit click runs ONE bounded saved-pin lookup, then sends to the validated fresh hint.
+            using (TempDir temp = new TempDir("wpf-everyday-lookup"))
+            {
+                string file = Path.Combine(temp.Path, "lookup.bin");
+                File.WriteAllBytes(file, new byte[512]);
+                EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "Local AppData"));
+                DeviceStore seed = new DeviceStore(paths);
+                DeviceProfile pixel = seed.SavePairedPeer("Pixel 9", Pin2, "");
+                Check.True(seed.Save(), "seed saved phone with no address");
+                using (CaptureScope capture = new CaptureScope(temp.Path))
+                {
+                    MainWindow window = OpenWindow(paths, new StaticSuggester("192.168.1.10"), SelfExe(), false, 920, 740);
+                    try
+                    {
+                        window.NearbyMaskOverride = "255.255.255.0";
+                        Check.Equal(pixel.Id, window.SelectedDeviceId, "sole address-free saved phone is selected");
+                        Check.True(window.ApplyDrop(new DataObject(DataFormats.FileDrop, new string[] { file })), "drop accepted");
+                        Pump(window);
+                        Check.False(File.Exists(capture.Path), "drop/selection never starts background discovery or a child");
+                        Check.Equal("Send to Pixel 9", Ui<Button>(window, "PrimaryButton").Content as string, "primary is named for the address-free saved phone");
+
+                        Click(Ui<Button>(window, "PrimaryButton"));
+                        Pump(window);
+                        Check.False(window.IsConfirmationOpen, "address-free simple send does not open review");
+                        Check.True(WaitFor(window, delegate { return !window.IsBusy && !window.IsDiscovering && Ui<TextBlock>(window, "StatusTitle").Text.Contains("Verified"); }, 16000), "single bounded lookup then direct send verifies; status=" + Ui<TextBlock>(window, "StatusTitle").Text + " detail=" + Ui<TextBlock>(window, "StatusDetail").Text);
+                        Pump(window);
+                        string log = capture.ReadAll();
+                        string[] lines = log.Split(new char[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                        Check.Equal(1, lines.Count(line => line.StartsWith("scenario=discover-nearby", StringComparison.Ordinal)), "exactly one bounded saved-pin lookup ran (no retries)");
+                        Check.Contains("scenario=discover-nearby|env=<unset>|args=discover\u001f--nearby\u001f--bind\u001f192.168.1.10\u001f--timeout\u001f6", log, "lookup uses the existing bounded discover-nearby command");
+                        Check.Equal(1, lines.Count(line => line.StartsWith("scenario=send-quick", StringComparison.Ordinal)), "exactly one direct send ran after the lookup");
+                        Check.Contains("args=send\u001f--connect\u001f192.168.1.44:9555\u001f--bind\u001f192.168.1.10\u001f--peer\u001f" + Pin2 + "\u001f--tls", log, "send uses the validated fresh nearby endpoint and saved pin");
+                        Check.Equal(pixel.Id, window.SelectedDeviceId, "recipient selection unchanged by the lookup");
+                        Check.Equal("", window.DeviceStore.Find(pixel.Id).Address, "fresh hint is never saved to the profile");
+                        Check.Equal("", new DeviceStore(paths).Find(pixel.Id).Address, "devices.json still has no address");
+                        Check.False(File.Exists(paths.TrustStore), "lookup never writes trust");
+                    }
+                    finally
+                    {
+                        window.Close();
+                    }
+                }
+            }
+
+            // 6. Missing address and lookup finds nothing: bounded single attempt, no send, clear phone guidance.
+            using (TempDir temp = new TempDir("wpf-everyday-lookup-fail"))
+            {
+                string file = Path.Combine(temp.Path, "nope.bin");
+                File.WriteAllBytes(file, new byte[512]);
+                EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "Local AppData"));
+                DeviceStore seed = new DeviceStore(paths);
+                DeviceProfile pixel = seed.SavePairedPeer("Pixel 9", Pin, "");
+                Check.True(seed.Save(), "seed unmatched pin with no address");
+                using (CaptureScope capture = new CaptureScope(temp.Path))
+                {
+                    MainWindow window = OpenWindow(paths, new StaticSuggester("192.168.1.10"), SelfExe(), false, 920, 740);
+                    try
+                    {
+                        window.NearbyMaskOverride = "255.255.255.0";
+                        Check.True(window.ApplyDrop(new DataObject(DataFormats.FileDrop, new string[] { file })), "drop accepted");
+                        Pump(window);
+                        Check.False(File.Exists(capture.Path), "drop starts nothing");
+                        Click(Ui<Button>(window, "PrimaryButton"));
+                        Pump(window);
+                        Check.True(WaitFor(window, delegate { return !window.IsDiscovering && !window.IsBusy && Ui<TextBlock>(window, "StatusTitle").Text.Contains("reachable"); }, 12000), "lookup finishes with unreachable guidance; status=" + Ui<TextBlock>(window, "StatusTitle").Text);
+                        Pump(window);
+                        string log = capture.ReadAll();
+                        Check.Equal("Pixel 9 isn\u2019t reachable yet", Ui<TextBlock>(window, "StatusTitle").Text, "unreachable title names the saved phone");
+                        string detail = Ui<TextBlock>(window, "StatusDetail").Text;
+                        Check.Contains("Ready for files", detail, "guidance tells the user what to tap on the phone");
+                        Check.Contains("More options", detail, "guidance points to Find nearby under More options");
+                        Check.Contains("Send to Pixel 9 again", detail, "guidance explains the explicit retry");
+                        Check.False(log.Contains("args=send"), "no send attempted when no endpoint was found");
+                        Check.Equal(1, log.Split(new char[] { '\n' }, StringSplitOptions.RemoveEmptyEntries).Count(line => line.StartsWith("scenario=discover-nearby", StringComparison.Ordinal)), "lookup runs once and never retries");
+                        Check.False(window.IsConfirmationOpen || window.IsBusy, "nothing else starts after a failed lookup");
+                    }
+                    finally
+                    {
+                        window.Close();
+                    }
+                }
+            }
+
+            // 7. Multiple saved devices with no explicit choice: one-click named card send (no selection click first).
+            using (TempDir temp = new TempDir("wpf-everyday-card-send"))
+            {
+                string file = Path.Combine(temp.Path, "card.bin");
+                File.WriteAllBytes(file, new byte[256]);
+                EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "Local AppData"));
+                DeviceStore seed = new DeviceStore(paths);
+                DeviceProfile pixel = seed.SavePairedPeer("Pixel 9", Pin, "192.168.1.77");
+                DeviceProfile kitchen = seed.RememberVerified("Kitchen phone", Pin2, "192.168.1.50");
+                Check.True(seed.Save(), "seed two saved phones");
+                using (CaptureScope capture = new CaptureScope(temp.Path))
+                {
+                    MainWindow window = OpenWindow(paths, new StaticSuggester("192.168.1.10"), SelfExe(), false, 920, 740);
+                    try
+                    {
+                        Check.True(window.SelectedDeviceId == null, "multiple saved phones start with no explicit choice");
+                        Check.True(window.ApplyDrop(new DataObject(DataFormats.FileDrop, new string[] { file })), "drop accepted");
+                        Pump(window);
+                        Check.Equal("Choose a phone", Ui<Button>(window, "PrimaryButton").Content as string, "generic primary asks for a phone instead of silently sending");
+                        Button pixelSend = FindCardSendButton(window, pixel.Id);
+                        Button kitchenSend = FindCardSendButton(window, kitchen.Id);
+                        Check.True(pixelSend != null && kitchenSend != null, "both saved cards offer one-click named send");
+                        Check.Equal("Send to Pixel 9", AutomationProperties.GetName(pixelSend), "first card send named accessibly");
+                        Check.Equal("Send to Kitchen phone", AutomationProperties.GetName(kitchenSend), "second card send named accessibly");
+                        Check.False(File.Exists(capture.Path), "selecting the file starts no child before card send");
+
+                        Click(pixelSend);
+                        Pump(window);
+                        Check.False(window.IsConfirmationOpen, "one-click card send skips the extra review");
+                        Check.True(WaitFor(window, delegate { return !window.IsBusy && Ui<TextBlock>(window, "StatusTitle").Text.Contains("Verified"); }, 12000), "card send to Pixel 9 verifies");
+                        Pump(window);
+                        string first = capture.ReadAll();
+                        Check.Contains("args=send\u001f--connect\u001f192.168.1.77:9440\u001f--bind\u001f192.168.1.10\u001f--peer\u001f" + Pin + "\u001f--tls", first, "Pixel card sent to its saved endpoint and pin");
+                        Check.Equal(pixel.Id, window.SelectedDeviceId, "card send also selects that explicit phone");
+                        Check.Equal("Send to Pixel 9", Ui<Button>(window, "PrimaryButton").Content as string, "primary becomes named for the chosen phone");
+                        Check.True(FindCardSendButton(window, pixel.Id) == null, "selected card no longer duplicates the named primary");
+                        Button otherCard = FindCardSendButton(window, kitchen.Id);
+                        Check.True(otherCard != null, "other saved card keeps one-click send");
+
+                        Click(otherCard);
+                        Pump(window);
+                        Check.False(window.IsConfirmationOpen, "other card one-click send skips review");
+                        Check.True(WaitFor(window, delegate { return !window.IsBusy && Ui<TextBlock>(window, "StatusTitle").Text.Contains("Verified"); }, 12000), "card send to Kitchen phone verifies");
+                        Pump(window);
+                        string both = capture.ReadAll();
+                        Check.Contains("args=send\u001f--connect\u001f192.168.1.50:9440\u001f--bind\u001f192.168.1.10\u001f--peer\u001f" + Pin2 + "\u001f--tls", both, "Kitchen card sent to its saved endpoint and pin");
+                        Check.Equal(kitchen.Id, window.SelectedDeviceId, "other card send selects that phone");
+                        Check.Equal("Send to Kitchen phone", Ui<Button>(window, "PrimaryButton").Content as string, "primary follows the last explicitly chosen card");
+                    }
+                    finally
+                    {
+                        window.Close();
+                    }
+                }
+            }
+
+            // 8. Unreachable receiver: direct send failure adds clear phone/Ready-for-files guidance and leaks no raw stderr.
+            using (TempDir temp = new TempDir("wpf-everyday-unreachable"))
+            using (new EnvScope("FAKEFTX_SCENARIO", "send-refused"))
+            {
+                string file = Path.Combine(temp.Path, "unreachable.bin");
+                File.WriteAllBytes(file, new byte[256]);
+                EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "Local AppData"));
+                DeviceStore seed = new DeviceStore(paths);
+                DeviceProfile pixel = seed.SavePairedPeer("Pixel 9", Pin, "192.168.1.77");
+                Check.True(seed.Save(), "seed reachable-looking saved phone");
+                using (CaptureScope capture = new CaptureScope(temp.Path))
+                {
+                    MainWindow window = OpenWindow(paths, new StaticSuggester("192.168.1.10"), SelfExe(), false, 920, 740);
+                    try
+                    {
+                        Check.True(window.ApplyDrop(new DataObject(DataFormats.FileDrop, new string[] { file })), "drop accepted");
+                        Pump(window);
+                        Click(Ui<Button>(window, "PrimaryButton"));
+                        Pump(window);
+                        Check.False(window.IsConfirmationOpen, "direct send failure does not open review");
+                        Check.True(WaitFor(window, delegate { return !window.IsBusy && Ui<TextBlock>(window, "StatusTitle").Text == "Could not send the file"; }, 12000), "refused direct send reports failure; status=" + Ui<TextBlock>(window, "StatusTitle").Text);
+                        Pump(window);
+                        string detail = Ui<TextBlock>(window, "StatusDetail").Text;
+                        Check.Contains("refused the connection", detail, "original refused explanation kept");
+                        Check.Contains("On Pixel 9, open FastShare and tap Ready for files", detail, "failure guidance names the phone and the phone step");
+                        Check.Contains("Send to Pixel 9 again", detail, "failure guidance explains the explicit retry");
+                        Check.Contains("More options", detail, "failure guidance points to Find nearby under More options");
+                        Check.False(detail.Contains("RAW-SECRET"), "raw engine stderr never shown");
+                        Check.Equal(1, capture.ReadAll().Split(new char[] { '\n' }, StringSplitOptions.RemoveEmptyEntries).Count(line => line.StartsWith("scenario=send-refused", StringComparison.Ordinal)), "one direct attempt; no automatic retry or fallback");
+                        Check.Equal(pixel.Id, window.SelectedDeviceId, "recipient stays selected after failure");
+                    }
+                    finally
+                    {
+                        window.Close();
+                    }
+                }
+            }
+        }
+
         private static void PrepareSimpleReceive(MainWindow window, string folder, string senderId)
         {
             window.SelectMode(OperationKind.Receive);
@@ -3243,6 +4200,44 @@ namespace FastShare.Windows.Tests
         private static void ClickSimpleCard(MainWindow window, string deviceId)
         {
             FindSimpleCard(window, deviceId).IsChecked = true;
+        }
+
+        private static void OpenMoreOptions(MainWindow window)
+        {
+            ToggleButton toggle = Ui<ToggleButton>(window, "MoreOptionsToggleButton");
+            if (toggle.IsChecked != true) toggle.IsChecked = true;
+            Pump(window);
+        }
+
+        private static void CollapseMoreOptions(MainWindow window)
+        {
+            ToggleButton toggle = Ui<ToggleButton>(window, "MoreOptionsToggleButton");
+            if (toggle.IsChecked == true) toggle.IsChecked = false;
+            Pump(window);
+        }
+
+        private static Button FindCardSendButton(MainWindow window, string deviceId)
+        {
+            Grid layout = FindSimpleCard(window, deviceId).Content as Grid;
+            if (layout == null) return null;
+            foreach (UIElement child in layout.Children)
+            {
+                Button button = child as Button;
+                if (button != null && AutomationProperties.GetAutomationId(button) == "CardSend_" + deviceId) return button;
+            }
+            return null;
+        }
+
+        private static Border FindCardCheckBadge(RadioButton card, string deviceId)
+        {
+            Grid layout = card == null ? null : card.Content as Grid;
+            if (layout == null) return null;
+            foreach (UIElement child in layout.Children)
+            {
+                Border border = child as Border;
+                if (border != null && AutomationProperties.GetAutomationId(border) == "DeviceCardCheck_" + deviceId) return border;
+            }
+            return null;
         }
 
         private static RadioButton FindChip(MainWindow window, string deviceId)
@@ -3886,7 +4881,8 @@ namespace FastShare.Windows.Tests
                         InvokePrivate(window, "UpdateChooserState");
                         Pump(window);
                         string[] cardTexts = CollectTexts(FindSimpleCard(window, device.Id));
-                        Check.True(cardTexts.Contains("Pixel 9") && cardTexts.Contains("Saved"), "card shows friendly name and Saved label");
+                        Check.True(cardTexts.Contains("Pixel 9") && cardTexts.Contains("Selected \u00b7 Saved"), "selected card shows friendly name, Selected text and Saved label");
+                        Check.True(FindCardCheckBadge(FindSimpleCard(window, device.Id), device.Id) != null, "newly paired selected card shows a checked badge");
                         Check.False(cardTexts.Any(text => text.Contains("192.168.1.77") || text.Contains(FakeFtx.PairedPin) || text.Contains("9440")), "card shows no address, port, or fingerprint");
 
                         // Role independent: selection persists across Send and Receive.

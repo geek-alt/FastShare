@@ -113,7 +113,15 @@ namespace FastShare.Windows
             arguments.Add(paths.IdentityDirectory);
             arguments.Add("--journal");
             arguments.Add(paths.SendJournal);
-            if (normalized.Offline && normalized.DirectStream) arguments.Add("--direct-stream");
+            if (normalized.Offline && normalized.DirectStream)
+            {
+                // Exactly two preselected Direct files share one authenticated session:
+                // the CLI runs two transfers and emits FTX_REUSED only after the first is verified.
+                if (normalized.ExtraFiles != null && (normalized.SendFolder || normalized.ExtraFiles.Length != 1))
+                    throw new ArgumentException("Wi-Fi Direct sends one file or exactly two preselected files.", "request");
+                arguments.Add("--direct-stream");
+                if (normalized.ExtraFiles != null) arguments.Add("--direct-reuse");
+            }
             if (normalized.Offline && Environment.GetEnvironmentVariable("FASTSHARE_MEASURE_SEND") == "1")
             {
                 arguments.Add("--measure-route");

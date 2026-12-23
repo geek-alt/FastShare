@@ -65,6 +65,14 @@ namespace FastShare.Windows.Tests
                     return SendGap();
                 case "send-spam":
                     return SendSpam();
+                case "send-direct-pair":
+                    return SendDirectPair("success");
+                case "send-direct-pair-fail-second":
+                    return SendDirectPair("fail-second");
+                case "send-direct-pair-same-receipt":
+                    return SendDirectPair("same-receipt");
+                case "send-direct-pair-missing-marker":
+                    return SendDirectPair("missing-marker");
                 case "send-skip":
                     Out("binding outgoing connection to 192.168.1.10");
                     Out("connected to 192.168.1.50:9440");
@@ -80,6 +88,9 @@ namespace FastShare.Windows.Tests
                     Out("FTX_PROGRESS 524288 4194304");
                     Err("connection reset by peer RAW-SECRET-42");
                     return 3;
+                case "send-refused":
+                    Err("connect to 192.168.1.77:9440 failed: connection refused (os error 10061) RAW-SECRET-42");
+                    return 1;
                 case "hang-after-progress":
                     Out("binding outgoing connection to 127.0.0.1");
                     Out("connected to 127.0.0.1:41235");
@@ -252,6 +263,58 @@ namespace FastShare.Windows.Tests
             Out("FTX_PROGRESS " + total.ToString(CultureInfo.InvariantCulture) + " " + total.ToString(CultureInfo.InvariantCulture));
             Out("transfer " + new string('e', 32) + " complete");
             Out("C:\\in\\spam.bin -> C:\\out\\spam.bin (" + total.ToString(CultureInfo.InvariantCulture) + " bytes, saved)");
+            return 0;
+        }
+
+        private static int SendDirectPair(string mode)
+        {
+            string r1 = new string('1', 64) + ".fsreceipt";
+            string r2 = new string('2', 64) + ".fsreceipt";
+            Out("binding outgoing connection to 192.168.49.6");
+            Out("connected to 192.168.49.1:45000");
+            Out("FTX_AUTHENTICATED");
+            Out("FTX_PREPARING 0 1000000");
+            Thread.Sleep(20);
+            Out("FTX_PREPARING 1000000 1000000");
+            Out("FTX_WAITING");
+            Thread.Sleep(20);
+            Out("FTX_PROGRESS 0 1000000");
+            Thread.Sleep(25);
+            Out("FTX_PROGRESS 500000 1000000");
+            Thread.Sleep(25);
+            Out("FTX_PROGRESS 1000000 1000000");
+            Out("FTX_RECEIPT " + r1);
+            Out("transfer " + new string('a', 32) + " complete");
+            Out("C:\\in\\pair-one.bin -> C:\\out\\pair-one.bin (1000000 bytes, saved)");
+            Thread.Sleep(30);
+            if (mode != "missing-marker") Out("FTX_REUSED " + r1);
+            // A measurable gap before the second file's preparation begins.
+            Thread.Sleep(110);
+            if (mode == "fail-second")
+            {
+                Out("FTX_PREPARING 0 2000000");
+                Thread.Sleep(20);
+                Out("FTX_PROGRESS 0 2000000");
+                Thread.Sleep(25);
+                Out("FTX_PROGRESS 400000 2000000");
+                Err("connection reset by peer RAW-SECRET-42");
+                return 3;
+            }
+            Out("FTX_PREPARING 0 2000000");
+            Thread.Sleep(25);
+            Out("FTX_PREPARING 2000000 2000000");
+            Out("FTX_WAITING");
+            Thread.Sleep(20);
+            Out("FTX_PROGRESS 0 2000000");
+            Thread.Sleep(50);
+            Out("FTX_PROGRESS 1000000 2000000");
+            Thread.Sleep(50);
+            Out("FTX_PROGRESS 2000000 2000000");
+            Out("FTX_RECEIPT " + (mode == "same-receipt" ? r1 : r2));
+            Out("transfer " + new string('b', 32) + " complete");
+            Out("file-sha256 " + new string('c', 64));
+            Out("C:\\in\\pair-two.bin -> C:\\out\\pair-two.bin (2000000 bytes, saved)");
+            Thread.Sleep(60);
             return 0;
         }
 

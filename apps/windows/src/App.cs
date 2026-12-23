@@ -15,8 +15,9 @@ namespace FastShare.Windows
             {
                 MainWindow window = new MainWindow();
                 MainWindow = window;
-                // Explorer Send To / command line: one quoted local regular file path selects that file only.
-                // Nothing is sent, connected, or approved; unsafe paths, URLs, shares, and extra args are ignored.
+                // Explorer Send To / command line: one quoted local regular file path, or exactly two
+                // quoted positional local regular file paths, selects that preselection only. Nothing is
+                // sent, connected, or approved; unsafe paths or other argument counts are ignored.
                 window.ApplyStartupArguments(e.Args);
                 window.Show();
             }

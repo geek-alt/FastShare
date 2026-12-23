@@ -41,6 +41,19 @@ public final class NativeBridge {
      */
     public interface OfferConfirmation {
         boolean confirm(String firstName, long count, long totalBytes);
+
+        /**
+         * Called on the receiver worker thread once after the first of two
+         * explicitly opted-in Direct files is saved with its mandatory signed
+         * receipt, before the same TLS stream waits for the second file.
+         * Implementations must synchronously reset progress and offer/approval
+         * state for a fresh independent approval and return true only when that
+         * state is ready. Returning false fails closed and leaves the first
+         * verified file saved with explicit partial completion.
+         */
+        default boolean firstTransferComplete(String proofFileName) {
+            return false;
+        }
     }
 
     /** Generate the local identity if needed and return its SPKI fingerprint (hex). */
@@ -49,6 +62,13 @@ public final class NativeBridge {
     static native String authenticatedPin();
     static native String authenticatedAddress();
     static native void beginDirectTransfer(boolean osBuffers, boolean timing);
+    /**
+     * Arm or clear the receiver worker thread's separate single-use Direct
+     * two-file opt-in. It is consumed only by {@link #receiveOffline} when
+     * pinned offer consent for one sender is present; all other transfers and
+     * the one-file default ignore it. Call with false in a finally block.
+     */
+    static native void beginDirectTwoFiles(boolean enabled);
     static native String endDirectTiming();
     static native String signedReceipt();
 

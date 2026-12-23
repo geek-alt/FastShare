@@ -9,6 +9,9 @@ using System.Net.NetworkInformation;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Windows.Devices.Enumeration;
+using Windows.Devices.WiFiDirect;
+using FastShare.WiFiDirect.Windows.Passive;
 
 namespace FastShare.Windows.Tests
 {
@@ -28,6 +31,274 @@ namespace FastShare.Windows.Tests
                 Check.False(DirectSend.ValidPair("192.168.49.2", "192.168.49.2", 24), "self");
                 Check.False(DirectSend.ValidPair("192.168.49.2", "192.168.50.1", 24), "off link");
                 Check.False(DirectSend.ValidPair("127.0.0.2", "127.0.0.1", 24), "loopback");
+            });
+            suite.Add("Windows group-owner diagnostic is paired-only, autonomous/non-legacy and exact-peer", delegate {
+                Check.True(DirectSend.GroupOwnerSetupError(true, true) == null, "paired phone accepted");
+                Check.True(DirectSend.GroupOwnerSetupError(false, true) != null, "not marked paired");
+                Check.True(DirectSend.GroupOwnerSetupError(true, false) != null, "pairing gone");
+                Check.True(DirectGroupOwner.AdvertisementReadbackValid(true, false), "autonomous without legacy");
+                Check.False(DirectGroupOwner.AdvertisementReadbackValid(false, false), "autonomous required");
+                Check.False(DirectGroupOwner.AdvertisementReadbackValid(true, true), "legacy must stay off");
+                const string approved = "WiFiDirect#AA:BB:CC:DD:EE:FF";
+                Check.Equal(DirectPeerRequestDecision.Accept,
+                    DirectGroupOwner.DecidePeerRequest(approved, approved, false, false, false), "exact match");
+                Check.Equal(DirectPeerRequestDecision.Reject,
+                    DirectGroupOwner.DecidePeerRequest("WiFiDirect#AA:BB:CC:DD:EE:00", approved, false, false, false), "different peer");
+                Check.Equal(DirectPeerRequestDecision.Reject,
+                    DirectGroupOwner.DecidePeerRequest("wifidirect#AA:BB:CC:DD:EE:FF", approved, false, false, false), "case-sensitive id");
+                Check.Equal(DirectPeerRequestDecision.Reject,
+                    DirectGroupOwner.DecidePeerRequest(approved + "-suffix", approved, false, false, false), "suffix rejected");
+                Check.Equal(DirectPeerRequestDecision.Ambiguous,
+                    DirectGroupOwner.DecidePeerRequest(approved, approved, true, false, false), "second request ambiguous");
+                Check.Equal(DirectPeerRequestDecision.Ambiguous,
+                    DirectGroupOwner.DecidePeerRequest(approved, approved, false, true, false), "already ambiguous");
+                Check.Equal(DirectPeerRequestDecision.Reject,
+                    DirectGroupOwner.DecidePeerRequest(approved, approved, false, false, true), "released owner rejects");
+                Check.True(DirectGroupOwner.RequestApproved(approved, approved, true, true), "paired exact request approved");
+                Check.False(DirectGroupOwner.RequestApproved(approved, approved, false, true), "unknown pairing rejected");
+                Check.False(DirectGroupOwner.RequestApproved(approved, approved, true, false), "unpaired rejected");
+                Check.False(DirectGroupOwner.RequestApproved("WiFiDirect#other", approved, true, true), "other peer rejected");
+                // WinRT presents an in-flight request with a _PendingRequest suffix on the
+                // same peer AEP id; the saved pairing is keyed by the base id.
+                Check.True(DirectGroupOwner.MatchesApprovedPeer(approved + "_PendingRequest", approved), "pending request maps to saved pair");
+                Check.Equal(DirectPeerRequestDecision.Accept,
+                    DirectGroupOwner.DecidePeerRequest(approved + "_PendingRequest", approved, false, false, false), "pending exact request accepted");
+                Check.True(DirectGroupOwner.RequestApproved(approved + "_PendingRequest", approved, true, true), "paired pending request approved");
+                Check.False(DirectGroupOwner.MatchesApprovedPeer("WiFiDirect#AA:BB:CC:DD:EE:00_PendingRequest", approved), "pending other peer rejected");
+                Check.False(DirectGroupOwner.MatchesApprovedPeer(approved + "_PendingRequest_PendingRequest", approved), "double suffix rejected");
+                Check.False(DirectGroupOwner.MatchesApprovedPeer("_PendingRequest", approved), "empty base rejected");
+                Check.False(DirectGroupOwner.MatchesApprovedPeer(approved + "_pendingrequest", approved), "suffix is case-sensitive");
+            });
+            suite.Add("Windows group-owner diagnostic keeps listen-state discoverability disabled for autonomous GO beacons", delegate {
+                Check.Equal(WiFiDirectAdvertisementListenStateDiscoverability.None,
+                    DirectGroupOwner.DiagnosticListenStateDiscoverability,
+                    "autonomous GO advertises via native GO beacons without separate listen-state discovery");
+            });
+            suite.Add("Windows group-owner diagnostic re-pair consent is explicit, exact, session-local and fail-closed", delegate {
+                const string approved = "WiFiDirect#AA:BB:CC:DD:EE:FF";
+                const string pending = approved + "_PendingRequest";
+                const string otherPending = "WiFiDirect#AA:BB:CC:DD:EE:00_PendingRequest";
+                Check.Equal("Allow re-pairing this phone for this session only", DirectSend.GroupOwnerRepairConsentLabel,
+                    "short consent label");
+                Check.Contains("re-pair", DirectSend.GroupOwnerRepairConsentLabel, "consent label mentions re-pairing");
+                Check.Contains("session only", DirectSend.GroupOwnerRepairConsentLabel, "consent label is session-limited");
+                Check.Contains("re-pair", DirectSend.GroupOwnerRepairConsentAccessibleLabel, "accessible label contains re-pair");
+                Check.Contains("diagnostic session", DirectSend.GroupOwnerRepairConsentAccessibleLabel, "accessible label scopes consent");
+                Check.Equal(45, DirectSend.ConnectionWaitSeconds(false, true), "regular paired timeout restored to 45s");
+                Check.Equal(45, DirectSend.ConnectionWaitSeconds(false, false), "regular fresh pairing timeout restored to 45s");
+                Check.Equal(120, DirectSend.ConnectionWaitSeconds(true, false), "diagnostic group-owner timeout");
+                Check.Equal(120, DirectSend.ConnectionWaitSeconds(true, true), "diagnostic group-owner timeout paired");
+
+                // Consent is required, the peer must have been verified paired before the session,
+                // the live request must map to that exact peer, and the pairing state must be known-unpaired.
+                Check.True(DirectGroupOwner.RepairEligible(true, true, pending, approved, true, false), "consented exact pending repair");
+                Check.False(DirectGroupOwner.RepairEligible(true, false, pending, approved, true, false), "default-off consent refuses repair");
+                Check.False(DirectGroupOwner.RepairEligible(false, true, pending, approved, true, false), "not previously paired refuses repair");
+                Check.False(DirectGroupOwner.RepairEligible(true, true, otherPending, approved, true, false), "other peer refuses repair");
+                Check.False(DirectGroupOwner.RepairEligible(true, true, pending, approved, false, false), "unknown pairing state refuses repair");
+                Check.False(DirectGroupOwner.RepairEligible(true, true, pending, approved, true, true), "already paired skips repair");
+                Check.False(DirectGroupOwner.RepairEligible(true, true, "WiFiDirect#AA:BB:CC:DD:EE:FF_PendingRequest_PendingRequest", approved, true, false), "malformed pending id refuses repair");
+
+                // Event handling accepts only ConfirmOnly from the live custom pairing for the exact
+                // pending device while the request is still live and not canceled.
+                Check.True(DirectGroupOwner.ShouldAcceptCustomPairingEvent(true, true,
+                    DevicePairingKinds.ConfirmOnly, pending, pending, approved, true, false), "live ConfirmOnly accepted");
+                Check.False(DirectGroupOwner.ShouldAcceptCustomPairingEvent(true, true,
+                    DevicePairingKinds.ProvidePin, pending, pending, approved, true, false), "non-ConfirmOnly rejected");
+                Check.False(DirectGroupOwner.ShouldAcceptCustomPairingEvent(true, true,
+                    DevicePairingKinds.ConfirmOnly | DevicePairingKinds.ProvidePin, pending, pending, approved, true, false), "mixed kind rejected");
+                Check.False(DirectGroupOwner.ShouldAcceptCustomPairingEvent(false, true,
+                    DevicePairingKinds.ConfirmOnly, pending, pending, approved, true, false), "unsubscribed/inactive rejected");
+                Check.False(DirectGroupOwner.ShouldAcceptCustomPairingEvent(true, false,
+                    DevicePairingKinds.ConfirmOnly, pending, pending, approved, true, false), "other custom pairing rejected");
+                Check.False(DirectGroupOwner.ShouldAcceptCustomPairingEvent(true, true,
+                    DevicePairingKinds.ConfirmOnly, pending, pending, approved, false, false), "ambiguous request rejected");
+                Check.False(DirectGroupOwner.ShouldAcceptCustomPairingEvent(true, true,
+                    DevicePairingKinds.ConfirmOnly, pending, pending, approved, true, true), "cancelled rejected");
+                Check.False(DirectGroupOwner.ShouldAcceptCustomPairingEvent(true, true,
+                    DevicePairingKinds.ConfirmOnly, otherPending, pending, approved, true, false), "other event device rejected");
+                Check.False(DirectGroupOwner.ShouldAcceptCustomPairingEvent(true, true,
+                    DevicePairingKinds.ConfirmOnly, approved, pending, approved, true, false), "base id not live pending id rejected");
+                Check.False(DirectGroupOwner.ShouldAcceptCustomPairingEvent(true, true,
+                    DevicePairingKinds.ConfirmOnly, null, pending, approved, true, false), "unknown event identity rejected");
+
+                // Only Paired/AlreadyPaired success plus exact verified pairing for a live
+                // request makes the repair acceptable.
+                Check.True(DirectGroupOwner.RepairPairingResultAccepted(DevicePairingResultStatus.Paired), "Paired accepted");
+                Check.True(DirectGroupOwner.RepairPairingResultAccepted(DevicePairingResultStatus.AlreadyPaired), "AlreadyPaired accepted");
+                Check.False(DirectGroupOwner.RepairPairingResultAccepted(DevicePairingResultStatus.Failed), "Failed rejected");
+                Check.False(DirectGroupOwner.RepairPairingResultAccepted(DevicePairingResultStatus.ConnectionRejected), "Rejected rejected");
+                Check.False(DirectGroupOwner.RepairPairingResultAccepted(DevicePairingResultStatus.PairingCanceled), "Canceled rejected");
+                Check.True(DirectGroupOwner.RepairVerificationComplete(DevicePairingResultStatus.Paired, true, true, false), "verified live repair");
+                Check.False(DirectGroupOwner.RepairVerificationComplete(DevicePairingResultStatus.Paired, false, true, false), "unverified repair rejected");
+                Check.False(DirectGroupOwner.RepairVerificationComplete(DevicePairingResultStatus.AlreadyPaired, true, false, false), "non-live after repair rejected");
+                Check.False(DirectGroupOwner.RepairVerificationComplete(DevicePairingResultStatus.Paired, true, true, true), "canceled after repair rejected");
+                Check.True(DirectGroupOwner.PairedRecordMatches(approved, approved, true), "exact paired AEP record");
+                Check.False(DirectGroupOwner.PairedRecordMatches(approved, approved, false), "unpaired record rejected");
+                Check.False(DirectGroupOwner.PairedRecordMatches(otherPending, approved, true), "different AEP record rejected");
+                Check.False(DirectGroupOwner.PairedRecordMatches("wifidirect#AA:BB:CC:DD:EE:FF", approved, true), "case-sensitive AEP record");
+
+                // Raw request ids (including MAC addresses) never appear in owner log summaries.
+                string summary = DirectGroupOwner.RequestLogSummary(pending, approved);
+                Check.Contains("redacted", summary, "log marks redacted id");
+                Check.NotContains("AA:BB:CC:DD:EE:FF", summary, "log hides raw request id");
+                Check.NotContains("_PendingRequest", summary, "log hides raw suffix composition");
+                Check.NotContains("AA:BB:CC", DirectGroupOwner.RequestLogSummary("WiFiDirect#AA:BB:CC:DD:EE:00", approved), "log hides raw other id");
+                Check.Contains("redacted", DirectGroupOwner.RequestLogSummary(null, approved), "null id redacted");
+            });
+            suite.Add("Diagnostic Windows group-owner role guard rejects client evidence only on diagnostic GO", delegate {
+                var gateway = new List<string> { "192.168.49.1" };
+                var dhcp = new List<string> { "192.168.49.1" };
+                var noneGateway = new List<string>();
+                var noneDhcp = new List<string>();
+                const string peer = "192.168.49.2";
+
+                // Guard is disabled for regular Windows client sends: DHCP and peer-as-gateway are allowed there.
+                Check.True(DirectSend.DiagnosticGroupOwnerRoleError(false, true, true, true, PrefixOrigin.Dhcp,
+                    gateway, dhcp, "192.168.49.1") == null, "regular client path not gated");
+                Check.True(DirectSend.DiagnosticGroupOwnerRoleError(false, false, false, false, PrefixOrigin.Other,
+                    null, null, null) == null, "regular path ignores unreadable evidence");
+
+                // Diagnostic GO accepts a non-DHCP local IPv4 with unrelated gateway/DHCP metadata.
+                Check.True(DirectSend.DiagnosticGroupOwnerRoleError(true, true, true, true, PrefixOrigin.Manual,
+                    noneGateway, noneDhcp, peer) == null, "manual origin allowed");
+                Check.True(DirectSend.DiagnosticGroupOwnerRoleError(true, true, true, true, PrefixOrigin.Other,
+                    gateway, dhcp, peer) == null, "other non-DHCP origin allowed");
+                Check.True(DirectSend.DiagnosticGroupOwnerRoleError(true, true, true, true, PrefixOrigin.WellKnown,
+                    noneGateway, noneDhcp, peer) == null, "well-known origin allowed");
+                Check.True(DirectSend.DiagnosticGroupOwnerRoleError(true, true, true, true, PrefixOrigin.RouterAdvertisement,
+                    noneGateway, noneDhcp, peer) == null, "router advertisement origin allowed");
+
+                // Clear Windows-client evidence rejects diagnostic GO.
+                Check.Equal("diagnostic_role_local_ipv4_dhcp", DirectSend.DiagnosticGroupOwnerRoleError(true, true, true, true,
+                    PrefixOrigin.Dhcp, noneGateway, noneDhcp, peer), "local DHCP origin rejected");
+                Check.Equal("diagnostic_role_peer_gateway", DirectSend.DiagnosticGroupOwnerRoleError(true, true, true, true,
+                    PrefixOrigin.Manual, new List<string> { peer }, noneDhcp, peer), "peer gateway rejected");
+                Check.Equal("diagnostic_role_peer_dhcp_server", DirectSend.DiagnosticGroupOwnerRoleError(true, true, true, true,
+                    PrefixOrigin.Manual, noneGateway, new List<string> { peer }, peer), "peer DHCP server rejected");
+                Check.Equal("diagnostic_role_peer_gateway", DirectSend.DiagnosticGroupOwnerRoleError(true, true, true, true,
+                    PrefixOrigin.Manual, new List<string> { "10.0.0.1", peer }, noneDhcp, peer), "gateway match among entries");
+                Check.Equal("diagnostic_role_peer_dhcp_server", DirectSend.DiagnosticGroupOwnerRoleError(true, true, true, true,
+                    PrefixOrigin.Manual, noneGateway, new List<string> { "10.0.0.1", peer }, peer), "DHCP match among entries");
+
+                // Unreadable evidence fails closed on diagnostic GO.
+                Check.Equal("diagnostic_role_evidence_unreadable", DirectSend.DiagnosticGroupOwnerRoleError(true, false, true, true,
+                    PrefixOrigin.Manual, noneGateway, noneDhcp, peer), "unreadable adapter evidence");
+                Check.Equal("diagnostic_role_evidence_unreadable", DirectSend.DiagnosticGroupOwnerRoleError(true, true, false, true,
+                    PrefixOrigin.Manual, noneGateway, noneDhcp, peer), "missing local IPv4 address");
+                Check.Equal("diagnostic_role_evidence_unreadable", DirectSend.DiagnosticGroupOwnerRoleError(true, true, true, false,
+                    PrefixOrigin.Manual, noneGateway, noneDhcp, peer), "unreadable prefix origin");
+                Check.Equal("diagnostic_role_evidence_unreadable", DirectSend.DiagnosticGroupOwnerRoleError(true, true, true, true,
+                    (PrefixOrigin)99, noneGateway, noneDhcp, peer), "unknown prefix origin");
+                Check.Equal("diagnostic_role_evidence_unreadable", DirectSend.DiagnosticGroupOwnerRoleError(true, true, true, true,
+                    PrefixOrigin.Manual, null, noneDhcp, peer), "missing gateway metadata");
+                Check.Equal("diagnostic_role_evidence_unreadable", DirectSend.DiagnosticGroupOwnerRoleError(true, true, true, true,
+                    PrefixOrigin.Manual, noneGateway, null, peer), "missing DHCP metadata");
+                Check.Equal("diagnostic_role_evidence_unreadable", DirectSend.DiagnosticGroupOwnerRoleError(true, true, true, true,
+                    PrefixOrigin.Manual, new List<string> { null }, noneDhcp, peer), "unreadable gateway entry");
+                Check.Equal("diagnostic_role_evidence_unreadable", DirectSend.DiagnosticGroupOwnerRoleError(true, true, true, true,
+                    PrefixOrigin.Manual, noneGateway, new List<string> { "" }, peer), "unreadable DHCP entry");
+                Check.Equal("diagnostic_role_evidence_unreadable", DirectSend.DiagnosticGroupOwnerRoleError(true, true, true, true,
+                    PrefixOrigin.Manual, noneGateway, noneDhcp, null), "missing peer");
+                Check.Contains("DHCP", DirectSend.DiagnosticGroupOwnerRoleMessage("diagnostic_role_local_ipv4_dhcp"), "DHCP message");
+                Check.Contains("gateway", DirectSend.DiagnosticGroupOwnerRoleMessage("diagnostic_role_peer_gateway"), "gateway message");
+                Check.Contains("DHCP server", DirectSend.DiagnosticGroupOwnerRoleMessage("diagnostic_role_peer_dhcp_server"), "DHCP server message");
+                Check.Contains("could not read", DirectSend.DiagnosticGroupOwnerRoleMessage("diagnostic_role_evidence_unreadable"), "unreadable message");
+
+                // Neutral link progress only for diagnostic Windows GO; regular send copy is unchanged.
+                string diagnosticProgress = DirectSend.LinkStatusProgress(true);
+                string regularProgress = DirectSend.LinkStatusProgress(false);
+                Check.Contains("Direct link opened", diagnosticProgress, "neutral diagnostic link status");
+                Check.False(diagnosticProgress.Contains("Phone joined as client"), "diagnostic status does not claim client join");
+                Check.Contains("Phone joined as client", regularProgress, "regular client status unchanged");
+            });
+            suite.Add("Windows group-owner monitor pins the originally bound infrastructure interface", delegate {
+                Guid original = Guid.Parse("0ef0e6f6-040f-44d7-835c-6ddf8644a758");
+                WindowsAssociationSnapshot bound = AssociationSnapshot(WindowsAssociationQueryStatus.Complete, 1, true, "token-a", original);
+                WindowsAssociationSnapshot ambiguous = AssociationSnapshot(WindowsAssociationQueryStatus.Ambiguous, 2, false, null, Guid.Empty);
+
+                // Baseline binds to the unique infrastructure station and pins that GUID.
+                var first = new PinnedAssociationProbe { StationNext = bound, PinnedNext = bound };
+                using (var provider = new NativeWindowsAssociationProvider(first)) {
+                    Check.True(provider.ObservePinned() == true, "baseline bind");
+                    Check.Equal(1, first.StationCalls, "baseline used the station capture");
+                    Check.Equal(0, first.CaptureCalls, "general ambiguous capture not used");
+                    Check.Equal(0, first.PinnedCalls, "binding needs no pinned capture yet");
+                    Check.True(provider.ObservePinned() == true, "pinned verification");
+                    Check.Equal(original, first.LastPinned, "pinned to the bound interface");
+                    Check.Equal(1, first.PinnedCalls, "pinned capture after bind");
+                }
+
+                // A hosted/WFD second interface or leftover interface state makes
+                // the general single-station capture ambiguous; the owner
+                // diagnostic still binds and keeps the session while the pinned
+                // original interface is unchanged.
+                var secondInterface = new PinnedAssociationProbe { StationNext = bound, PinnedNext = bound, Next = ambiguous };
+                using (var provider = new NativeWindowsAssociationProvider(secondInterface)) {
+                    Check.True(provider.ObservePinned() == true, "baseline ignores general ambiguity");
+                    secondInterface.StationNext = AssociationSnapshot(WindowsAssociationQueryStatus.Complete, 0, false, null, Guid.Empty);
+                    secondInterface.PinnedNext = bound;
+                    Check.True(provider.ObservePinned() == true, "second interface ignored");
+                }
+                var strict = new PinnedAssociationProbe { Next = bound, StationNext = ambiguous };
+                using (var provider = new NativeWindowsAssociationProvider(strict)) {
+                    Check.True(provider.Observe() == true, "general baseline");
+                    strict.Next = ambiguous;
+                    Check.True(provider.Observe() == null, "general path still fails closed on ambiguity");
+                }
+                var unbound = new PinnedAssociationProbe { StationNext = AssociationSnapshot(WindowsAssociationQueryStatus.Ambiguous, 2, false, null, Guid.Empty) };
+                using (var provider = new NativeWindowsAssociationProvider(unbound)) {
+                    Check.True(provider.ObservePinned() == null, "ambiguous station bind is unknown");
+                    unbound.StationNext = bound;
+                    Check.True(provider.ObservePinned() == true, "baseline ambiguity was not latched");
+                }
+
+                // Losing, roaming or no longer querying the original association
+                // still fails permanently.
+                var lost = new PinnedAssociationProbe { StationNext = bound, PinnedNext = bound };
+                using (var provider = new NativeWindowsAssociationProvider(lost)) {
+                    Check.True(provider.ObservePinned() == true, "baseline");
+                    lost.PinnedNext = AssociationSnapshot(WindowsAssociationQueryStatus.Complete, 0, false, null, original);
+                    Check.True(provider.ObservePinned() == false, "original interface disconnected");
+                    lost.PinnedNext = bound;
+                    Check.True(provider.ObservePinned() == false, "loss stays latched");
+                }
+                var roam = new PinnedAssociationProbe { StationNext = bound, PinnedNext = bound };
+                using (var provider = new NativeWindowsAssociationProvider(roam)) {
+                    Check.True(provider.ObservePinned() == true, "baseline");
+                    roam.PinnedNext = AssociationSnapshot(WindowsAssociationQueryStatus.Complete, 1, true, "token-b", original);
+                    Check.True(provider.ObservePinned() == false, "roamed to another BSSID");
+                }
+                var denied = new PinnedAssociationProbe { StationNext = bound, PinnedNext = bound };
+                using (var provider = new NativeWindowsAssociationProvider(denied)) {
+                    Check.True(provider.ObservePinned() == true, "baseline");
+                    denied.PinnedNext = AssociationSnapshot(WindowsAssociationQueryStatus.AccessDenied, 1, false, null, original);
+                    Check.True(provider.ObservePinned() == null, "denied query is unknown");
+                    denied.PinnedNext = bound;
+                    Check.True(provider.ObservePinned() == null, "unknown stays latched");
+                }
+            });
+            suite.Add("Windows group-owner request race and guard-reason log helpers", delegate {
+                // A legitimate first request may arrive before WaitForApprovedRequestAsync starts.
+                Check.True(DirectGroupOwner.CanWaitForSingleRequest(false, true, false), "single request while advertising");
+                Check.True(DirectGroupOwner.CanUsePendingRequest(false, true, false, true), "early first pending is consumed");
+                Check.False(DirectGroupOwner.CanUsePendingRequest(false, true, false, false), "different or cleared pending rejected");
+                // A second matching request sets ambiguity even after the completion source fired.
+                Check.False(DirectGroupOwner.CanUsePendingRequest(false, true, true, true), "duplicate revokes pending");
+                Check.False(DirectGroupOwner.CanUsePendingRequest(false, false, false, true), "advertising stop revokes pending");
+                Check.False(DirectGroupOwner.CanUsePendingRequest(true, true, false, true), "released owner revokes pending");
+                Check.False(DirectGroupOwner.CanWaitForSingleRequest(false, true, true), "ambiguous wait refused");
+                Check.False(DirectGroupOwner.CanWaitForSingleRequest(false, false, false), "stopped wait refused");
+                Check.True(DirectGroupOwner.SessionRemainsValid(false, true, false), "accepted single session");
+                Check.False(DirectGroupOwner.SessionRemainsValid(false, true, true), "late duplicate invalidates session");
+                Check.False(DirectGroupOwner.SessionRemainsValid(false, false, false), "stopped advertising invalidates session");
+                Check.False(DirectGroupOwner.SessionRemainsValid(true, true, false), "released session invalid");
+                Check.Equal("none", DirectSend.SafeLogReason(null), "missing reason");
+                Check.Equal("none", DirectSend.SafeLogReason("  \r\n "), "blank reason");
+                Check.Equal("Wi-Fi Direct stopped.", DirectSend.SafeLogReason("  Wi-Fi Direct \r\n stopped.  "), "single-line log reason");
+                Check.Equal("say 'no' now", DirectSend.SafeLogReason("say \"no\" now"), "quotes sanitized");
+                string longReason = DirectSend.SafeLogReason(new string('x', 400));
+                Check.True(longReason.Length == 243 && longReason.EndsWith("...", StringComparison.Ordinal), "bounded reason");
             });
             suite.Add("Direct timing excludes resumed bytes and final verification", delegate {
                 var t = new DirectSend.Timing();
@@ -146,6 +417,384 @@ namespace FastShare.Windows.Tests
                     Check.False(File.Exists(log), "forgotten");
                 }
             });
+            suite.Add("Route timing separates setup, scaled preparation, payload and verification and excludes approval", delegate {
+                var parser = new EngineOutputParser();
+                var observation = new SendObservation();
+                Check.False(observation.Authenticated, "not authenticated before marker");
+                observation.Observe(parser.ParseLine("FTX_AUTHENTICATED"), 1);
+                Check.True(observation.Authenticated, "authenticated after marker");
+                observation.Observe(parser.ParseLine("FTX_WAITING"), 2);
+                observation.Observe(parser.ParseLine("FTX_PROGRESS 0 100000000"), 10);
+                observation.Observe(parser.ParseLine("FTX_PROGRESS 36000000 100000000"), 10.4);
+                observation.Observe(parser.ParseLine("FTX_PROGRESS 81000000 100000000"), 10.9);
+                observation.Observe(parser.ParseLine("FTX_PROGRESS 100000000 100000000"), 11.5);
+                observation.Observe(new EngineEvent { Kind = EngineEventKind.TransferComplete }, 11.8);
+                observation.Observe(new EngineEvent { Kind = EngineEventKind.FileSaved, Bytes = 100000000 }, 12.0);
+                var estimate = observation.Finish(12, 10, true);
+                Check.True(estimate != null, "verified estimate");
+                Check.Equal(11.0, estimate.Setup, "setup");
+                Check.True(Math.Abs(estimate.Preparation - 0.01) < 1e-9, "one second prep per 100 MB scales with bytes");
+                Check.True(Math.Abs(estimate.Rate - 90.0) < 1e-6, "last pre-commit progress rate");
+                double residual = 2.0 - 100.0 / 90.0;
+                Check.True(Math.Abs(estimate.Verification - residual) < 1e-9, "verification is only the residual after extrapolated payload");
+                Check.Equal(1, estimate.Count, "verified count");
+                Check.False(estimate.CombinedRate, "not combined fallback");
+                Check.Equal(0, estimate.Attempts, "attempts not attached to observation");
+                Check.False(estimate.ReliableSample, "sparse");
+                double at100 = estimate.Seconds(100000000);
+                double at200 = estimate.Seconds(200000000);
+                double observed = 10.0 + 2.0 + 12.0 - 10.0;
+                Check.True(Math.Abs(at100 - observed) < 1e-6, "same bytes equals observed time minus approval");
+                Check.True(Math.Abs(at200 - (11.0 + 2.0 + 200.0 / 90.0 + residual)) < 1e-6, "prep scales and verification stays fixed");
+                Check.True(Math.Abs((at200 - at100) - (1.0 + 100.0 / 90.0)) < 1e-6, "incremental size cost");
+                string described = estimate.Describe(100000000);
+                Check.Contains(string.Format(CultureInfo.CurrentCulture, "{0:N2} s prep", 1.0), described, "prep is total seconds for this file");
+                Check.NotContains("s/MB", described, "prep is not a per-MB display");
+                Check.Contains(string.Format(CultureInfo.CurrentCulture, "{0:N2} s prep", 2.0), estimate.Describe(200000000), "prep total scales with file size");
+                Check.Contains("1 verified send", described, "observation estimate reports its verified send");
+                Check.NotContains("initial estimate", described, "observation estimate is not the initial estimate");
+                Check.Contains("initial estimate", new RouteEstimate(1, 50, 0).Describe(100000000), "untrained estimate is initial");
+            });
+            suite.Add("Coarse route progress falls back to a labeled combined rate and keeps old timing", delegate {
+                var observation = new SendObservation();
+                observation.Observe(new EngineEvent { Kind = EngineEventKind.Authenticated }, 1);
+                observation.Observe(new EngineEvent { Kind = EngineEventKind.WaitingForReceiver }, 2);
+                observation.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 0, TotalBytes = 100000000 }, 32);
+                observation.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 100000000, TotalBytes = 100000000 }, 34);
+                observation.Observe(new EngineEvent { Kind = EngineEventKind.TransferComplete }, 34.5);
+                observation.Observe(new EngineEvent { Kind = EngineEventKind.FileSaved, Bytes = 100000000 }, 35);
+                var estimate = observation.Finish(35, 10, true);
+                Check.True(estimate != null, "coarse estimate");
+                Check.Equal(11.0, estimate.Setup, "coarse setup");
+                Check.Equal(25.0, estimate.Rate, "coarse combined rate");
+                Check.Equal(0.0, estimate.Preparation, "coarse has no separate prep");
+                Check.Equal(0.0, estimate.Verification, "coarse has no separate verification");
+                Check.True(estimate.CombinedRate, "combined marker");
+                Check.Equal(15.0, estimate.Seconds(100000000), "coarse total at observed size");
+                Check.Equal(19.0, estimate.Seconds(200000000), "coarse size scaling");
+                Check.Contains("combined rate fallback", estimate.Describe(100000000), "clearly labeled fallback");
+                using (var temp = new TempDir("route-coarse")) {
+                    var history = new RouteHistory(temp.Path, Pin, ShareRoute.WindowsDirect);
+                    history.Record(estimate);
+                    var learned = history.Estimate(new RouteEstimate(17, 58, 0));
+                    Check.Equal(11.0, learned.Setup, "recorded coarse setup");
+                    Check.Equal(25.0, learned.Rate, "recorded coarse rate");
+                    Check.True(learned.CombinedRate, "learned combined marker");
+                    Check.Equal(1, learned.Count, "one verified send");
+                    Check.Equal(1, learned.Attempts, "verified send also counts as setup success");
+                    Check.Contains("combined rate fallback", learned.Describe(100000000), "learned fallback label");
+                    Check.Contains("1 verified send", learned.Describe(100000000), "verified count in description");
+                    Check.Contains("1 attempt, 0 failed", learned.Describe(100000000), "attempt count in description");
+                }
+            });
+            suite.Add("Finish counts extrapolated payload bytes once and falls back on negative or incoherent tails", delegate {
+                var sparse = new SendObservation();
+                sparse.Observe(new EngineEvent { Kind = EngineEventKind.Authenticated }, 1);
+                sparse.Observe(new EngineEvent { Kind = EngineEventKind.WaitingForReceiver }, 2);
+                sparse.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 0, TotalBytes = 100000000 }, 10);
+                sparse.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 10000000, TotalBytes = 100000000 }, 10.1);
+                sparse.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 100000000, TotalBytes = 100000000 }, 11);
+                sparse.Observe(new EngineEvent { Kind = EngineEventKind.TransferComplete }, 11.1);
+                sparse.Observe(new EngineEvent { Kind = EngineEventKind.FileSaved, Bytes = 100000000 }, 11.2);
+                var sparseEstimate = sparse.Finish(11.2, 10, true);
+                Check.True(sparseEstimate != null, "sparse intermediate estimate");
+                Check.Equal(11.0, sparseEstimate.Setup, "sparse setup");
+                Check.True(Math.Abs(sparseEstimate.Rate - 100.0) < 1e-6, "sparse payload rate from one intermediate sample");
+                Check.True(Math.Abs(sparseEstimate.Preparation - 0.01) < 1e-9, "sparse preparation");
+                Check.True(Math.Abs(sparseEstimate.Verification - 0.2) < 1e-9, "residual excludes extrapolated payload bytes");
+                Check.False(sparseEstimate.CombinedRate, "positive residual stays separated");
+                double sparseObserved = 10.0 + 2.0 + 11.2 - 10.0;
+                Check.True(Math.Abs(sparseEstimate.Seconds(100000000) - sparseObserved) < 1e-9,
+                    "same bytes equals observed minus approval with sparse progress");
+
+                var negative = new SendObservation();
+                negative.Observe(new EngineEvent { Kind = EngineEventKind.Authenticated }, 1);
+                negative.Observe(new EngineEvent { Kind = EngineEventKind.WaitingForReceiver }, 2);
+                negative.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 0, TotalBytes = 100000000 }, 10);
+                negative.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 10000000, TotalBytes = 100000000 }, 10.1);
+                negative.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 100000000, TotalBytes = 100000000 }, 10.15);
+                negative.Observe(new EngineEvent { Kind = EngineEventKind.TransferComplete }, 10.18);
+                negative.Observe(new EngineEvent { Kind = EngineEventKind.FileSaved, Bytes = 100000000 }, 10.2);
+                var negativeEstimate = negative.Finish(10.2, 10, true);
+                Check.True(negativeEstimate != null, "negative residual falls back instead of failing");
+                Check.True(negativeEstimate.CombinedRate, "negative residual uses combined fallback");
+                Check.True(Math.Abs(negativeEstimate.Rate - 100.0 / 1.2) < 1e-6, "combined fallback rate");
+                double negativeObserved = 10.0 + 2.0 + 10.2 - 10.0;
+                Check.True(Math.Abs(negativeEstimate.Seconds(100000000) - negativeObserved) < 1e-9,
+                    "combined fallback still equals observed minus approval");
+
+                var incoherent = new SendObservation();
+                incoherent.Observe(new EngineEvent { Kind = EngineEventKind.Authenticated }, 1);
+                incoherent.Observe(new EngineEvent { Kind = EngineEventKind.WaitingForReceiver }, 2);
+                incoherent.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 0, TotalBytes = 100000000 }, 10);
+                incoherent.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 10000000, TotalBytes = 100000000 }, 10.1);
+                incoherent.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 100000000, TotalBytes = 100000000 }, 10.5);
+                incoherent.Observe(new EngineEvent { Kind = EngineEventKind.TransferComplete }, 10.55);
+                incoherent.Observe(new EngineEvent { Kind = EngineEventKind.FileSaved, Bytes = 100000000 }, 10.6);
+                var incoherentEstimate = incoherent.Finish(10.4, 10, true);
+                Check.True(incoherentEstimate != null, "incoherent final progress timestamp falls back");
+                Check.True(incoherentEstimate.CombinedRate, "incoherent final timestamp uses combined fallback");
+                double incoherentObserved = 10.0 + 2.0 + 10.4 - 10.0;
+                Check.True(Math.Abs(incoherentEstimate.Seconds(100000000) - incoherentObserved) < 1e-9,
+                    "incoherent-tail fallback equals observed minus approval");
+            });
+            suite.Add("Route estimates use one majority cohort and count only rows actually used", delegate {
+                using (var temp = new TempDir("route-cohort-separated")) {
+                    var history = new RouteHistory(temp.Path, Pin, ShareRoute.Lan);
+                    history.Record(new RouteEstimate(10, 0.01, 100, 1, 1));
+                    history.Record(new RouteEstimate(20, 0.03, 300, 3, 1));
+                    history.Record(new RouteEstimate(35, 400, 1));
+                    var estimate = history.Estimate(new RouteEstimate(1, 50, 0));
+                    Check.Equal(2, estimate.Count, "two separated rows used");
+                    Check.False(estimate.CombinedRate, "separated majority selected");
+                    Check.Equal(15.0, estimate.Setup, "separated setup median");
+                    Check.True(Math.Abs(estimate.Preparation - 0.02) < 1e-9, "separated prep median");
+                    Check.Equal(200.0, estimate.Rate, "separated rate median");
+                    Check.Equal(2.0, estimate.Verification, "separated verification median");
+                    Check.Equal(3, estimate.Attempts, "all outcomes still count");
+                }
+                using (var temp = new TempDir("route-cohort-combined")) {
+                    var history = new RouteHistory(temp.Path, Pin, ShareRoute.Lan);
+                    history.Record(new RouteEstimate(10, 0.01, 100, 1, 1));
+                    history.Record(new RouteEstimate(30, 200, 1));
+                    history.Record(new RouteEstimate(40, 400, 1));
+                    var estimate = history.Estimate(new RouteEstimate(1, 50, 0));
+                    Check.Equal(2, estimate.Count, "two combined rows used");
+                    Check.True(estimate.CombinedRate, "combined majority selected");
+                    Check.Equal(35.0, estimate.Setup, "combined setup median");
+                    Check.Equal(300.0, estimate.Rate, "combined rate median");
+                    Check.Equal(0.0, estimate.Preparation, "separated prep not mixed into combined");
+                    Check.Equal(0.0, estimate.Verification, "separated verification not mixed into combined");
+                    Check.Equal(3, estimate.Attempts, "all outcomes still count in combined cohort");
+                }
+                using (var temp = new TempDir("route-cohort-tie")) {
+                    var history = new RouteHistory(temp.Path, Pin, ShareRoute.Lan);
+                    history.Record(new RouteEstimate(10, 0.01, 100, 1, 1));
+                    history.Record(new RouteEstimate(30, 200, 1));
+                    var estimate = history.Estimate(new RouteEstimate(1, 50, 0));
+                    Check.Equal(1, estimate.Count, "tie uses one separated row");
+                    Check.False(estimate.CombinedRate, "tie prefers separated");
+                    Check.Equal(10.0, estimate.Setup, "separated setup on tie");
+                    Check.True(Math.Abs(estimate.Preparation - 0.01) < 1e-9, "separated prep on tie");
+                    Check.Equal(100.0, estimate.Rate, "separated rate on tie");
+                    Check.Equal(1.0, estimate.Verification, "separated verification on tie");
+                    Check.Equal(2, estimate.Attempts, "all outcomes still count on tie");
+                }
+            });
+            suite.Add("ShareRoute histories isolate each route and never ingest the legacy pooled Direct history", delegate {
+                using (var temp = new TempDir("route-isolation")) {
+                    var initial = new RouteEstimate(17, 58, 0);
+                    var lan = new RouteHistory(temp.Path, Pin, ShareRoute.Lan);
+                    var android = new RouteHistory(temp.Path, Pin, ShareRoute.AndroidDirect);
+                    var windows = new RouteHistory(temp.Path, Pin, ShareRoute.WindowsDirect);
+                    var legacy = new RouteHistory(temp.Path, Pin, true);
+                    legacy.Record(new RouteEstimate(4, 20, 1));
+                    var legacyEstimate = legacy.Estimate(initial);
+                    Check.Equal(1, legacyEstimate.Count, "legacy pooled direct keeps working");
+                    Check.Equal(20.0, legacyEstimate.Rate, "legacy direct rate");
+                    Check.Equal(1, legacyEstimate.Attempts, "legacy direct attempt");
+                    var ignoredAndroid = android.Estimate(initial);
+                    var ignoredWindows = windows.Estimate(initial);
+                    Check.Equal(0, ignoredAndroid.Count, "AndroidDirect ignores pooled direct verified rows");
+                    Check.Equal(0, ignoredAndroid.Attempts, "AndroidDirect ignores pooled direct outcomes");
+                    Check.Equal(0, ignoredWindows.Count, "WindowsDirect ignores pooled direct verified rows");
+                    Check.Equal(0, ignoredWindows.Attempts, "WindowsDirect ignores pooled direct outcomes");
+                    Check.Equal(0, new RouteHistory(temp.Path, Pin, false).Estimate(initial).Count, "legacy LAN initially separate");
+                    lan.Record(new RouteEstimate(1, 50, 1));
+                    android.Record(new RouteEstimate(2, 40, 1));
+                    windows.Record(new RouteEstimate(3, 30, 1));
+                    var lanEstimate = lan.Estimate(initial);
+                    var androidEstimate = android.Estimate(initial);
+                    var windowsEstimate = windows.Estimate(initial);
+                    var legacyAgain = new RouteHistory(temp.Path, Pin, true).Estimate(initial);
+                    var legacyLan = new RouteHistory(temp.Path, Pin, false).Estimate(initial);
+                    Check.True(lanEstimate.Setup == 1.0 && lanEstimate.Rate == 50.0 && lanEstimate.Count == 1 && lanEstimate.Attempts == 1, "LAN isolated");
+                    Check.True(androidEstimate.Setup == 2.0 && androidEstimate.Rate == 40.0 && androidEstimate.Count == 1 && androidEstimate.Attempts == 1, "AndroidDirect isolated");
+                    Check.True(windowsEstimate.Setup == 3.0 && windowsEstimate.Rate == 30.0 && windowsEstimate.Count == 1 && windowsEstimate.Attempts == 1, "WindowsDirect isolated");
+                    Check.True(legacyAgain.Setup == 4.0 && legacyAgain.Rate == 20.0 && legacyAgain.Count == 1 && legacyAgain.Attempts == 1, "legacy pooled direct isolated");
+                    Check.True(legacyLan.Setup == 1.0 && legacyLan.Rate == 50.0 && legacyLan.Count == 1 && legacyLan.Attempts == 1, "bool false shares LAN");
+                    string[] files = Directory.GetFiles(temp.Path, "route-*.csv");
+                    Check.Equal(4, files.Length, "four independent history files");
+                    Check.True(files.Any(f => f.EndsWith("-lan.csv", StringComparison.Ordinal)), "LAN path label");
+                    Check.True(files.Any(f => f.EndsWith("-android-direct.csv", StringComparison.Ordinal)), "AndroidDirect path label");
+                    Check.True(files.Any(f => f.EndsWith("-windows-direct.csv", StringComparison.Ordinal)), "WindowsDirect path label");
+                    Check.True(files.Any(f => f.EndsWith("-direct.csv", StringComparison.Ordinal) &&
+                        !f.EndsWith("-android-direct.csv", StringComparison.Ordinal) &&
+                        !f.EndsWith("-windows-direct.csv", StringComparison.Ordinal)), "legacy direct path label");
+                    Check.False(files.Any(f => Path.GetFileName(f).IndexOf(Pin, StringComparison.OrdinalIgnoreCase) >= 0), "file names use hashed pin");
+                    windows.Forget();
+                    Check.False(File.Exists(files.Single(f => f.EndsWith("-windows-direct.csv", StringComparison.Ordinal))), "forgot WindowsDirect file");
+                    Check.Equal(0, windows.Estimate(initial).Count, "forgot WindowsDirect estimate");
+                    Check.Equal(1, android.Estimate(initial).Count, "AndroidDirect survives other forget");
+                    Check.Equal(1, legacy.Estimate(initial).Count, "legacy survives other forget");
+                    Check.Equal(3, Directory.GetFiles(temp.Path, "route-*.csv").Length, "only targeted route removed");
+                }
+            });
+            suite.Add("Route estimates take independent medians of recent verified components", delegate {
+                using (var temp = new TempDir("route-median")) {
+                    var history = new RouteHistory(temp.Path, Pin, ShareRoute.Lan);
+                    for (int i = 1; i <= 9; i++) history.Record(new RouteEstimate(i, i * 0.1, i * 10, i * 0.5, 1));
+                    var initial = new RouteEstimate(1, 50, 0);
+                    var estimate = new RouteHistory(temp.Path, Pin, ShareRoute.Lan).Estimate(initial);
+                    Check.Equal(7, estimate.Count, "latest seven verified");
+                    Check.Equal(6.0, estimate.Setup, "setup median");
+                    Check.True(Math.Abs(estimate.Preparation - 0.6) < 1e-9, "preparation median");
+                    Check.Equal(60.0, estimate.Rate, "payload rate median");
+                    Check.Equal(3.0, estimate.Verification, "verification median");
+                    Check.False(estimate.CombinedRate, "decomposed components preserved");
+                    Check.Equal(9, estimate.Attempts, "all nine verified sends are establishment attempts in the 100-outcome window");
+                    Check.Equal(0, estimate.Failures, "no failures");
+                    Check.False(estimate.ReliableSample, "nine attempts are below the 30-attempt gate");
+                    double expected = 6.0 + 0.6 * 10.0 + 10.0 / 60.0 + 3.0;
+                    Check.True(Math.Abs(estimate.Seconds(10000000) - expected) < 1e-6, "median success time");
+                    Check.Equal(estimate.Seconds(10000000), estimate.ExpectedSeconds(10000000, 99), "sparse returns success-only");
+                    string described = estimate.Describe(10000000);
+                    Check.Contains("7 verified sends", described, "verified count");
+                    Check.Contains("7 verified sends, 9 attempts, 0 failed", described, "seven-row median window and nine-attempt outcome window");
+                    Check.NotContains("%", described, "probability hidden below attempt gate");
+                    Check.NotContains("established", described, "reliability hidden below attempt gate");
+                }
+            });
+            suite.Add("Route reliability uses empirical probability, mean failure time, 30-attempt gate and one fallback", delegate {
+                var calibrated = new RouteEstimate(10, 0, 50, 0, 5, 40, 4, 3.0, true, false);
+                Check.Equal(30.0, calibrated.Seconds(1000000000), "success time");
+                Check.True(Math.Abs(calibrated.ExpectedSeconds(1000000000, 42) - 31.5) < 1e-9, "0.9 success plus 0.1 failure and fallback");
+                var reliableAll = new RouteEstimate(10, 0, 50, 0, 5, 40, 0, 0, true, false);
+                Check.Equal(30.0, reliableAll.ExpectedSeconds(1000000000, 42), "no failures means success-only");
+                var sparse = new RouteEstimate(10, 0, 50, 0, 5, 29, 4, 3.0, false, false);
+                Check.Equal(30.0, sparse.ExpectedSeconds(1000000000, 42), "sparse ignores failures and fallback");
+                var invalidReliable = new RouteEstimate(10, 0, 50, 0, 5, 29, 4, 3.0, true, false);
+                Check.Equal(double.PositiveInfinity, invalidReliable.ExpectedSeconds(1000000000, 42), "reliable requires 30 attempts");
+                Check.Equal(double.PositiveInfinity, calibrated.ExpectedSeconds(-1, 42), "negative bytes fail closed");
+                Check.Equal(double.PositiveInfinity, calibrated.ExpectedSeconds(1000000000, double.NaN), "NaN fallback fails closed");
+                Check.Equal(double.PositiveInfinity, calibrated.ExpectedSeconds(1000000000, double.PositiveInfinity), "infinite fallback fails closed");
+                Check.Equal(double.PositiveInfinity, calibrated.ExpectedSeconds(1000000000, -1), "negative fallback fails closed");
+                string sparseText = sparse.Describe(1000000000);
+                Check.NotContains("%", sparseText, "sparse probability hidden");
+                Check.NotContains("established", sparseText, "sparse reliability hidden");
+                Check.Contains("40 attempts, 4 failed", calibrated.Describe(1000000000), "reliable counts shown");
+                Check.Contains("established", calibrated.Describe(1000000000), "reliable probability shown");
+                using (var temp = new TempDir("route-reliability")) {
+                    var history = new RouteHistory(temp.Path, Pin, ShareRoute.Lan);
+                    var initial = new RouteEstimate(17, 58, 0);
+                    history.Record(new RouteEstimate(10, 0.01, 50, 1, 1));
+                    for (int i = 0; i < 29; i++) history.RecordFailure(2.0);
+                    var estimate = history.Estimate(initial);
+                    Check.Equal(1, estimate.Count, "verified count");
+                    Check.Equal(30, estimate.Attempts, "one verified success plus 29 failures");
+                    Check.Equal(29, estimate.Failures, "failures counted");
+                    Check.True(estimate.ReliableSample, "30 valid attempts with verified history");
+                    double expected = (1.0 / 30.0) * 41.0 + (29.0 / 30.0) * (2.0 + 40.0);
+                    Check.True(Math.Abs(estimate.ExpectedSeconds(1000000000, 40) - expected) < 1e-9, "empirical expected time");
+                    Check.Contains("1 verified send", estimate.Describe(1000000000), "single verified count");
+                    Check.Contains("30 attempts, 29 failed", estimate.Describe(1000000000), "history counts");
+                    Check.Contains("established", estimate.Describe(1000000000), "reliable probability");
+                    history.RecordEstablished();
+                    var afterEstablished = history.Estimate(initial);
+                    Check.Equal(1, afterEstablished.Count, "established success adds no verified throughput");
+                    Check.Equal(31, afterEstablished.Attempts, "established success counts as attempt");
+                    Check.Equal(29, afterEstablished.Failures, "failures unchanged");
+                    double expectedAfter = (2.0 / 31.0) * 41.0 + (29.0 / 31.0) * (2.0 + 40.0);
+                    Check.True(Math.Abs(afterEstablished.ExpectedSeconds(1000000000, 40) - expectedAfter) < 1e-9, "empirical p updated");
+                    var establishedOnly = new RouteHistory(temp.Path, Pin, ShareRoute.AndroidDirect);
+                    for (int i = 0; i < 30; i++) establishedOnly.RecordEstablished();
+                    var noVerifiedInitial = new RouteEstimate(17, 0.02, 58, 0.5, 0);
+                    var pending = establishedOnly.Estimate(noVerifiedInitial);
+                    Check.Equal(0, pending.Count, "no verified history yet");
+                    Check.Equal(30, pending.Attempts, "30 setup successes");
+                    Check.Equal(0, pending.Failures, "no failures");
+                    Check.False(pending.ReliableSample, "attempts alone are not a reliable sample");
+                    Check.Equal(pending.Seconds(1000000000), pending.ExpectedSeconds(1000000000, 100), "pending stays success-only");
+                    Check.Contains("initial estimate", pending.Describe(1000000000), "initial label retained");
+                    Check.Contains("30 attempts, 0 failed", pending.Describe(1000000000), "attempts shown on initial");
+                    Check.NotContains("established", pending.Describe(1000000000), "reliability hidden without verified history");
+                    establishedOnly.Record(new RouteEstimate(10, 0, 50, 0, 1));
+                    var ready = establishedOnly.Estimate(initial);
+                    Check.Equal(1, ready.Count, "verified history arrives");
+                    Check.Equal(31, ready.Attempts, "established outcomes plus verified send");
+                    Check.Equal(0, ready.Failures, "no failures");
+                    Check.True(ready.ReliableSample, "30+ attempts and verified history");
+                    Check.Equal(30.0, ready.ExpectedSeconds(1000000000, 40), "reliable all-success stays success-only");
+                }
+            });
+            suite.Add("Route history ignores invalid inputs, bounds outcomes to 100 and expires old rows", delegate {
+                using (var temp = new TempDir("route-bounds")) {
+                    var initial = new RouteEstimate(17, 58, 0);
+                    var history = new RouteHistory(temp.Path, Pin, ShareRoute.WindowsDirect);
+                    Check.True(history.Estimate(null) == null, "null initial fails closed");
+                    Check.Equal(double.PositiveInfinity, new RouteEstimate(1, double.NaN, 0).Seconds(10), "invalid setup fails closed");
+                    Check.Equal(double.PositiveInfinity, new RouteEstimate(1, 50, 0).Seconds(-1), "negative bytes fail closed");
+                    Check.Equal(double.PositiveInfinity, new RouteEstimate(1, -0.1, 50, 0, 0).Seconds(10), "negative prep fails closed");
+                    Check.Equal(double.PositiveInfinity, new RouteEstimate(1, 0.1, 50, -1, 0).Seconds(10), "negative verification fails closed");
+                    Check.Equal(double.PositiveInfinity, new RouteEstimate(1, 50, 0).ExpectedSeconds(10, double.NaN), "sparse invalid fallback still fails closed");
+                    history.Record(null);
+                    history.Record(new RouteEstimate(1, double.NaN, 1));
+                    history.Record(new RouteEstimate(-1, 50, 1));
+                    history.Record(new RouteEstimate(1, 0.1, 50, -1, 1));
+                    history.RecordFailure(double.NaN);
+                    history.RecordFailure(double.PositiveInfinity);
+                    history.RecordFailure(-0.1);
+                    history.RecordFailure(86401);
+                    var empty = history.Estimate(initial);
+                    Check.Equal(0, empty.Count, "invalid records add no verified rows");
+                    Check.Equal(0, empty.Attempts, "invalid records add no outcomes");
+                    history.Record(new RouteEstimate(10, 0, 50, 0, 1));
+                    for (int i = 0; i < 100; i++) history.RecordFailure(2.0);
+                    var bounded = history.Estimate(initial);
+                    Check.Equal(1, bounded.Count, "verified history is independent of outcome cap");
+                    Check.Equal(100, bounded.Attempts, "establishment outcomes capped at 100");
+                    Check.Equal(100, bounded.Failures, "oldest success outcome aged out of bounded outcomes");
+                    Check.True(bounded.ReliableSample, "bounded valid outcomes plus verified history");
+                    Check.True(Math.Abs(bounded.ExpectedSeconds(1000000000, 40) - 42.0) < 1e-9, "all-failure bounded expectation");
+                    string file = Directory.GetFiles(temp.Path, "route-*-windows-direct.csv").Single();
+                    string expired = DateTime.UtcNow.AddDays(-31).Ticks.ToString(CultureInfo.InvariantCulture);
+                    string fresh = DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
+                    File.AppendAllText(file, "E," + expired + ",1,0\nE," + expired + ",0,1\nE," + fresh + ",2,0\nE," + fresh + ",0,NaN\n");
+                    var afterBadRows = history.Estimate(initial);
+                    Check.Equal(1, afterBadRows.Count, "bad rows do not change verified history");
+                    Check.Equal(100, afterBadRows.Attempts, "expired and malformed outcomes ignored");
+                    Check.Equal(100, afterBadRows.Failures, "expired and malformed failures ignored");
+                }
+            });
+            suite.Add("Timing observation rejects invalid or inconsistent events and Authenticated fails closed", delegate {
+                var duplicate = new SendObservation();
+                duplicate.Observe(new EngineEvent { Kind = EngineEventKind.Authenticated }, 1);
+                duplicate.Observe(new EngineEvent { Kind = EngineEventKind.Authenticated }, 2);
+                Check.True(duplicate.Authenticated, "first successful authentication survives invalid duplicate marker");
+                var nonFinite = new SendObservation();
+                nonFinite.Observe(new EngineEvent { Kind = EngineEventKind.Authenticated }, double.NaN);
+                Check.False(nonFinite.Authenticated, "non-finite authentication invalid");
+                var skipped = new SendObservation();
+                skipped.Observe(new EngineEvent { Kind = EngineEventKind.Authenticated }, 1);
+                skipped.Observe(new EngineEvent { Kind = EngineEventKind.FileSkipped }, 2);
+                Check.True(skipped.Authenticated, "post-auth skipped file keeps successful authentication");
+                var badThroughput = new SendObservation();
+                badThroughput.Observe(new EngineEvent { Kind = EngineEventKind.Authenticated }, 1);
+                badThroughput.Observe(new EngineEvent { Kind = EngineEventKind.WaitingForReceiver }, 2);
+                badThroughput.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 0, TotalBytes = 100000000 }, 3);
+                badThroughput.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 60000000, TotalBytes = 100000000 }, 4);
+                badThroughput.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 50000000, TotalBytes = 100000000 }, 5);
+                Check.True(badThroughput.Authenticated, "invalid throughput keeps successful authentication");
+                var zeroPayload = new SendObservation();
+                zeroPayload.Observe(new EngineEvent { Kind = EngineEventKind.Authenticated }, 1);
+                zeroPayload.Observe(new EngineEvent { Kind = EngineEventKind.WaitingForReceiver }, 2);
+                zeroPayload.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 0, TotalBytes = 100000000 }, 3);
+                zeroPayload.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 50000000, TotalBytes = 100000000 }, 3);
+                zeroPayload.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 100000000, TotalBytes = 100000000 }, 4);
+                zeroPayload.Observe(new EngineEvent { Kind = EngineEventKind.TransferComplete }, 4.5);
+                zeroPayload.Observe(new EngineEvent { Kind = EngineEventKind.FileSaved, Bytes = 100000000 }, 5);
+                Check.True(zeroPayload.Finish(5, 0, true) == null, "zero-duration payload sample rejected");
+                var backwards = new SendObservation();
+                backwards.Observe(new EngineEvent { Kind = EngineEventKind.Authenticated }, 1);
+                backwards.Observe(new EngineEvent { Kind = EngineEventKind.WaitingForReceiver }, 2);
+                backwards.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 0, TotalBytes = 100000000 }, 3);
+                backwards.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 40000000, TotalBytes = 100000000 }, 4);
+                backwards.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 80000000, TotalBytes = 100000000 }, 3.5);
+                backwards.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 100000000, TotalBytes = 100000000 }, 5);
+                backwards.Observe(new EngineEvent { Kind = EngineEventKind.TransferComplete }, 5.5);
+                backwards.Observe(new EngineEvent { Kind = EngineEventKind.FileSaved, Bytes = 100000000 }, 6);
+                Check.True(backwards.Finish(6, 0, true) == null, "backwards progress time rejected");
+            });
             RegisterProgress(suite);
             RegisterPairing(suite);
             RegisterDevices(suite);
@@ -200,6 +849,273 @@ namespace FastShare.Windows.Tests
             });
             RegisterQrBitmap(suite);
             RegisterOfflineWifi(suite);
+            RegisterDirectReuse(suite);
+        }
+
+        private static void RegisterDirectReuse(TestSuite suite)
+        {
+            const string R1 = "1111111111111111111111111111111111111111111111111111111111111111.fsreceipt";
+            const string R2 = "2222222222222222222222222222222222222222222222222222222222222222.fsreceipt";
+
+            suite.Add("Direct reuse arguments: second file plus --direct-reuse alongside --direct-stream before --", delegate {
+                using (var temp = new TempDir("direct-reuse-args")) {
+                    var paths = new EnginePaths(Path.Combine(temp.Path, "profile"));
+                    string engine = RequireEngine();
+                    string first = Path.Combine(temp.Path, "one.bin");
+                    string second = Path.Combine(temp.Path, "two.bin");
+                    File.WriteAllText(first, "one");
+                    File.WriteAllText(second, "two");
+                    var pair = new TransferRequest { Kind = OperationKind.Send, Transport = TransportKind.Wifi,
+                        LocalIp = "192.168.49.6", PeerIp = "192.168.49.1", Port = 45000, PeerPin = Pin,
+                        Offline = true, OfflinePrefix = 24, DirectStream = true, FilePath = first, ExtraFiles = new string[] { second } };
+                    string[] args = FtxCommandBuilder.BuildSend(pair.Clone(), paths, engine).Arguments;
+                    int stream = Array.IndexOf(args, "--direct-stream");
+                    int reuse = Array.IndexOf(args, "--direct-reuse");
+                    int dash = Array.IndexOf(args, "--");
+                    Check.True(stream >= 0 && reuse == stream + 1, "reuse flag sits alongside direct-stream");
+                    Check.True(reuse < dash, "direct reuse flag is before the positional separator");
+                    Check.Equal(first, args[dash + 1], "first positional file");
+                    Check.Equal(second, args[dash + 2], "second positional file");
+                    Check.Equal(dash + 3, args.Length, "exactly two positional files");
+                    Check.False(args.Contains("--folder") || args.Contains("--measure"), "no folder or profiling flags");
+
+                    pair.ExtraFiles = null;
+                    string[] single = FtxCommandBuilder.BuildSend(pair.Clone(), paths, engine).Arguments;
+                    Check.True(single.Contains("--direct-stream") && !single.Contains("--direct-reuse"), "single Direct unchanged");
+                    Check.Equal(first, single[single.Length - 1], "single positional file unchanged");
+
+                    var normal = pair.Clone();
+                    normal.Offline = false; normal.OfflinePrefix = 0; normal.DirectStream = false; normal.ExtraFiles = new string[] { second };
+                    string[] lan = FtxCommandBuilder.BuildSend(normal, paths, engine).Arguments;
+                    Check.False(lan.Contains("--direct-stream") || lan.Contains("--direct-reuse"), "normal multi-file send unchanged");
+                    Check.Equal(second, lan[lan.Length - 1], "normal multi-file second positional");
+
+                    pair.DirectStream = true; pair.ExtraFiles = new string[] { second, Path.Combine(temp.Path, "three.bin") };
+                    File.WriteAllText(pair.ExtraFiles[1], "three");
+                    Check.Throws<ArgumentException>(() => FtxCommandBuilder.BuildSend(pair, paths, engine), "Direct rejects a third file");
+                }
+            });
+
+            suite.Add("Direct two-file selection validates both local files, 1..100GB each and revalidates after review", delegate {
+                using (var temp = new TempDir("direct-reuse-validate")) {
+                    string one = Path.Combine(temp.Path, "one.bin");
+                    string two = Path.Combine(temp.Path, "two.bin");
+                    File.WriteAllBytes(one, new byte[1024]);
+                    File.WriteAllBytes(two, new byte[2048]);
+                    string[] files; long[] lengths; string error;
+                    Check.True(DirectSend.TryValidateDirectFiles(one, new string[] { two }, out files, out lengths, out error), "pair valid: " + error);
+                    Check.True(files.Length == 2 && files[0] == one && files[1] == two, "both normalized paths returned");
+                    Check.True(lengths[0] == 1024 && lengths[1] == 2048, "both exact sizes returned");
+                    Check.True(DirectSend.TryValidateDirectFiles(one, null, out files, out lengths, out error) && files.Length == 1, "single valid");
+                    Check.False(DirectSend.TryValidateDirectFiles(one, new string[] { two, one }, out files, out lengths, out error), "more than one extra refused");
+                    string folder = Path.Combine(temp.Path, "folder");
+                    Directory.CreateDirectory(folder);
+                    Check.False(DirectSend.TryValidateDirectFiles(folder, new string[] { two }, out files, out lengths, out error), "folder as first refused");
+                    Check.False(DirectSend.TryValidateDirectFiles(one, new string[] { folder }, out files, out lengths, out error), "folder as second refused");
+                    string zero = Path.Combine(temp.Path, "empty.bin");
+                    File.WriteAllBytes(zero, new byte[0]);
+                    Check.False(DirectSend.TryValidateDirectFiles(one, new string[] { zero }, out files, out lengths, out error), "zero-byte second refused");
+                    Check.Contains("1 byte and 100 GB", error, "size error explains both limits");
+                    string large = Path.Combine(temp.Path, "large.bin");
+                    using (FileStream sparse = File.Create(large)) sparse.SetLength(100000000001L);
+                    Check.False(DirectSend.TryValidateDirectFiles(one, new string[] { large }, out files, out lengths, out error), "over 100 GB refused");
+                    string sub = Path.Combine(temp.Path, "sub");
+                    Directory.CreateDirectory(sub);
+                    string duplicate = Path.Combine(sub, "two.bin");
+                    File.WriteAllBytes(duplicate, new byte[8]);
+                    Check.False(DirectSend.TryValidateDirectFiles(two, new string[] { duplicate }, out files, out lengths, out error), "duplicate leaf names refused");
+                    Check.False(DirectSend.TryValidateDirectFiles(one, new string[] { one }, out files, out lengths, out error), "same file twice refused");
+                    Check.True(DirectSend.TryRevalidateDirectFiles(one, new string[] { two }, new long[] { 1024, 2048 }, out files, out lengths, out error), "unchanged revalidation");
+                    File.AppendAllText(two, "changed");
+                    Check.False(DirectSend.TryRevalidateDirectFiles(one, new string[] { two }, new long[] { 1024, 2048 }, out files, out lengths, out error), "changed size refused");
+                    Check.Contains("changed after review", error, "revalidation error");
+                    File.Delete(one);
+                    Check.False(DirectSend.TryValidateDirectFiles(one, new string[] { two }, out files, out lengths, out error), "deleted file refused");
+                }
+            });
+
+            suite.Add("FTX_REUSED parser: strict lowercase marker, reset second-stage state and distinct receipts", delegate {
+                var parser = new EngineOutputParser();
+                parser.ParseLine("FTX_RECEIPT " + R1);
+                parser.ParseLine("FTX_PROGRESS 500 1000");
+                parser.ParseLine("transfer " + new string('a', 32) + " complete");
+                parser.ParseLine("C:\\in\\one.bin -> C:\\out\\one.bin (1000 bytes, saved)");
+                Check.True(parser.TransferCompleteSeen && parser.Files.Count == 1 && parser.SignedReceipt == R1, "first transfer seen");
+                foreach (string bad in new string[] {
+                    "FTX_REUSED " + R1.ToUpperInvariant(), "FTX_REUSED " + new string('1', 63) + ".fsreceipt",
+                    "FTX_REUSED " + R1 + " extra", "FTX_REUSED " + R1.Replace(".fsreceipt", ".FSRECEIPT"),
+                    "FTX_REUSED  " + R1, "ftx_reused " + R1, "FTX_REUSED " + R1.Replace("1111", "zzzz") })
+                {
+                    Check.True(parser.ParseLine(bad) == null, "malformed marker ignored: " + bad);
+                }
+                Check.False(parser.ReusedSeen, "malformed markers do not set reuse");
+                EngineEvent marker = parser.ParseLine("FTX_REUSED " + R1);
+                Check.True(marker != null && marker.Kind == EngineEventKind.Reused && marker.Text == R1, "strict marker event");
+                Check.True(parser.ReusedSeen && parser.ReusedReceipt == R1 && parser.PairFirstVerified, "first verified by matching marker");
+                Check.True(parser.LastProgressDone == 0 && parser.LastPreparingDone == 0 && !parser.TransferCompleteSeen && parser.Files.Count == 0 && parser.SignedReceipt == null,
+                    "second transfer starts with clean parser state");
+                parser.ParseLine("FTX_PREPARING 0 2000");
+                parser.ParseLine("FTX_PROGRESS 0 2000");
+                parser.ParseLine("FTX_RECEIPT " + R2);
+                Check.False(parser.PairSecondVerified, "receipt alone is not verified second transfer");
+                parser.ParseLine("transfer " + new string('b', 32) + " complete");
+                parser.ParseLine("key-exchange X25519MLKEM768");
+                parser.ParseLine("file-sha256 " + new string('c', 64));
+                parser.ParseLine("C:\\in\\two.bin -> C:\\out\\two.bin (2000 bytes, saved)");
+                Check.True(parser.PairSecondVerified, "complete pair verified");
+                Check.True(parser.FirstSignedReceipt == R1 && parser.SignedReceipt == R2 && parser.Files.Count == 1 && parser.Receipt != null,
+                    "distinct receipts and only second file result retained");
+            });
+
+            suite.Add("FTX_REUSED parser rejects missing, mismatched, duplicate and same receipts", delegate {
+                var missing = new EngineOutputParser();
+                missing.ParseLine("FTX_RECEIPT " + R1);
+                missing.ParseLine("FTX_RECEIPT " + R2);
+                missing.ParseLine("transfer " + new string('a', 32) + " complete");
+                Check.False(missing.ReusedSeen || missing.PairSecondVerified, "missing marker never verifies pair");
+
+                var same = new EngineOutputParser();
+                same.ParseLine("FTX_RECEIPT " + R1);
+                Check.True(same.ParseLine("FTX_REUSED " + R1) != null, "first marker accepted");
+                same.ParseLine("FTX_RECEIPT " + R1);
+                same.ParseLine("transfer " + new string('a', 32) + " complete");
+                Check.False(same.PairSecondVerified, "identical receipts rejected");
+                Check.Contains("same signed receipt", same.PairProtocolError, "same receipt reason");
+
+                var mismatch = new EngineOutputParser();
+                mismatch.ParseLine("FTX_RECEIPT " + R1);
+                Check.True(mismatch.ParseLine("FTX_REUSED " + R2) != null, "mismatch marker still resets UI");
+                Check.False(mismatch.PairFirstVerified || mismatch.PairSecondVerified, "marker must match first receipt");
+                Check.Contains("does not match", mismatch.PairProtocolError, "mismatch reason");
+
+                var early = new EngineOutputParser();
+                early.ParseLine("FTX_REUSED " + R1);
+                Check.False(early.PairFirstVerified, "marker before first receipt cannot verify");
+                Check.Contains("before the first", early.PairProtocolError, "early marker reason");
+
+                var duplicate = new EngineOutputParser();
+                duplicate.ParseLine("FTX_RECEIPT " + R1);
+                duplicate.ParseLine("FTX_REUSED " + R1);
+                Check.True(duplicate.ParseLine("FTX_REUSED " + R1) == null, "duplicate marker is not emitted");
+                Check.Contains("more than one reuse marker", duplicate.PairProtocolError, "duplicate marker reason");
+            });
+
+            suite.Add("Direct pair outcome requires marker and distinct receipts and keeps first verified on second failure", delegate {
+                var good = new EngineOutputParser();
+                good.ParseLine("FTX_RECEIPT " + R1);
+                good.ParseLine("FTX_REUSED " + R1);
+                good.ParseLine("FTX_RECEIPT " + R2);
+                good.ParseLine("transfer " + new string('b', 32) + " complete");
+                var ok = EngineActions.InterpretDirectPairOutcome(new ProcessOutcome { Started = true, ExitCode = 0 }, good,
+                    "C:\\in\\one.bin", "C:\\in\\two.bin", 1000000, 2000000);
+                Check.Equal(StatusKind.Success, ok.Kind, "verified pair success");
+                Check.Contains("Verified", ok.Title, "verified title");
+                Check.Contains("one.bin", ok.Detail, "first name in success");
+                Check.Contains("two.bin", ok.Detail, "second name in success");
+                Check.Contains(R1, ok.Detail, "first receipt displayed");
+                Check.Contains(R2, ok.Detail, "second receipt displayed");
+
+                var firstOnly = new EngineOutputParser();
+                firstOnly.ParseLine("FTX_RECEIPT " + R1);
+                firstOnly.ParseLine("FTX_REUSED " + R1);
+                var failed = EngineActions.InterpretDirectPairOutcome(new ProcessOutcome { Started = true, ExitCode = 3, DiagnosticSummary = "connection reset" }, firstOnly,
+                    "C:\\in\\one.bin", "C:\\in\\two.bin", 1000000, 2000000);
+                Check.Equal(StatusKind.Error, failed.Kind, "second failure is an error");
+                Check.Contains("First file verified", failed.Detail, "first verified stays displayed on second failure");
+                Check.Contains("one.bin", failed.Detail, "verified first name");
+                Check.Contains(R1, failed.Detail, "verified first receipt");
+                Check.Contains("First file verified", failed.Title, "title names verified first");
+
+                var noComplete = new EngineOutputParser();
+                noComplete.ParseLine("FTX_RECEIPT " + R1);
+                noComplete.ParseLine("FTX_REUSED " + R1);
+                noComplete.ParseLine("FTX_RECEIPT " + R2);
+                var unconfirmed = EngineActions.InterpretDirectPairOutcome(new ProcessOutcome { Started = true, ExitCode = 0 }, noComplete,
+                    "C:\\in\\one.bin", "C:\\in\\two.bin", 1000000, 2000000);
+                Check.Equal(StatusKind.Error, unconfirmed.Kind, "missing completion not successful");
+                Check.Contains("First file verified", unconfirmed.Detail, "first verified with missing second completion");
+
+                var same = new EngineOutputParser();
+                same.ParseLine("FTX_RECEIPT " + R1);
+                same.ParseLine("FTX_REUSED " + R1);
+                same.ParseLine("FTX_RECEIPT " + R1);
+                same.ParseLine("transfer " + new string('b', 32) + " complete");
+                var sameResult = EngineActions.InterpretDirectPairOutcome(new ProcessOutcome { Started = true, ExitCode = 0 }, same,
+                    "C:\\in\\one.bin", "C:\\in\\two.bin", 1000000, 2000000);
+                Check.Equal(StatusKind.Error, sameResult.Kind, "same receipt not success");
+                Check.Contains("same signed receipt", sameResult.Detail, "same receipt explained");
+                Check.Contains("First file verified", sameResult.Detail, "first still verified for same receipt failure");
+
+                var missing = new EngineOutputParser();
+                missing.ParseLine("FTX_RECEIPT " + R1);
+                missing.ParseLine("FTX_RECEIPT " + R2);
+                missing.ParseLine("transfer " + new string('b', 32) + " complete");
+                var missingResult = EngineActions.InterpretDirectPairOutcome(new ProcessOutcome { Started = true, ExitCode = 0 }, missing,
+                    "C:\\in\\one.bin", "C:\\in\\two.bin", 1000000, 2000000);
+                Check.Equal(StatusKind.Error, missingResult.Kind, "missing marker not success");
+                Check.Contains("First file verified", missingResult.Detail, "first receipt still displayed without marker");
+                Check.Contains("reuse marker", missingResult.Detail, "missing marker reason reported");
+
+                var early = new EngineOutputParser();
+                early.ParseLine("FTX_PROGRESS 0 1000");
+                var firstFail = EngineActions.InterpretDirectPairOutcome(new ProcessOutcome { Started = true, ExitCode = 3, DiagnosticSummary = "connection reset" }, early,
+                    "C:\\in\\one.bin", "C:\\in\\two.bin", 1000000, 2000000);
+                Check.Equal(StatusKind.Error, firstFail.Kind, "first failure error");
+                Check.NotContains("First file verified", firstFail.Detail, "failure before any receipt does not claim first verified");
+
+                var cancelled = new EngineOutputParser();
+                cancelled.ParseLine("FTX_RECEIPT " + R1);
+                cancelled.ParseLine("FTX_REUSED " + R1);
+                var stopped = EngineActions.InterpretDirectPairOutcome(new ProcessOutcome { Started = true, WasCancelled = true }, cancelled,
+                    "C:\\in\\one.bin", "C:\\in\\two.bin", 1000000, 2000000);
+                Check.Equal(StatusKind.Warning, stopped.Kind, "stop after first is warning");
+                Check.Contains("First file verified", stopped.Detail, "cancelled second still shows verified first");
+            });
+
+            suite.Add("Direct timing marker resets second stage and CSV logs second file only", delegate {
+                var timing = new DirectSend.Timing();
+                timing.Observe(new EngineEvent { Kind = EngineEventKind.Preparing, Bytes = 0, TotalBytes = 1000000 }, 0.10);
+                timing.Observe(new EngineEvent { Kind = EngineEventKind.Preparing, Bytes = 1000000, TotalBytes = 1000000 }, 0.12);
+                timing.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 0, TotalBytes = 1000000 }, 0.20);
+                timing.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 500000, TotalBytes = 1000000 }, 0.70);
+                Check.True(timing.Rate > 0, "first stage had a rate");
+                timing.MarkReused(2.0);
+                Check.True(timing.Reused && Math.Abs(timing.MarkerSeconds - 2.0) < 1e-9 && timing.Rate == 0, "marker resets rate and records stopwatch seconds");
+                timing.Observe(new EngineEvent { Kind = EngineEventKind.Preparing, Bytes = 0, TotalBytes = 2000000 }, 2.15);
+                timing.Observe(new EngineEvent { Kind = EngineEventKind.Preparing, Bytes = 2000000, TotalBytes = 2000000 }, 2.16);
+                timing.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 0, TotalBytes = 2000000 }, 2.20);
+                timing.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 1000000, TotalBytes = 2000000 }, 2.70);
+                timing.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 1500000, TotalBytes = 2000000 }, 3.20);
+                Check.True(Math.Abs(timing.MarkerToPreparationSeconds - 0.15) < 1e-6, "time from marker to second preparation");
+                Check.True(Math.Abs(timing.Rate - 1.5) < 1e-6, "second progress MB/s only");
+                string fields = timing.Fields(1.5);
+                string[] parts = fields.Split(',');
+                Check.Equal(8, parts.Length, "six original fields plus marker and marker-to-preparation");
+                Check.Equal("0.010000", parts[0], "second prep duration");
+                Check.Equal("2.000000", parts[6], "marker stopwatch seconds in fields");
+                Check.Equal("0.150000", parts[7], "marker-to-second-preparation seconds in fields");
+
+                using (var temp = new TempDir("direct-reuse-csv")) {
+                    DirectSend.Record(2000000, 1.5, timing, temp.Path);
+                    string log = Path.Combine(temp.Path, "direct-send-times.csv");
+                    Check.True(File.Exists(log), "CSV written in requested directory");
+                    string[] lines = File.ReadAllLines(log);
+                    Check.Equal(1, lines.Length, "one second-only row");
+                    string[] columns = lines[0].Split(',');
+                    Check.Equal(12, columns.Length, "CSV includes marker timing columns");
+                    Check.Equal("2000000", columns[1], "second file bytes only");
+                    Check.Equal("1.500000", columns[2], "second verified seconds");
+                    Check.Equal("1.333", columns[3], "second verified MB/s");
+                    Check.Equal("2.000000", columns[10], "marker stopwatch CSV column");
+                    Check.Equal("0.150000", columns[11], "marker-to-prep CSV column");
+                }
+
+                var single = new DirectSend.Timing();
+                single.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 0, TotalBytes = 1000000 }, 1.0);
+                single.Observe(new EngineEvent { Kind = EngineEventKind.Progress, Bytes = 500000, TotalBytes = 1000000 }, 1.5);
+                Check.Equal(6, single.Fields(2.0).Split(',').Length, "single timing CSV field count unchanged");
+                Check.True(Math.Abs(single.Rate - 1.0) < 1e-6, "single Timing rate unchanged");
+            });
         }
 
         private static string SelfExe()
@@ -503,6 +1419,33 @@ namespace FastShare.Windows.Tests
                 tracker.Observe(3_000_000, total, 9.5);
                 Near(4_000_000.0, tracker.RateBytesPerSecond, 1.0, "fresh rate after counter reset");
             });
+        }
+
+        private static WindowsAssociationSnapshot AssociationSnapshot(WindowsAssociationQueryStatus status,
+            int connected, bool valid, string token, Guid interfaceGuid)
+        {
+            return new WindowsAssociationSnapshot { Status = status, ConnectedStationCount = connected,
+                ValidInfrastructureState = valid, OpaqueAssociationToken = token, InterfaceGuid = interfaceGuid };
+        }
+
+        private sealed class PinnedAssociationProbe : IWindowsAssociationSnapshotSource, IWindowsAssociationPinnedSource
+        {
+            public WindowsAssociationSnapshot Next;
+            public WindowsAssociationSnapshot StationNext;
+            public WindowsAssociationSnapshot PinnedNext;
+            public int CaptureCalls;
+            public int StationCalls;
+            public int PinnedCalls;
+            public Guid LastPinned;
+            public WindowsAssociationSnapshot Capture() { CaptureCalls++; return Next; }
+            public WindowsAssociationSnapshot CaptureStation() { StationCalls++; return StationNext; }
+            public WindowsAssociationSnapshot CapturePinned(Guid interfaceGuid)
+            {
+                PinnedCalls++;
+                LastPinned = interfaceGuid;
+                return PinnedNext;
+            }
+            public void Dispose() { }
         }
 
         private sealed class PhaseProgressTrackerProbe

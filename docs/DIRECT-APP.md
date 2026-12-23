@@ -1,5 +1,7 @@
 # Wi-Fi Direct in regular FastShare
 
+> **Using the current source build?** On Windows, open **More options → Send via Wi-Fi Direct**. Android hosts by default. Windows hosting requires an existing Windows association and explicit selection in the Direct dialog. The instructions below describe the single-file preview. For two separately approved files, see [reuse one Direct connection](../README.md#send-two-files-over-one-direct-connection-development-builds). For the simpler shared Wi-Fi flow, see [Quick start](../README.md#quick-start).
+
 The preview supports one Windows-to-Android file per approval. Both devices need their usual Wi-Fi connection. Save the FastShare peer on each device. FastShare can request Windows pairing when you choose a nearby phone. A FastShare identity and a Windows Wi-Fi Direct association are separate. No lab, USB supervisor or debug service is required. LAN, USB, folders and any-trusted receiving remain available through their existing controls.
 
 1. Select **Receive → Wi-Fi** on Android 15 or later. Choose the saved PC, tap **Receive via Wi-Fi Direct** and review the request. Grant required permissions locally if desired, then review again. For a 5 GHz-only run, check **Require 5 GHz for this transfer** before selecting **Start receiving**. FastShare creates a temporary group, shows its frequency in MHz and stops if the group leaves 5 GHz. A new temporary group may require fresh OS pairing. Leaving the box unchecked keeps Android’s automatic band selection.

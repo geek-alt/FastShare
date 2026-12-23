@@ -65,4 +65,36 @@ public class DirectReceiveTest {
             assertTrue(DirectReceive.accepts(1, size, true));
         assertFalse(DirectReceive.accepts(1, 100000000001L, true));
     }
+
+    @Test public void diagnosticOwnerFrequencyIsFixedAndLabelMatchesConstant() {
+        assertEquals(5745, DirectReceive.DIAGNOSTIC_OWNER_FREQUENCY_MHZ);
+        assertTrue(DirectReceive.isFiveGHz(DirectReceive.DIAGNOSTIC_OWNER_FREQUENCY_MHZ));
+        assertEquals("Diagnostic: host Direct at 5745 MHz", DirectReceive.diagnosticOwnerFrequencyLabel());
+    }
+
+    @Test public void diagnosticOwnerOptionRequiresFiveGhzOwnerAndExcludesAlternatives() {
+        assertTrue(DirectReceive.diagnosticOwnerSelected(true, false, false, true));
+        assertFalse(DirectReceive.diagnosticOwnerSelected(false, false, false, true)); // fiveOnly required
+        assertFalse(DirectReceive.diagnosticOwnerSelected(true, false, false, false)); // default off
+        assertFalse(DirectReceive.diagnosticOwnerSelected(true, true, false, true)); // same as current channel
+        assertFalse(DirectReceive.diagnosticOwnerSelected(true, false, true, true)); // Windows client join
+        assertFalse(DirectReceive.diagnosticOwnerSelected(true, true, true, true));
+    }
+
+    @Test public void diagnosticOwnerFrequencyMustBeListedByOwnerChannels() {
+        assertTrue(DirectReceive.ownerChannelAvailable(java.util.Arrays.asList(5180, 5745, 5825), 5745));
+        assertFalse(DirectReceive.ownerChannelAvailable(java.util.Arrays.asList(5180, 5825), 5745));
+        assertFalse(DirectReceive.ownerChannelAvailable(java.util.Arrays.asList(5745), 5180));
+        assertFalse(DirectReceive.ownerChannelAvailable(java.util.Arrays.asList(5745), 0));
+        assertFalse(DirectReceive.ownerChannelAvailable(null, 5745));
+        assertFalse(DirectReceive.ownerChannelAvailable(java.util.Collections.<Integer>emptyList(), 5745));
+    }
+
+    @Test public void diagnosticOwnerVerifiesActualFrequencyNotInfrastructure() {
+        assertTrue(DirectReceive.matchesRequestedFrequency(false, 0, 2412));
+        assertTrue(DirectReceive.matchesRequestedFrequency(true, 5745, 5745));
+        assertFalse(DirectReceive.matchesRequestedFrequency(true, 5745, 5180));
+        assertFalse(DirectReceive.matchesRequestedFrequency(true, 5745, 0));
+        assertFalse(DirectReceive.matchesRequestedFrequency(true, 0, 5745));
+    }
 }

@@ -20,15 +20,19 @@
   <a href="docs/DEVELOPMENT-0.6.md#independent-receipt-verification">Verify a receipt</a>
 </p>
 
-**New in the [0.6.1-dev preview](#061-development-preview):** [Wi-Fi Direct for Windows → Android](#wi-fi-direct-windows-to-android) reached **59.22 MB/s** during a verified 1 GB transfer. [Compare the three test runs](#wi-fi-direct-results).
+## In the current source build
+
+On Android, tap **Ready for files · 10 min** once. Drop files on Windows, click **Send to [phone name]**, then tap **Accept** on the phone. Keep both devices on the same Wi-Fi and FastShare open on Android. [Set up a saved device](#quick-start).
+
+The [source build](#build-from-source) includes the refreshed sharing screens, repeat receiving, route estimates for both Direct hosts and [two files on one Direct connection](#send-two-files-over-one-direct-connection-development-builds). The downloadable 0.6.1 preview predates these changes.
 
 ## 0.6.1 development preview
 
 [Release notes](https://github.com/geek-alt/FastShare/releases/tag/v0.6.1-dev) · [Android APK](https://github.com/geek-alt/FastShare/releases/download/v0.6.1-dev/FastShare-Android-0.6.1-dev.apk) · [Windows x64 ZIP](https://github.com/geek-alt/FastShare/releases/download/v0.6.1-dev/FastShare-Windows-0.6.1-dev.zip) · [Checksums](https://github.com/geek-alt/FastShare/releases/download/v0.6.1-dev/SHA256SUMS.txt)
 
-- **Choose fastest on Windows.** Compare expected completion times for local Wi-Fi and Wi-Fi Direct using the file size and recent verified sends. [How selection works](#choose-fastest-on-windows).
+- **Choose fastest on Windows.** Compare estimated completion times for local Wi-Fi and Android-hosted Wi-Fi Direct. [Preview selection rules](docs/PREVIEW-0.6.1.md#what-the-estimates-mean).
 - **Send folders directly.** FastShare preserves nested paths and verifies each file with SHA-256. Supported selections need no temporary ZIP. Use ZIP for empty directories or providers that cannot reopen files.
-- **Receive from any trusted device.** Open a ten-minute nearby session. The app identifies the sender by its saved key and asks before accepting each transfer.
+- **Receive from any trusted device.** The 0.6.1 preview allows one approved transfer from a saved device during a ten-minute listening window.
 - **Export a signed receipt.** When both devices support it, they sign the file list and completion record. Check a receipt offline with the Windows CLI or the [standalone Python verifier](tools/verify_receipt.py).
 - **Transfer in process on Windows.** The x64 app uses a native DLL for ordinary transfers. Keep all three binaries together when extracting the ZIP.
 
@@ -48,6 +52,16 @@ This is a test build. **[0.4.0 remains the stable release](https://github.com/ge
 | **Leaves your network alone** | FastShare does not change your router, default routes, VPN policy, firewall rules or saved Wi-Fi networks. If policy blocks a local connection, it stops with guidance. |
 
 ## Screens
+
+**Current source build** · Choose files and a saved phone on Windows. Tap **Ready for files** on Android to start the ten-minute window.
+
+<p align="center">
+  <img src="docs/images/windows-send.png" width="56%" alt="Windows Send screen with numbered steps to choose files and select the saved phone">
+  &nbsp;
+  <img src="docs/images/android-ready.png" width="39%" alt="Android home screen showing the Ready for files button above the file chooser">
+</p>
+
+**Pairing and Wi-Fi details**
 
 <p align="center">
   <img src="docs/images/pair-device.png" width="300" alt="FastShare Pair device sheet on Android with Scan QR code, Show my QR code and Enter invitation">
@@ -77,7 +91,16 @@ Requirements: Android 8.0 or newer; Windows 10/11 x64. The optional Android **No
 
 ## Quick start
 
-In **0.6.1-dev**, the receiver can tap **Receive from any trusted device** instead of selecting a sender in step 3. For a folder, use **Save all to folder** on Android after approval and verification.
+### From a saved Windows PC to Android
+
+Keep both devices on the same Wi-Fi. In the updated development builds:
+
+- **Once per session:** Tap **Ready for files · 10 min** on the phone and keep FastShare open. Only saved devices can offer files. Use **Stop** to end the session early.
+- **For each send:** Drop or select files on the PC. Click **Send to [phone name]**, then tap **Accept** on the phone after checking the sender and file details. Selecting a file alone never starts a transfer.
+
+After a successful transfer the phone waits for the next offer until the original ten minutes expire. A decline, failure or leaving the app ends readiness. Each send uses pinned TLS and its own approval. For a folder, use the regular review flow. Use **Save a copy** or **Save all to folder** to export from Android app storage.
+
+### First-time pairing and other ways to share
 
 1. **Join the same Wi-Fi.** Connect both devices to a trusted Wi-Fi network. Guest networks can block device-to-device traffic.
 2. **Pair once.**
@@ -94,44 +117,77 @@ In **0.6.1-dev**, the receiver can tap **Receive from any trusted device** inste
 
 ### Choose fastest on Windows
 
-Select **Send → Wi-Fi**, a saved phone and a file. Click **Choose fastest** before starting the phone receiver. Windows estimates both routes locally and tells you which receive mode to open. Clear **Include Wi-Fi Direct** if the phone cannot receive over 5 GHz Direct. Review the selected path, confirm the device and approve the file on the phone. You can still select a route manually. A failed transfer never triggers a silent retry on the other route.
+1. In **Send → Wi-Fi**, choose a file and saved phone. Open **More options → Choose fastest**.
+2. Review local Wi-Fi and Android-hosted Direct. Include Windows hosting only if you want to use that diagnostic mode with a previously associated phone. For Android hosting, start receiving on the phone first. For Windows hosting, start advertising on the PC first.
+3. Confirm the route and recipient, then approve the expected offer on the phone. A different route needs fresh confirmation.
 
-For a file of size $S$ in decimal MB, the estimated seconds are:
+The development build estimates completion for a ready receiver. For file size $S$ in decimal MB and payload speed $V$ in MB/s:
 
-$
-T_{\mathrm{LAN}}=L_{\mathrm{LAN}}+\frac{S}{V_{\mathrm{LAN}}}
-\qquad
-T_{\mathrm{Direct}}=L_{\mathrm{Direct}}+\frac{S}{V_{\mathrm{Direct}}}
-$
+$$
+T_{success}=T_{setup}+T_{preparation}+S/V+T_{verification}
+$$
 
-$L$ is setup time in seconds and $V$ is effective speed in MB/s. For example, the initial 5 GHz assumptions predict about **21 s on LAN vs 34 s on Direct for 1 GB**, but **201 s vs 189 s for 10 GB**. These are estimates for a ready receiver. The app cannot predict how long someone will take to tap Accept.
+Direct setup includes discovery and joining. The receiver’s time deciding whether to accept the offer is excluded. When separate measurements are unavailable, an effective speed covers preparation, data transfer and verification together. Local Wi-Fi wins ties. Direct is limited to one nonempty file up to 100 GB and a one-hour session.
+
+| Starting estimate | Setup | Effective speed |
+|---|---:|---:|
+| Local Wi-Fi | 1 s | 50 MB/s (9 MB/s on 2.4 GHz) |
+| Android-hosted Direct | 17 s | 58 MB/s |
+| Windows-hosted Direct (opt-in) | 40 s | 35 MB/s |
+
+These are starting assumptions. The chooser checks saved pairing records locally. The Direct dialog still requires selection of the intended phone. Timing includes discovery for attempts that reach connection setup. Discovery failures before a role is confirmed are excluded from the establishment rate, so this rate cannot measure overall first-attempt reliability.
+
+When enough recent observations exist for each eligible route, you can model one separately confirmed fallback. If $p$ is the observed fraction of successful connection attempts, the comparison uses:
+
+$$
+E[T]=pT_{success}+(1-p)(T_{failure}+T_{fallback})
+$$
+
+Here $T_{failure}$ is the average time until setup failure and $T_{fallback}$ is the estimated successful duration of the fastest other eligible route. This assumes the second route succeeds and excludes the time you take to confirm it. The estimate never triggers a retry. The minimum of 30 setup outcomes per route is a sampling rule, not evidence that a route meets the 99% reliability goal.
 
 ```mermaid
 flowchart TD
-    A["Select a file and saved phone"] --> B["Check eligible paths"]
-    B --> C["Estimate LAN and Direct setup plus transfer time"]
-    C --> D{"Which path finishes sooner?"}
-    D -->|LAN or tie| E["Review local Wi-Fi"]
-    D -->|Direct| F["Review Wi-Fi Direct and select the phone"]
-    D -->|Neither| G["Explain what is missing"]
-    E --> H["Approve, encrypt and verify"]
-    F --> H
-    H --> I["Update local history after verified delivery"]
+    A["Select file and saved phone"] --> B["Check eligible routes locally"]
+    B --> C["Estimate LAN and each permitted Direct role"]
+    C --> D{"Enough history and recovery estimate requested?"}
+    D -->|Yes| E["Include the cost of one fallback"]
+    D -->|No| F["Compare successful completion times"]
+    E --> G["Recommend a route for review"]
+    F --> G
+    G --> H["Confirm recipient and route"]
+    H --> I["Establish pinned TLS and request approval"]
+    I --> J["Transfer and verify"]
+    I --> K["Record setup outcome"]
+    J --> L["Update speed history only after signed delivery"]
 ```
 
-Direct groups currently close after each transfer, so every Direct estimate includes setup. A future reusable session could omit the group setup cost after revalidating the connection. [Estimation rules, privacy and limitations](docs/PREVIEW-0.6.1.md).
+Windows stores per-device, per-route timing records under `%LOCALAPPDATA%\FastShare\route-*.csv`. These files use a hash of the saved fingerprint and contain timing and outcome data, without file names or network addresses. Forgetting the device removes its timing history on a best-effort basis.
+
+The model considers the latest 100 setup outcomes and seven eligible verified sends in 30 days. An authenticated connection can succeed even when a file is later declined. Only full, signed deliveries with usable timing data train speed estimates. Separate timing samples and combined-rate samples are kept apart; the larger set supplies the medians, with ties favoring separate timings. Earlier Direct samples mix both owners and cannot train either role. Changing networks or radio bands can reduce accuracy.
+
+The single-file chooser opens a fresh authenticated connection. The two-file Direct option below reuses a live connection for the second file. A saved fingerprint or Wi-Fi Direct pairing alone cannot skip setup.
 
 ### Wi-Fi Direct: Windows to Android
 
-Install the [0.6.1-dev preview](#061-development-preview) on both devices. Use the regular Wi-Fi workflow above for folders, multiple files or transfers in the other direction.
+Use matching builds on both devices. The [0.6.1-dev preview](#061-development-preview) supports one file and shows **Send via Wi-Fi Direct** directly. In the source build, find it under **More options**. Use regular Wi-Fi for folders or transfers in the other direction.
 
 Keep both devices on their usual Wi-Fi and pair them in FastShare using step 2 above. Direct sends one file at a time (1 byte to 100 decimal GB) and limits each session to one hour.
 
 1. **Android 15 or later:** Open **Receive → Wi-Fi**, select the saved PC and tap **Receive via Wi-Fi Direct**. For a 5 GHz link, check **Require 5 GHz for this transfer**. Tap **Start receiving**.
-2. **Windows:** Within two minutes, open **Send → Wi-Fi**, select the saved phone and one file, then choose **Send via Wi-Fi Direct**. Select the nearby phone and confirm **Pair and send** or **Send**.
+2. **Windows:** Within two minutes, open **Send → Wi-Fi**, select the saved phone and one file, then choose **More options → Send via Wi-Fi Direct**. Select the nearby phone and confirm **Pair and send** or **Send**.
 3. **Check both screens.** Windows may request a new Wi-Fi Direct pairing even if FastShare remembers the device. Confirm the device names, then check the sender and file on Android before tapping **Accept**. Wait for **Verified**.
 
 **If the current channel is unavailable:** Leave **Require 5 GHz** enabled and clear **Require current 5 GHz Wi-Fi channel** to let Android choose another 5 GHz channel. If a VPN routes the peer through its tunnel, FastShare stops. It won’t change VPN policy or retry over the LAN. [Pairing, routing and timing details](docs/DIRECT-APP.md).
+
+### Send two files over one Direct connection (development builds)
+
+Use matching Windows and Android builds with session reuse support. The first file establishes the connection. The second uses the same pinned TLS stream, Direct group and route monitoring. Both files must be selected before connecting.
+
+1. On Android, select the saved PC in **Receive → Wi-Fi → Receive via Wi-Fi Direct**. Check **Receive two files on one connection** and start receiving.
+2. On Windows, select two local files and the saved phone. Choose **More options → Send via Wi-Fi Direct**. Check both file names and sizes, select the matching phone and confirm.
+3. On Android, review and accept each offer separately. Each completed transfer has its own file hash, journal entry and signed receipt. If you decline the second offer, the first verified file stays saved.
+
+The second transfer can start only after the first receipt succeeds. The existing one-hour session limit covers both files. The session closes after the second transfer or on failure. No automatic reconnect or retry occurs. A file selected later needs a fresh session. **Choose fastest** still estimates one file at a time.
 
 ### How a share works
 
@@ -146,7 +202,7 @@ flowchart LR
     style D fill:#E4F6EE,stroke:#0F9D76,color:#101B38
 ```
 
-The physical path is: **device -> your Wi-Fi router -> other device**. FastShare encrypts the connection end to end between the paired apps; the router forwards the encrypted stream. Nothing is uploaded to the internet.
+On local Wi-Fi, the router forwards encrypted data between the devices. Wi-Fi Direct uses a separate peer link. Both paths use end-to-end encryption and keep file data off the internet.
 
 ## Performance
 
@@ -165,6 +221,12 @@ Payload speed uses sender progress reports. Engine time includes preparation, ap
 Rolling acknowledgements cut waiting time from 2.67 s to 0.24 s on channel 40. The fastest run also used a different channel, so we can’t attribute the entire gain to buffer sizing. Current Direct builds use rolling acknowledgements and system-managed buffers by default. [Full measurements and test settings](docs/DIRECT-APP.md#direct-tcp-and-channel-comparison--23-december-2026).
 
 The PC used Wi-Fi 7 for its router connection and Wi-Fi 6 for the measured Direct link. Android could not host a Direct group on the router’s channel 120. Same-channel performance and sustained 5 GB and 10 GB Direct speeds remain unmeasured.
+
+#### Two files on a single Direct connection
+
+In one Android-hosted test on channel 149, Windows sent a 1 MB file followed by a 2.499 GB file. Each had a separate approval, matching SHA-256 and independently verified signed receipt. Initial connection setup took 16.446 s. The second file began preparation 1.289 ms after the first receipt marker. Both files had already been selected.
+
+The second file averaged **57.003 MB/s** over the progress interval and **49.249 MB/s** over 50.742 s including preparation, approval and verification. This measures a queued transfer. Reopening an idle connection and sustained speed over larger files remain untested.
 
 ### Regular Wi-Fi and engine benchmarks
 
@@ -198,13 +260,13 @@ Standard Wi-Fi sends data through the router, which can add a second wireless ho
 | **Android-to-Android installed app** | Two emulator apps paired via host QR and manual invitation, confirmed matching codes, explicitly accepted a file, and saved a copy whose SHA-256 matched the original. |
 | **Remembered devices** | Saved devices survive app restarts and are selected again automatically. |
 | **Interface checks** | Wi-Fi band readout and warnings, four color modes, QR host/scanner logic and discoverability behavior have automated tests. |
-| **Automated suites** | 640 tests pass: 284 Rust, 85 Windows and 271 Android JVM (3 skipped). Android release lint has 0 errors. |
+| **Repeat receiving** | On physical Windows and Android devices, one tap enabled two separate 1 KB sends with a fresh approval, matching SHA-256 and verified signed receipt for each. |
 
 | Not there yet | Details |
 |:--|:--|
 | **80 MB/s sustained speed** | The best verified single-stream result is 61.15 MB/s. |
 | **Two physical Android phones** | Camera scanning and real-world Android-to-Android Wi-Fi behavior have only been verified with emulators and a desktop JVM peer so far. |
-| **Wi-Fi Direct coverage** | Windows-to-Android single-file transfers are verified through 1 GB. Direct folder transfers and Android-to-Windows Direct sends are unsupported. |
+| **Wi-Fi Direct coverage** | Windows → Android has been verified with a 2.499 GB second file on a reused connection. Direct folders and Android → Windows Direct remain open. |
 | **Emulator discovery** | Find nearby returned no Android peer over the emulator virtual network's mDNS/NSD. The UI transfer used the saved port-9440 address. Physical Android-to-Android discovery needs a device test. |
 | **Production signing** | Android uses a development certificate; Windows binaries are unsigned. |
 
@@ -216,13 +278,17 @@ A result counts as verified only after the destination bytes and receipt have be
 |:--|:--|:--|:--|
 | P0 | Reverse Wi-Fi Direct | Verify a 1 GB Android → Windows transfer. | Windows → Android only |
 | P0 | Updated binaries | Download an APK and Windows package containing Direct. | [0.6.1-dev preview](https://github.com/geek-alt/FastShare/releases/tag/v0.6.1-dev) |
-| P0 | Reusable Direct sessions | Complete ten consecutive transfers without recreating the group. | One file per session |
+| P0 | Reusable Direct sessions | Revalidate an idle authenticated connection in under 1 s. | Two preselected files in development; idle reuse open |
+| P0 | Nearby discovery | Show the intended peer in under 2 s. | Open |
 | P0 | Connection setup | Median setup below 5 s for previously associated devices. | Open |
+| P0 | First-attempt reliability | At least 99% across a sufficiently large validation set. Report failed setups separately. | Open |
+| P0 | Integrity | Verify every completed file and signature and surface failures explicitly. | Four of four deliveries verified in the matched 5 GHz test |
+| P1 | Remembered devices | Two or three user interactions with explicit approval. | Shared Wi-Fi: one setup tap per session, then Send and Accept after selection |
 | P1 | Direct folders | Verify 1,000 files without a temporary ZIP. | Regular Wi-Fi supports folders |
 | P1 | Controlled channel comparison | Measure same-channel and different-channel runs where supported. | Test phone could not host on router channel 120 |
 | P1 | Automatic transport selection | Choose the supported path with the lowest estimated completion time. | Windows preview; physical prediction accuracy unmeasured |
 | P1 | Physical Android-to-Android | Verify both directions between two physical phones. | Emulator coverage only |
-| P1 | Sustained throughput | Median 80 MB/s across ten 10 GB transfers. | Open |
+| P1 | Sustained throughput | Sustain 120–125 MB/s of encrypted payload. Measure verified file speed separately. | Open |
 | P2 | Production distribution | Sign the APK with a production key and sign the Windows executables. | Development APK certificate; unsigned Windows binaries |
 
 ## Security and privacy

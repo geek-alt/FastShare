@@ -213,6 +213,16 @@
       </Setter>
     </Style>
 
+    <!-- Clearly the main action inside the tinted drop panel, without competing with the pinned footer primary. -->
+    <Style x:Key="DropBrowseButton" TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+      <Setter Property="Foreground" Value="{DynamicResource C_1943CC}"/>
+      <Setter Property="Background" Value="{DynamicResource C_FFFFFF}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource C_C9D8FA}"/>
+      <Setter Property="FontSize" Value="13.5"/>
+      <Setter Property="Padding" Value="22,10"/>
+      <Setter Property="MinHeight" Value="44"/>
+    </Style>
+
     <Style x:Key="DangerOutlineButton" TargetType="Button">
       <Setter Property="Foreground" Value="{DynamicResource C_C9353B}"/>
       <Setter Property="Background" Value="{DynamicResource C_FFFFFF}"/>
@@ -385,12 +395,12 @@
     <Style x:Key="DetailsToggle" TargetType="ToggleButton">
       <Setter Property="Foreground" Value="{DynamicResource C_101B38}"/>
       <Setter Property="Background" Value="{DynamicResource C_FFFFFF}"/>
-      <Setter Property="BorderBrush" Value="{DynamicResource C_101B38}"/>
-      <Setter Property="BorderThickness" Value="1.3"/>
-      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource C_D7DEEB}"/>
+      <Setter Property="BorderThickness" Value="1.2"/>
+      <Setter Property="FontSize" Value="12.5"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
-      <Setter Property="Padding" Value="14,9"/>
-      <Setter Property="MinHeight" Value="40"/>
+      <Setter Property="Padding" Value="12,7"/>
+      <Setter Property="MinHeight" Value="36"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
       <Setter Property="Template">
@@ -402,6 +412,7 @@
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
                 <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_F3F7FF}"/>
+                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource C_2656E8}"/>
               </Trigger>
               <Trigger Property="IsChecked" Value="True">
                 <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource C_EAF0FF}"/>
@@ -468,7 +479,7 @@
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="RadioButton">
-            <Border x:Name="Chrome" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="14" Padding="12,10" MinHeight="58" SnapsToDevicePixels="True">
+            <Border x:Name="Chrome" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="14" Padding="13,11" MinHeight="68" SnapsToDevicePixels="True">
               <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
             </Border>
             <ControlTemplate.Triggers>
@@ -961,54 +972,74 @@
 
   <!-- Two-column workspace; the whole workspace scrolls on short work areas, the footer never clips. -->
   <ScrollViewer Grid.Row="1" x:Name="MainScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
-    <Grid x:Name="MainColumns" Margin="32,24,32,24">
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="38*"/>
-        <ColumnDefinition Width="32"/>
-        <ColumnDefinition Width="62*"/>
-      </Grid.ColumnDefinitions>
+    <Grid x:Name="MainColumns" Margin="32,24,32,24" VerticalAlignment="Top">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
 
-      <!-- Left: mode switch, signature mint hero, one quiet tip -->
-      <StackPanel Grid.Column="0">
-        <Border x:Name="ModePanel" Background="{DynamicResource C_E9EEF9}" CornerRadius="12" Padding="4">
-          <Grid x:Name="ModeTrackGrid">
-            <Border x:Name="ModePill" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1.2" CornerRadius="12" HorizontalAlignment="Left" VerticalAlignment="Stretch" Width="0" IsHitTestVisible="False" Panel.ZIndex="0">
-              <Border.RenderTransform>
-                <TranslateTransform x:Name="ModePillTransform" X="0"/>
-              </Border.RenderTransform>
-            </Border>
-            <Grid Panel.ZIndex="1">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="*"/>
-              </Grid.ColumnDefinitions>
-              <RadioButton x:Name="SendModeButton" GroupName="Mode" Style="{StaticResource ModeSegment}" IsChecked="True" AutomationProperties.Name="Send" AutomationProperties.HelpText="Send one selected file to an approved receiver." ToolTip="Send one selected file to an approved receiver.">
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                  <TextBlock Text="Send" VerticalAlignment="Center"/>
-                  <Canvas Width="14" Height="14" Margin="7,0,0,0" VerticalAlignment="Center">
-                    <Path x:Name="SendArrowIcon" Data="M3,11 L11,3 M5,3 L11,3 L11,9" Stroke="{DynamicResource C_101B38}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
-                  </Canvas>
-                </StackPanel>
-              </RadioButton>
-              <RadioButton Grid.Column="1" x:Name="ReceiveModeButton" GroupName="Mode" Style="{StaticResource ModeSegment}" AutomationProperties.Name="Receive" AutomationProperties.HelpText="Listen on this PC for one approved sender." ToolTip="Listen on this PC for one approved sender.">
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                  <TextBlock Text="Receive" VerticalAlignment="Center"/>
-                  <Canvas Width="14" Height="14" Margin="7,0,0,0" VerticalAlignment="Center">
-                    <Path x:Name="ReceiveArrowIcon" Data="M11,3 L3,11 M9,11 L3,11 L3,5" Stroke="{DynamicResource C_536380}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
-                  </Canvas>
-                </StackPanel>
-              </RadioButton>
-            </Grid>
+      <!-- Shared mode switch: one calm control above the two steps -->
+      <Border x:Name="ModePanel" Grid.Row="0" HorizontalAlignment="Left" Width="304" Background="{DynamicResource C_E9EEF9}" CornerRadius="14" Padding="4">
+        <Grid x:Name="ModeTrackGrid">
+          <Border x:Name="ModePill" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1.2" CornerRadius="12" HorizontalAlignment="Left" VerticalAlignment="Stretch" Width="0" IsHitTestVisible="False" Panel.ZIndex="0">
+            <Border.RenderTransform>
+              <TranslateTransform x:Name="ModePillTransform" X="0"/>
+            </Border.RenderTransform>
+          </Border>
+          <Grid Panel.ZIndex="1">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <RadioButton x:Name="SendModeButton" GroupName="Mode" Style="{StaticResource ModeSegment}" IsChecked="True" AutomationProperties.Name="Send" AutomationProperties.HelpText="Send one selected file to an approved receiver." ToolTip="Send one selected file to an approved receiver.">
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                <TextBlock Text="Send" VerticalAlignment="Center"/>
+                <Canvas Width="14" Height="14" Margin="7,0,0,0" VerticalAlignment="Center">
+                  <Path x:Name="SendArrowIcon" Data="M3,11 L11,3 M5,3 L11,3 L11,9" Stroke="{DynamicResource C_101B38}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                </Canvas>
+              </StackPanel>
+            </RadioButton>
+            <RadioButton Grid.Column="1" x:Name="ReceiveModeButton" GroupName="Mode" Style="{StaticResource ModeSegment}" AutomationProperties.Name="Receive" AutomationProperties.HelpText="Listen on this PC for one approved sender." ToolTip="Listen on this PC for one approved sender.">
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                <TextBlock Text="Receive" VerticalAlignment="Center"/>
+                <Canvas Width="14" Height="14" Margin="7,0,0,0" VerticalAlignment="Center">
+                  <Path x:Name="ReceiveArrowIcon" Data="M11,3 L3,11 M9,11 L3,11 L3,5" Stroke="{DynamicResource C_536380}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                </Canvas>
+              </StackPanel>
+            </RadioButton>
           </Grid>
-        </Border>
+        </Grid>
+      </Border>
 
-        <Border x:Name="ChooserCard" Margin="0,16,0,0" Background="{DynamicResource C_EAF0FF}" BorderBrush="{DynamicResource C_C9D8FA}" BorderThickness="1.2" CornerRadius="22" Padding="24" MinHeight="372" RenderTransformOrigin="0.5,0.5" AllowDrop="True">
+      <!-- Two clearly numbered steps side by side; both cards share one row so their tops and bottoms align -->
+      <Grid x:Name="WizardGrid" Grid.Row="1" Margin="0,12,0,0">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="38*"/>
+          <ColumnDefinition Width="32"/>
+          <ColumnDefinition Width="62*"/>
+        </Grid.ColumnDefinitions>
+        <!-- Step 1: lightly tinted drop panel with the existing layered illustration -->
+        <Border x:Name="ChooserCard" Grid.Row="0" Grid.Column="0" Background="{DynamicResource C_EAF0FF}" BorderBrush="{DynamicResource C_C9D8FA}" BorderThickness="1.2" CornerRadius="22" Padding="20,16,20,18" MinHeight="360" RenderTransformOrigin="0.5,0.5" AllowDrop="True">
           <Border.RenderTransform>
             <ScaleTransform x:Name="ChooserTileScale" ScaleX="1" ScaleY="1"/>
           </Border.RenderTransform>
           <Grid>
-            <Rectangle RadiusX="18" RadiusY="18" Stroke="{DynamicResource C_B9C9F5}" StrokeThickness="1.4" StrokeDashArray="5 4" Fill="Transparent" Margin="-15" IsHitTestVisible="False"/>
-            <StackPanel x:Name="ChooserEmptyPanel" VerticalAlignment="Center">
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto"/>
+              <RowDefinition Height="*"/>
+              <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Rectangle Grid.RowSpan="3" RadiusX="18" RadiusY="18" Stroke="{DynamicResource C_B9C9F5}" StrokeThickness="1.4" StrokeDashArray="5 4" Fill="Transparent" Margin="-13" IsHitTestVisible="False"/>
+
+            <!-- Step 1 caption (34dp row so both numbered circles share one baseline) -->
+            <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center" MinHeight="34">
+              <Border x:Name="StepOneBadge" Width="26" Height="26" CornerRadius="13" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_C9D8FA}" BorderThickness="1.2">
+                <TextBlock Text="1" FontSize="12.5" FontWeight="Bold" Foreground="{DynamicResource C_1943CC}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Border>
+              <TextBlock x:Name="StepOneTitleText" Text="Choose a file" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" Margin="9,0,0,0" VerticalAlignment="Center"/>
+            </StackPanel>
+
+            <StackPanel x:Name="ChooserEmptyPanel" Grid.Row="1" VerticalAlignment="Center" Margin="0,8,0,4">
               <Grid x:Name="EmptyArtHost" Width="144" Height="113" HorizontalAlignment="Center" Background="Transparent">
                 <Image x:Name="EmptyBackImage" Width="144" Height="113" Stretch="Fill"/>
                 <Image x:Name="EmptyPaperImage" Width="144" Height="113" Stretch="Fill">
@@ -1018,18 +1049,17 @@
                 </Image>
                 <Image x:Name="EmptyFrontImage" Width="144" Height="113" Stretch="Fill"/>
               </Grid>
-              <TextBlock x:Name="EmptyTitleText" Text="Choose a file" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="24" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" HorizontalAlignment="Center" Margin="0,10,0,0" TextWrapping="Wrap" TextAlignment="Center"/>
-              <TextBlock x:Name="EmptySubtitleText" Text="Send files and folders directly" FontSize="13" Foreground="{DynamicResource C_536380}" HorizontalAlignment="Center" Margin="0,4,0,0" TextAlignment="Center" TextWrapping="Wrap"/>
-              <Button x:Name="BrowseEmptyButton" Content="Browse files&#x2026;" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Center" Margin="0,16,0,0" MinWidth="136" IsDefault="False"/>
-              <StackPanel x:Name="BundleActions" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,8,0,0">
-                <Button x:Name="BundleFolder" Content="Folder" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0"/>
-                <Button x:Name="BundleText" Content="Paste text" Style="{StaticResource SecondaryButton}"/>
+              <TextBlock x:Name="EmptyTitleText" Text="Drop files here" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="23" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" HorizontalAlignment="Center" Margin="0,10,0,0" TextWrapping="Wrap" TextAlignment="Center"/>
+              <TextBlock x:Name="EmptySubtitleText" Text="Files, folders, or pasted text" FontSize="13" Foreground="{DynamicResource C_536380}" HorizontalAlignment="Center" Margin="0,4,0,0" TextAlignment="Center" TextWrapping="Wrap"/>
+              <Button x:Name="BrowseEmptyButton" Content="Browse files&#x2026;" Style="{StaticResource DropBrowseButton}" HorizontalAlignment="Center" Margin="0,14,0,0" MinWidth="156" IsDefault="False"/>
+              <StackPanel x:Name="BundleActions" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,4,0,0">
+                <Button x:Name="BundleFolder" Content="Folder" Style="{StaticResource InlineActionButton}" MinHeight="34" Padding="10,6" IsDefault="False" ToolTip="Send every file in a folder, including its subfolders."/>
+                <Border Width="1" Height="14" Background="{DynamicResource C_D7DEEB}" VerticalAlignment="Center" Margin="3,0"/>
+                <Button x:Name="BundleText" Content="Paste text" Style="{StaticResource InlineActionButton}" MinHeight="34" Padding="10,6" IsDefault="False" ToolTip="Send clipboard text as a Note.txt file."/>
               </StackPanel>
-              <CheckBox x:Name="UseZip" HorizontalAlignment="Center" Margin="0,10,0,0" Content="Prepare a ZIP instead" Foreground="{DynamicResource C_101B38}" ToolTip="For older devices or empty subfolders. Requires enough free space for a copy."/>
-              <TextBlock x:Name="ChooserDropHint" Text="or drop files here" FontSize="12" Foreground="{DynamicResource C_536380}" HorizontalAlignment="Center" Margin="0,10,0,0" TextAlignment="Center"/>
             </StackPanel>
 
-            <StackPanel x:Name="ChooserSelectedPanel" Visibility="Collapsed" VerticalAlignment="Center">
+            <StackPanel x:Name="ChooserSelectedPanel" Grid.Row="1" Visibility="Collapsed" VerticalAlignment="Center" Margin="0,8,0,4">
               <Grid x:Name="SelectedArtHost" Width="112" Height="88" HorizontalAlignment="Center" Background="Transparent">
                 <Image x:Name="SelectedBackImage" Width="112" Height="88" Stretch="Fill"/>
                 <Image x:Name="SelectedPaperImage" Width="112" Height="88" Stretch="Fill">
@@ -1047,7 +1077,22 @@
                 <Button x:Name="RemoveSelectionButton" Content="Remove" Style="{StaticResource DangerOutlineButton}" Margin="8,0,0,0" MinWidth="88" IsDefault="False"/>
               </StackPanel>
             </StackPanel>
-            <Border x:Name="DropCue" Panel.ZIndex="5" Visibility="Collapsed" IsHitTestVisible="False" Background="{DynamicResource C_F2FFFFFF}" BorderBrush="{DynamicResource C_2656E8}" BorderThickness="2" CornerRadius="20" Margin="-6">
+
+            <!-- Footer of the drop panel: optional ZIP badge plus one accurate trust note -->
+            <StackPanel Grid.Row="2" Margin="0,8,0,0">
+              <!-- Shown whenever Prepare a ZIP instead is checked, so the choice is never hidden when More options folds away -->
+              <Border x:Name="ZipModeBadge" Visibility="Collapsed" HorizontalAlignment="Center" Margin="0,0,0,6" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_C9D8FA}" BorderThickness="1" CornerRadius="11" Padding="10,5" ToolTip="Prepare a ZIP instead is on in More options.">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                  <Canvas Width="12" Height="12" Margin="0,0,6,0" VerticalAlignment="Center">
+                    <Path Data="M2,1.5 L10,1.5 L10,10.5 L2,10.5 Z M4.5,1.5 L4.5,3 M7.5,1.5 L7.5,3 M4.5,4 L4.5,5.5 M7.5,4 L7.5,5.5 M5,7 L7,7" Stroke="{DynamicResource C_1943CC}" StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                  </Canvas>
+                  <TextBlock x:Name="ZipModeBadgeText" Text="ZIP copy will be prepared" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource C_1943CC}" VerticalAlignment="Center"/>
+                </StackPanel>
+              </Border>
+              <TextBlock x:Name="ChooserPrivacyNote" Style="{StaticResource HintText}" FontSize="12.5" TextAlignment="Center" HorizontalAlignment="Center" Margin="0,2,0,0" Text="Nothing leaves this PC until you press Send."/>
+            </StackPanel>
+
+            <Border x:Name="DropCue" Grid.RowSpan="3" Panel.ZIndex="5" Visibility="Collapsed" IsHitTestVisible="False" Background="{DynamicResource C_F2FFFFFF}" BorderBrush="{DynamicResource C_2656E8}" BorderThickness="2" CornerRadius="20" Margin="-6">
               <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
                 <Border Width="44" Height="44" CornerRadius="13" Background="{DynamicResource C_65CFFF}" HorizontalAlignment="Center">
                   <Canvas Width="22" Height="22" HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -1060,341 +1105,368 @@
             </Border>
           </Grid>
         </Border>
-        <TextBlock x:Name="ChooserPrivacyNote" Style="{StaticResource HintText}" Margin="4,12,4,0" Text="On the other device, select Receive first."/>
-      </StackPanel>
 
-      <!-- Right: friendly device chooser by default; all technical inputs live behind Advanced -->
-      <Border Grid.Column="2" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" CornerRadius="20" Padding="22,18,22,18" VerticalAlignment="Top">
-        <StackPanel x:Name="FormContent" RenderTransformOrigin="0.5,0.5">
-          <StackPanel.RenderTransform>
-            <TranslateTransform x:Name="FormContentTransform" Y="0"/>
-          </StackPanel.RenderTransform>
+        <!-- Step 2: friendly phone chooser by default; technical inputs live behind More options > Advanced -->
+        <Border x:Name="FormCard" Grid.Row="0" Grid.Column="2" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" CornerRadius="22" Padding="22,16,22,16" MinHeight="360" VerticalAlignment="Stretch">
+          <StackPanel x:Name="FormContent" RenderTransformOrigin="0.5,0.5">
+            <StackPanel.RenderTransform>
+              <TranslateTransform x:Name="FormContentTransform" Y="0"/>
+            </StackPanel.RenderTransform>
 
-          <!-- Always-visible heading and Advanced toggle -->
-          <Grid>
-            <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="*"/>
-              <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <TextBlock x:Name="FormHeading" Grid.Column="0" Text="Send to" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="24" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" VerticalAlignment="Center"/>
-            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-              <Button x:Name="NoRouterButton" Content="No router?" Style="{StaticResource InlineActionButton}" MinHeight="34" MinWidth="64" Padding="8,5" IsDefault="False" AutomationProperties.Name="No router? Offline Wi-Fi" ToolTip="Guided Offline Wi-Fi: use your phone's own hotspot when there is no router. Nothing joins or changes automatically."/>
-              <Button x:Name="AdvancedToggleButton" Content="Advanced" Style="{StaticResource InlineActionButton}" MinHeight="34" Padding="8,5" Margin="2,0,0,0" IsDefault="False" AutomationProperties.Name="Advanced settings" ToolTip="Show IP addresses, ports, fingerprints, transport, and manual pin entry."/>
-            </StackPanel>
-          </Grid>
-
-          <!-- Wi-Fi band warning: shown only for current 2.4 GHz or verified 2.4-only hardware -->
-          <Border x:Name="WiFiBandWarning" Visibility="Collapsed" Background="{DynamicResource C_FFF4D9}" BorderBrush="{DynamicResource C_E8C97A}" BorderThickness="1" CornerRadius="10" Padding="10,7" Margin="0,8,0,0" AutomationProperties.AutomationId="WiFiBandWarning">
-            <StackPanel>
-              <StackPanel Orientation="Horizontal">
-                <Path x:Name="WiFiBandWarningIcon" Width="16" Height="16" Data="M8,1.8 L14.8,13.9 L1.2,13.9 Z M8,5.8 L8,9.9 M8,11.4 L8,11.9" Fill="Transparent" Stroke="{DynamicResource C_8A5A00}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Stretch="Uniform" Margin="0,1,7,0" VerticalAlignment="Top"/>
-                <TextBlock x:Name="WiFiBandWarningTitle" AutomationProperties.AutomationId="WiFiBandWarningTitle" Text="2.4 GHz · Slower Wi-Fi" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_8A5A00}" VerticalAlignment="Center"/>
-              </StackPanel>
-              <TextBlock x:Name="WiFiBandWarningActionText" AutomationProperties.AutomationId="WiFiBandWarningActionText" FontSize="12" Foreground="{DynamicResource C_8A5A00}" TextWrapping="Wrap" Margin="23,3,0,0"/>
-            </StackPanel>
-          </Border>
-
-          <!-- Active Offline Wi-Fi state: explicit, visible in both modes, with a clear Exit -->
-          <Border x:Name="OfflineBar" Visibility="Collapsed" Background="{DynamicResource C_EAF0FF}" BorderBrush="{DynamicResource C_2656E8}" BorderThickness="1" CornerRadius="12" Padding="12,8" Margin="0,10,0,0">
-            <Grid>
+            <!-- Step 2 caption with the single More options disclosure for advanced, offline, route and ZIP choices -->
+            <Grid MinHeight="34">
               <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
               </Grid.ColumnDefinitions>
-              <StackPanel Grid.Column="0" Margin="0,0,8,0" VerticalAlignment="Center">
-                <TextBlock x:Name="OfflineBarTitle" Text="Offline Wi-Fi" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_1943CC}"/>
-                <TextBlock x:Name="OfflineBarDetail" FontSize="12" Foreground="{DynamicResource C_24365C}" TextWrapping="Wrap" LineHeight="16" Margin="0,2,0,0"/>
-              </StackPanel>
-              <Button Grid.Column="1" x:Name="OfflineExitButton" Content="Exit" Style="{StaticResource InlineActionButton}" MinHeight="36" Padding="12,6" VerticalAlignment="Center" IsDefault="False" AutomationProperties.Name="Exit Offline Wi-Fi" ToolTip="Leave Offline Wi-Fi mode. No Wi-Fi or network setting is changed."/>
+              <Border x:Name="StepTwoBadge" Grid.Column="0" Width="26" Height="26" CornerRadius="13" Background="{DynamicResource C_EAF0FF}" BorderBrush="{DynamicResource C_C9D8FA}" BorderThickness="1.2" VerticalAlignment="Center">
+                <TextBlock Text="2" FontSize="12.5" FontWeight="Bold" Foreground="{DynamicResource C_1943CC}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Border>
+              <TextBlock x:Name="FormHeading" Grid.Column="1" Text="Send to" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="9,0,8,0"/>
+              <ToggleButton Grid.Column="2" x:Name="MoreOptionsToggleButton" AutomationProperties.AutomationId="MoreOptionsToggleButton" Style="{StaticResource DetailsToggle}" Content="More options" MinHeight="34" MinWidth="64" Padding="11,5" IsChecked="False" VerticalAlignment="Center" AutomationProperties.Name="More options" AutomationProperties.HelpText="Show or hide Advanced settings, Offline Wi-Fi, Find nearby, Choose fastest, Send via Wi-Fi Direct, and ZIP options." ToolTip="Advanced settings, Offline Wi-Fi, Find nearby, Choose fastest, Wi-Fi Direct, and ZIP options."/>
             </Grid>
-          </Border>
 
-          <!-- Simple AirDrop-like layer: named phone cards only, no addresses or fingerprints -->
-          <StackPanel x:Name="SimplePanel" Margin="0,10,0,0">
-            <StackPanel x:Name="SimpleSendExtras" Margin="0,8,0,0">
+            <!-- Wi-Fi band warning: shown only for current 2.4 GHz or verified 2.4-only hardware -->
+            <Border x:Name="WiFiBandWarning" Visibility="Collapsed" Background="{DynamicResource C_FFF4D9}" BorderBrush="{DynamicResource C_E8C97A}" BorderThickness="1" CornerRadius="10" Padding="10,7" Margin="0,8,0,0" AutomationProperties.AutomationId="WiFiBandWarning">
+              <StackPanel>
+                <StackPanel Orientation="Horizontal">
+                  <Path x:Name="WiFiBandWarningIcon" Width="16" Height="16" Data="M8,1.8 L14.8,13.9 L1.2,13.9 Z M8,5.8 L8,9.9 M8,11.4 L8,11.9" Fill="Transparent" Stroke="{DynamicResource C_8A5A00}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Stretch="Uniform" Margin="0,1,7,0" VerticalAlignment="Top"/>
+                  <TextBlock x:Name="WiFiBandWarningTitle" AutomationProperties.AutomationId="WiFiBandWarningTitle" Text="2.4 GHz · Slower Wi-Fi" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_8A5A00}" VerticalAlignment="Center"/>
+                </StackPanel>
+                <TextBlock x:Name="WiFiBandWarningActionText" AutomationProperties.AutomationId="WiFiBandWarningActionText" FontSize="12" Foreground="{DynamicResource C_8A5A00}" TextWrapping="Wrap" Margin="23,3,0,0"/>
+              </StackPanel>
+            </Border>
+
+            <!-- Active Offline Wi-Fi state: explicit, visible in both modes, with a clear Exit -->
+            <Border x:Name="OfflineBar" Visibility="Collapsed" Background="{DynamicResource C_EAF0FF}" BorderBrush="{DynamicResource C_2656E8}" BorderThickness="1" CornerRadius="12" Padding="12,8" Margin="0,10,0,0">
               <Grid>
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="*"/>
                   <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="NearbyLabel" AutomationProperties.AutomationId="NearbyLabel" Grid.Column="0" Text="Phones" FontSize="13" Foreground="{DynamicResource C_536380}" VerticalAlignment="Center"/>
-                <Button Grid.Column="1" x:Name="FindNearbyButton" AutomationProperties.AutomationId="FindNearbyButton" Content="Find nearby" Style="{StaticResource SecondaryButton}" MinHeight="36" Padding="12,7" IsDefault="False" AutomationProperties.Name="Find nearby phones" ToolTip="Search the local Wi-Fi for saved phones for up to 6 seconds using this PC&#x2019;s private Wi-Fi address. Nothing connects automatically."/>
+                <StackPanel Grid.Column="0" Margin="0,0,8,0" VerticalAlignment="Center">
+                  <TextBlock x:Name="OfflineBarTitle" Text="Offline Wi-Fi" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_1943CC}"/>
+                  <TextBlock x:Name="OfflineBarDetail" FontSize="12" Foreground="{DynamicResource C_24365C}" TextWrapping="Wrap" LineHeight="16" Margin="0,2,0,0"/>
+                </StackPanel>
+                <Button Grid.Column="1" x:Name="OfflineExitButton" Content="Exit" Style="{StaticResource InlineActionButton}" MinHeight="36" Padding="12,6" VerticalAlignment="Center" IsDefault="False" AutomationProperties.Name="Exit Offline Wi-Fi" ToolTip="Leave Offline Wi-Fi mode. No Wi-Fi or network setting is changed."/>
               </Grid>
-              <TextBlock x:Name="NearbyStatusText" AutomationProperties.AutomationId="NearbyStatusText" Style="{StaticResource HintText}" Margin="0,6,0,0" Visibility="Collapsed"/>
-            </StackPanel>
+            </Border>
 
-            <Button x:Name="QuickListen" Visibility="Collapsed" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" Margin="0,8,0,0" ToolTip="Switch to Receive and be visible on Wi-Fi for up to 10 minutes. Each offer needs approval."/>
-            <Border x:Name="ReceiveNearbyPanel" Visibility="Collapsed" Background="{DynamicResource C_EAF0FF}" BorderBrush="{DynamicResource C_C9D8FA}" BorderThickness="1.2" CornerRadius="16" Padding="14,10" Margin="0,10,0,0">
+            <!-- One tidy shelf collects advanced, offline, discovery, route and ZIP choices -->
+            <Border x:Name="MoreOptionsPanel" Visibility="Collapsed" Background="{DynamicResource C_F5F7FC}" BorderBrush="{DynamicResource C_E6ECF5}" BorderThickness="1" CornerRadius="14" Padding="12,10,12,6" Margin="0,12,0,0">
               <StackPanel>
+                <WrapPanel x:Name="MoreOptionsPrimaryRow">
+                  <Button x:Name="AdvancedToggleButton" Content="Advanced" Style="{StaticResource SecondaryButton}" MinHeight="34" MinWidth="0" Padding="12,6" Margin="0,0,8,6" IsDefault="False" FontSize="12.5" AutomationProperties.Name="Advanced settings" ToolTip="Show IP addresses, ports, fingerprints, transport, and manual pin entry."/>
+                  <Button x:Name="NoRouterButton" Content="No router?" Style="{StaticResource SecondaryButton}" MinHeight="34" MinWidth="0" Padding="12,6" Margin="0,0,8,6" IsDefault="False" FontSize="12.5" AutomationProperties.Name="No router? Offline Wi-Fi" ToolTip="Guided Offline Wi-Fi: use your phone's own hotspot when there is no router. Nothing joins or changes automatically."/>
+                </WrapPanel>
+                <WrapPanel x:Name="MoreOptionsRouteRow" Margin="0,0,0,0">
+                  <Button x:Name="FindNearbyButton" AutomationProperties.AutomationId="FindNearbyButton" Content="Find nearby" Style="{StaticResource SecondaryButton}" MinHeight="34" MinWidth="0" Padding="12,6" Margin="0,0,8,6" IsDefault="False" FontSize="12.5" AutomationProperties.Name="Find nearby phones" ToolTip="Search the local Wi-Fi for saved phones for up to 6 seconds using this PC&#x2019;s private Wi-Fi address. Nothing connects automatically."/>
+                  <Button x:Name="ChooseFastestButton" AutomationProperties.AutomationId="ChooseFastestButton" Content="Choose fastest" Style="{StaticResource SecondaryButton}" MinHeight="34" MinWidth="0" Padding="12,6" Margin="0,0,8,6" IsDefault="False" FontSize="12.5" ToolTip="Estimate times for local Wi-Fi and 5 GHz Wi-Fi Direct, then review the faster route."/>
+                  <Button x:Name="DirectSendButton" AutomationProperties.AutomationId="DirectSendButton" Content="Send via Wi-Fi Direct" Style="{StaticResource SecondaryButton}" MinHeight="34" MinWidth="0" Padding="12,6" Margin="0,0,8,6" IsDefault="False" FontSize="12.5" ToolTip="Send one file to a nearby phone using Wi-Fi Direct."/>
+                </WrapPanel>
+                <StackPanel x:Name="ZipOptionPanel" Margin="0,2,0,4">
+                  <CheckBox x:Name="UseZip" Style="{StaticResource CheckChoice}" Content="Prepare a ZIP instead" AutomationProperties.Name="Prepare a ZIP instead" ToolTip="For older devices or empty subfolders. Requires enough free space for a copy."/>
+                  <TextBlock x:Name="ZipOptionHint" Text="For older devices or empty subfolders." FontSize="12" Foreground="{DynamicResource C_536380}" Margin="28,1,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
+            <!-- Simple AirDrop-like layer: named phone cards only, no addresses or fingerprints -->
+            <StackPanel x:Name="SimplePanel" Margin="0,10,0,0">
+              <StackPanel x:Name="SimpleSendExtras">
+                <TextBlock x:Name="NearbyLabel" AutomationProperties.AutomationId="NearbyLabel" Text="Saved phones" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource C_536380}" VerticalAlignment="Center"/>
+                <TextBlock x:Name="NearbyStatusText" AutomationProperties.AutomationId="NearbyStatusText" Style="{StaticResource HintText}" Margin="0,6,0,0" Visibility="Collapsed"/>
+              </StackPanel>
+
+              <Button x:Name="QuickListen" Visibility="Collapsed" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" Margin="0,6,0,0" ToolTip="Switch to Receive and be visible on Wi-Fi for up to 10 minutes. Each offer needs approval."/>
+              <Border x:Name="ReceiveNearbyPanel" Visibility="Collapsed" Background="{DynamicResource C_EAF0FF}" BorderBrush="{DynamicResource C_C9D8FA}" BorderThickness="1.2" CornerRadius="16" Padding="12,8" Margin="0,8,0,0">
+                <StackPanel>
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="ReceiveNearbyHelperText" AutomationProperties.AutomationId="ReceiveNearbyHelperText" Grid.Column="0" Style="{StaticResource HintText}" Margin="0,0,12,0" VerticalAlignment="Center" Text="Visible on this Wi-Fi for up to 10 minutes. Only your selected trusted phone can send; every file still needs your Accept."/>
+                    <Button Grid.Column="1" x:Name="ReceiveNearbyButton" AutomationProperties.AutomationId="ReceiveNearbyButton" Content="Receive nearby" Style="{StaticResource PrimaryButton}" MinWidth="132" MinHeight="44" Padding="16,10" VerticalAlignment="Center" IsDefault="False" AutomationProperties.Name="Receive nearby" AutomationProperties.HelpText="Start a pinned TLS receiver visible on this Wi-Fi for up to 10 minutes. Only the selected trusted phone can send and every file still requires Accept. Starts immediately without another review and adds no new trust." ToolTip="Start a pinned receiver visible on this Wi-Fi for up to 10 minutes. Every file still needs your Accept."/>
+                  </Grid>
+                  <TextBlock x:Name="ReceiveNearbyDestinationText" AutomationProperties.AutomationId="ReceiveNearbyDestinationText" FontSize="12" Foreground="{DynamicResource C_536380}" TextWrapping="Wrap" Margin="0,6,0,0" Text="Saves to Downloads\FastShare. Existing files are never overwritten."/>
+                  <TextBlock x:Name="ReceiveNearbyVisibilityText" AutomationProperties.AutomationId="ReceiveNearbyVisibilityText" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource C_1943CC}" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
+                </StackPanel>
+              </Border>
+
+              <StackPanel x:Name="VisibilityPanel" Visibility="Collapsed" Margin="0,6,0,0">
+                <CheckBox x:Name="VisibleCheckBox" AutomationProperties.AutomationId="VisibleCheckBox" Style="{StaticResource CheckChoice}" Content="Visible to nearby phones" AutomationProperties.Name="Visible to nearby phones" AutomationProperties.HelpText="For manual Receive from below only. Off by default; never used over USB. Receive nearby handles visibility itself and turns it off after." ToolTip="For manual Receive from below only. Off by default; never used over USB. Receive nearby handles visibility itself and turns it off after."/>
+              </StackPanel>
+
+              <StackPanel x:Name="DeviceCardsPanel" Margin="0,8,0,0"/>
+              <Border x:Name="EmptyPairPanel" Background="{DynamicResource C_EAF0FF}" CornerRadius="16" Padding="14,12" Margin="0,8,0,0">
+                <StackPanel VerticalAlignment="Center">
+                  <StackPanel Orientation="Horizontal">
+                    <Border Width="42" Height="42" CornerRadius="12" Background="{DynamicResource C_FFFFFF}">
+                      <Canvas Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Path Data="M3,3 L10,3 L10,10 L3,10 Z M14,3 L21,3 L21,10 L14,10 Z M3,14 L10,14 L10,21 L3,21 Z M14,14 L16,14 L16,16 L14,16 Z M19,14 L21,14 L21,16 L19,16 Z M14,19 L16,19 L16,21 L14,21 Z M17.5,17.5 L21,17.5 L21,21 L17.5,21 Z" Stroke="{DynamicResource C_101B38}" StrokeThickness="1.8" StrokeLineJoin="Round"/>
+                      </Canvas>
+                    </Border>
+                    <StackPanel Margin="12,0,0,0" VerticalAlignment="Center" MaxWidth="300">
+                      <TextBlock Text="Pair phone" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}"/>
+                      <TextBlock Style="{StaticResource HintText}" Margin="0,2,0,0" Text="One-time setup: scan a QR code with FastShare on your phone."/>
+                    </StackPanel>
+                  </StackPanel>
+                  <Button x:Name="PairPhoneEmptyButton" AutomationProperties.AutomationId="PairPhoneEmptyButton" Content="Pair phone" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Margin="0,10,0,0" IsDefault="False" AutomationProperties.Name="Pair phone"/>
+                </StackPanel>
+              </Border>
+
+              <!-- Compact pairing tip directly below the saved phones; hidden when there is no saved phone yet -->
+              <Border x:Name="PhoneTipPanel" Visibility="Collapsed" Background="{DynamicResource C_F5F7FC}" BorderBrush="{DynamicResource C_E6ECF5}" BorderThickness="1" CornerRadius="14" Padding="13,11" Margin="0,12,0,0">
                 <Grid>
                   <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
                   </Grid.ColumnDefinitions>
-                  <TextBlock x:Name="ReceiveNearbyHelperText" AutomationProperties.AutomationId="ReceiveNearbyHelperText" Grid.Column="0" Style="{StaticResource HintText}" Margin="0,0,12,0" VerticalAlignment="Center" Text="Visible on this Wi-Fi for up to 10 minutes. Only your selected trusted phone can send; every file still needs your Accept."/>
-                  <Button Grid.Column="1" x:Name="ReceiveNearbyButton" AutomationProperties.AutomationId="ReceiveNearbyButton" Content="Receive nearby" Style="{StaticResource PrimaryButton}" MinWidth="132" MinHeight="44" Padding="16,10" VerticalAlignment="Center" IsDefault="False" AutomationProperties.Name="Receive nearby" AutomationProperties.HelpText="Start a pinned TLS receiver visible on this Wi-Fi for up to 10 minutes. Only the selected trusted phone can send and every file still requires Accept. Starts immediately without another review and adds no new trust." ToolTip="Start a pinned receiver visible on this Wi-Fi for up to 10 minutes. Every file still needs your Accept."/>
-                </Grid>
-                <TextBlock x:Name="ReceiveNearbyDestinationText" AutomationProperties.AutomationId="ReceiveNearbyDestinationText" FontSize="12" Foreground="{DynamicResource C_536380}" TextWrapping="Wrap" Margin="0,6,0,0" Text="Saves to Downloads\FastShare. Existing files are never overwritten."/>
-                <TextBlock x:Name="ReceiveNearbyVisibilityText" AutomationProperties.AutomationId="ReceiveNearbyVisibilityText" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource C_1943CC}" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
-              </StackPanel>
-            </Border>
-
-            <StackPanel x:Name="VisibilityPanel" Visibility="Collapsed" Margin="0,6,0,0">
-              <CheckBox x:Name="VisibleCheckBox" AutomationProperties.AutomationId="VisibleCheckBox" Style="{StaticResource CheckChoice}" Content="Visible to nearby phones" AutomationProperties.Name="Visible to nearby phones" AutomationProperties.HelpText="For manual Receive from below only. Off by default; never used over USB. Receive nearby handles visibility itself and turns it off after." ToolTip="For manual Receive from below only. Off by default; never used over USB. Receive nearby handles visibility itself and turns it off after."/>
-            </StackPanel>
-
-            <StackPanel x:Name="DeviceCardsPanel" Margin="0,12,0,0"/>
-            <TextBlock x:Name="SimpleHintText" Style="{StaticResource HintText}" Margin="0,10,2,0" Text="Tap a saved phone, then choose Send. Nothing connects until you review and confirm."/>
-
-            <Border x:Name="EmptyPairPanel" Background="{DynamicResource C_EAF0FF}" CornerRadius="16" Padding="18,16" Margin="0,12,0,0">
-              <StackPanel>
-                <StackPanel Orientation="Horizontal">
-                  <Border Width="46" Height="46" CornerRadius="13" Background="{DynamicResource C_FFFFFF}">
-                    <Canvas Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
-                      <Path Data="M3,3 L10,3 L10,10 L3,10 Z M14,3 L21,3 L21,10 L14,10 Z M3,14 L10,14 L10,21 L3,21 Z M14,14 L16,14 L16,16 L14,16 Z M19,14 L21,14 L21,16 L19,16 Z M14,19 L16,19 L16,21 L14,21 Z M17.5,17.5 L21,17.5 L21,21 L17.5,21 Z" Stroke="{DynamicResource C_101B38}" StrokeThickness="1.8" StrokeLineJoin="Round"/>
+                  <Border Grid.Column="0" Width="34" Height="34" CornerRadius="11" Background="{DynamicResource C_EAF0FF}" VerticalAlignment="Center">
+                    <Canvas Width="18" Height="20" HorizontalAlignment="Center" VerticalAlignment="Center">
+                      <Path Data="M5,1.5 L13,1.5 C14.1,1.5 15,2.4 15,3.5 L15,16.5 C15,17.6 14.1,18.5 13,18.5 L5,18.5 C3.9,18.5 3,17.6 3,16.5 L3,3.5 C3,2.4 3.9,1.5 5,1.5 Z M7,4.5 L11,4.5 M8,16 L10,16" Stroke="{DynamicResource C_2656E8}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
                     </Canvas>
                   </Border>
-                  <StackPanel Margin="12,0,0,0" VerticalAlignment="Center" MaxWidth="300">
-                    <TextBlock Text="Pair phone" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}"/>
-                    <TextBlock Style="{StaticResource HintText}" Margin="0,3,0,0" Text="One-time setup: scan a QR code with FastShare on your phone. Find nearby can&#x2019;t see a receiver that hasn&#x2019;t been paired and opened."/>
+                  <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
+                    <TextBlock x:Name="PhoneTipTitleText" Text="On your phone" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}"/>
+                    <TextBlock x:Name="SimpleHintText" Style="{StaticResource HintText}" Margin="0,2,0,0" Text="Tap Ready for files, then accept the offer."/>
                   </StackPanel>
-                </StackPanel>
-                <Button x:Name="PairPhoneEmptyButton" AutomationProperties.AutomationId="PairPhoneEmptyButton" Content="Pair phone" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Margin="0,14,0,0" IsDefault="False" AutomationProperties.Name="Pair phone"/>
-              </StackPanel>
-            </Border>
-          </StackPanel>
+                </Grid>
+              </Border>
 
-            <WrapPanel>
-              <Button x:Name="ChooseFastestButton" AutomationProperties.AutomationId="ChooseFastestButton" Content="Choose fastest" Style="{StaticResource SecondaryButton}" MinHeight="38" Padding="12,6" Margin="0,6,8,6" ToolTip="Estimate times for local Wi-Fi and 5 GHz Wi-Fi Direct, then review the faster route."/>
-              <Button x:Name="DirectSendButton" AutomationProperties.AutomationId="DirectSendButton" Content="Send via Wi-Fi Direct" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" MinHeight="38" Padding="12,6" Margin="0,6" ToolTip="Send one file to a nearby phone using Wi-Fi Direct."/>
-            </WrapPanel>
-          <!-- Advanced layer: complete technical and manual fallback, collapsed by default -->
-          <StackPanel x:Name="AdvancedPanel" Visibility="Collapsed">
-            <Button x:Name="DirectCheck" AutomationProperties.AutomationId="DirectCheck" Content="Check Wi-Fi Direct" Style="{StaticResource InlineActionButton}" HorizontalAlignment="Left" MinHeight="36" Padding="10,5" ToolTip="Check saved Windows pairings and monitor the access point, VPN, routes and TCP connections. No connection is made."/>
-            <TextBlock x:Name="DirectCheckResult" AutomationProperties.AutomationId="DirectCheckResult" TextWrapping="Wrap" Style="{StaticResource HintText}" Visibility="Collapsed"/>
-            <!-- Debug-only supervised Direct lab. Disarmed by default; the bridge worker only runs after an explicit user click. -->
-            <Border x:Name="DirectLabPanel" AutomationProperties.AutomationId="DirectLabPanel" Background="{DynamicResource C_EAF0FF}" BorderBrush="{DynamicResource C_C9D8FA}" BorderThickness="1.2" CornerRadius="12" Padding="12,10" Margin="0,6,0,0">
-              <StackPanel>
-                <TextBlock Text="Direct lab (debug)" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}"/>
-                <TextBlock x:Name="DirectLabHintText" AutomationProperties.AutomationId="DirectLabHintText" Style="{StaticResource HintText}" Margin="0,3,0,0" TextWrapping="Wrap" Text="Supervised Direct lab. Arm to accept local supervisor requests from LocalAppData\FastShare\direct-bridge. Generated tests use direct-test.bin; a selected send uses only the file or bounded ZIP you choose and snapshot locally before arming. Never changes network settings. Off at startup."/>
-                <Border x:Name="DirectLabSelectionPanel" AutomationProperties.AutomationId="DirectLabSelectionPanel" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" CornerRadius="10" Padding="10,8" Margin="0,8,0,0">
-                  <StackPanel>
-                    <TextBlock Text="Local file for a selected send" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}"/>
-                    <TextBlock x:Name="DirectLabSelectionText" AutomationProperties.AutomationId="DirectLabSelectionText" FontSize="12" Foreground="{DynamicResource C_24365C}" TextWrapping="Wrap" Margin="0,4,0,0" Text="No local file selected. Choose one file (or a folder / several files for a bounded ZIP) before arming to allow a selected send."/>
-                    <StackPanel Orientation="Horizontal" Margin="0,7,0,0">
-                      <Button x:Name="DirectLabPickFileButton" AutomationProperties.AutomationId="DirectLabPickFileButton" Content="Choose file…" Style="{StaticResource SecondaryButton}" MinHeight="34" Padding="10,5" IsDefault="False" AutomationProperties.Name="Choose local file for Direct lab send" ToolTip="Choose one file, or several files to pack into a bounded ZIP snapshot. The snapshot is staged before arming and published only as name, size and SHA-256."/>
-                      <Button x:Name="DirectLabPickFolderButton" AutomationProperties.AutomationId="DirectLabPickFolderButton" Content="Choose folder…" Style="{StaticResource SecondaryButton}" MinHeight="34" Padding="10,5" Margin="6,0,0,0" IsDefault="False" AutomationProperties.Name="Choose local folder for Direct lab send" ToolTip="Choose a folder to pack into a bounded ZIP snapshot for a selected send."/>
-                      <Button x:Name="DirectLabClearSelectionButton" AutomationProperties.AutomationId="DirectLabClearSelectionButton" Content="Clear selection" Style="{StaticResource DangerOutlineButton}" MinHeight="34" Padding="10,5" Margin="6,0,0,0" IsDefault="False" IsEnabled="False" AutomationProperties.Name="Clear local Direct lab selection" ToolTip="Delete the staged snapshot and selection.json so nothing can be sent."/>
-                    </StackPanel>
-                  </StackPanel>
-                </Border>
-                <Button x:Name="DirectLabArmButton" AutomationProperties.AutomationId="DirectLabArmButton" Content="Arm Direct lab" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" MinHeight="36" Padding="12,6" Margin="0,8,0,0" IsDefault="False" AutomationProperties.Name="Arm Direct lab" ToolTip="Explicitly arm the debug Direct lab for one supervised generated-file test. Nothing runs until you arm it."/>
-                <TextBlock x:Name="DirectLabStateText" AutomationProperties.AutomationId="DirectLabStateText" FontSize="12.5" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap" Margin="0,8,0,0" Text="Not armed. Nothing is listening or running."/>
-                <TextBlock x:Name="DirectLabSessionRoleText" AutomationProperties.AutomationId="DirectLabSessionRoleText" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource C_24365C}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
-                <TextBlock x:Name="DirectLabEvidenceText" AutomationProperties.AutomationId="DirectLabEvidenceText" Style="{StaticResource HintText}" Margin="0,4,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
-
-                <Border x:Name="DirectLabConfirmPanel" AutomationProperties.AutomationId="DirectLabConfirmPanel" Visibility="Collapsed" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" CornerRadius="10" Padding="10,8" Margin="0,8,0,0">
-                  <StackPanel>
-                    <TextBlock Text="Confirm this test session" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}"/>
-                    <TextBlock x:Name="DirectLabConfirmDetails" AutomationProperties.AutomationId="DirectLabConfirmDetails" FontSize="12" Foreground="{DynamicResource C_24365C}" TextWrapping="Wrap" Margin="0,5,0,0"/>
-                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-                      <Button x:Name="DirectLabConfirmButton" AutomationProperties.AutomationId="DirectLabConfirmButton" Content="Confirm session" Style="{StaticResource PrimaryButton}" MinHeight="36" Padding="14,6" IsDefault="False" AutomationProperties.Name="Confirm Direct lab session"/>
-                      <Button x:Name="DirectLabDenyButton" AutomationProperties.AutomationId="DirectLabDenyButton" Content="Deny" Style="{StaticResource DangerOutlineButton}" MinHeight="36" Padding="14,6" Margin="8,0,0,0" IsDefault="False" AutomationProperties.Name="Deny Direct lab session"/>
-                    </StackPanel>
-                  </StackPanel>
-                </Border>
-
-                <Border x:Name="DirectLabOfferPanel" AutomationProperties.AutomationId="DirectLabOfferPanel" Visibility="Collapsed" Background="{DynamicResource C_FFF4D9}" BorderBrush="{DynamicResource C_E8C97A}" BorderThickness="1" CornerRadius="10" Padding="10,8" Margin="0,8,0,0">
-                  <StackPanel>
-                    <TextBlock Text="Incoming test file — your decision" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_8A5A00}"/>
-                    <TextBlock x:Name="DirectLabOfferText" AutomationProperties.AutomationId="DirectLabOfferText" FontSize="12" Foreground="{DynamicResource C_8A5A00}" TextWrapping="Wrap" Margin="0,5,0,0"/>
-                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-                      <Button x:Name="DirectLabAcceptButton" AutomationProperties.AutomationId="DirectLabAcceptButton" Content="Accept file" Style="{StaticResource PrimaryButton}" MinHeight="36" Padding="14,6" IsDefault="False" AutomationProperties.Name="Accept Direct lab file"/>
-                      <Button x:Name="DirectLabDeclineButton" AutomationProperties.AutomationId="DirectLabDeclineButton" Content="Decline" Style="{StaticResource DangerOutlineButton}" MinHeight="36" Padding="14,6" Margin="8,0,0,0" IsDefault="False" AutomationProperties.Name="Decline Direct lab file"/>
-                    </StackPanel>
-                  </StackPanel>
-                </Border>
-
-                <StackPanel x:Name="DirectLabProgressPanel" AutomationProperties.AutomationId="DirectLabProgressPanel" Visibility="Collapsed" Margin="0,8,0,0">
-                  <ProgressBar x:Name="DirectLabProgress" AutomationProperties.AutomationId="DirectLabProgress" Style="{StaticResource ThinProgress}" Height="8" Minimum="0" Maximum="1" Value="0"/>
-                  <TextBlock x:Name="DirectLabProgressText" AutomationProperties.AutomationId="DirectLabProgressText" Style="{StaticResource HintText}" Margin="0,4,0,0" TextWrapping="Wrap"/>
-                </StackPanel>
-                <Button x:Name="DirectLabCancelButton" AutomationProperties.AutomationId="DirectLabCancelButton" Content="Cancel test" Style="{StaticResource DangerOutlineButton}" HorizontalAlignment="Left" MinHeight="36" Padding="12,6" Margin="0,6,0,0" IsDefault="False" AutomationProperties.Name="Cancel Direct lab test" ToolTip="Cancel the active Direct lab session. No network settings are changed." Visibility="Collapsed"/>
-
-                <Border x:Name="DirectLabResultPanel" AutomationProperties.AutomationId="DirectLabResultPanel" Visibility="Collapsed" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" CornerRadius="10" Padding="10,8" Margin="0,8,0,0">
-                  <StackPanel>
-                    <TextBlock x:Name="DirectLabResultTitle" AutomationProperties.AutomationId="DirectLabResultTitle" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" Text="Verified"/>
-                    <TextBlock x:Name="DirectLabResultDetail" AutomationProperties.AutomationId="DirectLabResultDetail" FontSize="12" Foreground="{DynamicResource C_24365C}" TextWrapping="Wrap" Margin="0,4,0,0"/>
-                    <TextBlock x:Name="DirectLabTimingText" AutomationProperties.AutomationId="DirectLabTimingText" FontSize="12" Foreground="{DynamicResource C_24365C}" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
-                    <StackPanel x:Name="DirectLabSavePanel" AutomationProperties.AutomationId="DirectLabSavePanel" Orientation="Horizontal" Margin="0,8,0,0" Visibility="Collapsed">
-                      <Button x:Name="DirectLabSaveAsButton" AutomationProperties.AutomationId="DirectLabSaveAsButton" Content="Save As…" Style="{StaticResource PrimaryButton}" MinHeight="36" Padding="14,6" IsDefault="False" AutomationProperties.Name="Save verified Direct lab file" ToolTip="Copy the verified private receipt to a folder you choose after receiving a selected file."/>
-                    </StackPanel>
-                    <TextBlock x:Name="DirectLabSaveAsText" AutomationProperties.AutomationId="DirectLabSaveAsText" FontSize="12" Foreground="{DynamicResource C_24365C}" TextWrapping="Wrap" Margin="0,5,0,0" Visibility="Collapsed"/>
-                    <TextBlock Text="Receipt" Style="{StaticResource FieldLabel}" Margin="0,8,0,2"/>
-                    <TextBox x:Name="DirectLabReceiptBox" AutomationProperties.AutomationId="DirectLabReceiptBox" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" MaxHeight="120" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11.5" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" Padding="6,4" Background="{DynamicResource C_F5F7FC}" Foreground="{DynamicResource C_101B38}"/>
-                  </StackPanel>
-                </Border>
-              </StackPanel>
-            </Border>
-          <StackPanel x:Name="DevicesPanel">
-            <Grid>
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <TextBlock Grid.Column="0" Text="Devices" Style="{StaticResource FieldLabel}" Margin="0,8,0,0" VerticalAlignment="Center"/>
-              <Button Grid.Column="1" x:Name="PairPhoneButton" AutomationProperties.AutomationId="PairPhoneButton" Content="Pair phone" Style="{StaticResource InlineActionButton}" MinHeight="32" Padding="10,5" IsDefault="False" AutomationProperties.Name="Pair phone" ToolTip="Show a one-time pairing code for one phone. Nothing runs until you choose it."/>
-            </Grid>
-            <WrapPanel x:Name="DeviceChipsPanel" Margin="0,6,0,0" Orientation="Horizontal"/>
-          </StackPanel>
-            <Border Height="1" Background="{DynamicResource C_E6ECF5}" Margin="0,8,0,0"/>
-            <Grid Margin="0,8,0,0">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <TextBlock Grid.Column="0" Text="Connection" Style="{StaticResource FieldLabel}" Margin="0,8,0,0" VerticalAlignment="Center"/>
-            <Border x:Name="TransportPanel" Grid.Column="1" Background="{DynamicResource C_E9EEF9}" CornerRadius="11" Padding="3">
-              <Grid x:Name="TransportTrackGrid">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="*"/>
-              </Grid.ColumnDefinitions>
-              <RadioButton Grid.Column="0" x:Name="WifiTransportButton" GroupName="TransportChoice" Style="{StaticResource TransportSegment}" IsChecked="True" AutomationProperties.Name="Wi-Fi connection" AutomationProperties.HelpText="Send or receive over the trusted Wi-Fi LAN using explicit IPv4 addresses." ToolTip="Send or receive over the trusted Wi-Fi LAN.">
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                  <Canvas Width="15" Height="14" Margin="0,0,6,0" VerticalAlignment="Center">
-                    <Path Data="M1.5,5 C5,2 10,2 13.5,5 M4,8 C6.2,6.1 8.8,6.1 11,8 M6.5,10.8 C7.1,10.3 7.9,10.3 8.5,10.8" Stroke="{DynamicResource C_2656E8}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                  </Canvas>
-                  <TextBlock Text="Wi-Fi" VerticalAlignment="Center"/>
-                </StackPanel>
-              </RadioButton>
-              <RadioButton Grid.Column="1" x:Name="UsbTransportButton" GroupName="TransportChoice" Style="{StaticResource TransportSegment}" AutomationProperties.Name="USB cable connection" AutomationProperties.HelpText="Send or receive over one authorized USB ADB phone on loopback. No Wi-Fi is used." ToolTip="Send or receive over one authorized USB phone. No Wi-Fi is used.">
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                  <Canvas Width="15" Height="14" Margin="0,0,6,0" VerticalAlignment="Center">
-                    <Path Data="M3,1.5 L3,8.5 C3,10 4.2,11 5.8,11 L10.5,11 M7.5,3 L10.5,3 L10.5,6 L7.5,6 Z M10.5,7.5 L12.8,7.5 L12.8,9.8 L10.5,9.8 Z" Stroke="{DynamicResource C_2656E8}" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
-                  </Canvas>
-                  <TextBlock Text="USB cable" VerticalAlignment="Center"/>
-                </StackPanel>
-              </RadioButton>
-              </Grid>
-            </Border>
-            </Grid>
-          <StackPanel x:Name="SavedDevicePanel" Visibility="Collapsed" Margin="0,14,0,0">
-            <Grid>
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <StackPanel Grid.Column="0" Margin="0,0,10,0">
-                <TextBlock x:Name="SavedDeviceNameText" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap"/>
-                <TextBlock x:Name="SavedDeviceMetaText" Style="{StaticResource HintText}" Margin="0,3,0,0"/>
-              </StackPanel>
-              <Button Grid.Column="1" x:Name="ForgetDeviceButton" Content="Forget" Style="{StaticResource DangerOutlineButton}" Padding="12,8" MinHeight="38" VerticalAlignment="Center" IsDefault="False" AutomationProperties.Name="Forget saved device" ToolTip="Remove this device and its trusted fingerprint from this PC."/>
-            </Grid>
-            <StackPanel Margin="0,12,0,0">
-              <TextBlock Text="Device address" Style="{StaticResource FieldLabel}"/>
-              <TextBox x:Name="SavedDeviceAddressBox" Style="{StaticResource InputBox}" MaxLength="15" AutomationProperties.Name="Saved device IPv4 address" ToolTip="The phone's IPv4 address on the trusted LAN, used when this PC sends. Editing it never changes the saved fingerprint."/>
-              <TextBlock x:Name="SavedDeviceAddressHint" Style="{StaticResource HintText}" Margin="0,6,0,0" Text="Used for Wi-Fi sends. Editing this address never changes the saved fingerprint."/>
+              <!-- Quiet pairing entry when a phone is already saved, so pairing another never requires Advanced -->
+              <Button x:Name="PairAnotherPhoneButton" AutomationProperties.AutomationId="PairAnotherPhoneButton" Content="Pair another phone" Style="{StaticResource InlineActionButton}" HorizontalAlignment="Left" MinHeight="34" Padding="8,6" Margin="0,6,0,0" IsDefault="False" AutomationProperties.Name="Pair another phone" ToolTip="Show a one-time pairing code for another phone. Nothing runs until you choose it."/>
             </StackPanel>
-          </StackPanel>
 
-          <StackPanel x:Name="SendFormPanel" Margin="0,10,0,0">
-            <StackPanel x:Name="SendWifiPanel">
-              <Grid>
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="*"/>
-                  <ColumnDefinition Width="12"/>
-                  <ColumnDefinition Width="100"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel x:Name="ReceiverIpField" Grid.Column="0">
-                  <TextBlock x:Name="ReceiverIpLabel" Text="Receiver IP" Style="{StaticResource FieldLabel}"/>
-                  <TextBox x:Name="PeerIpBox" Style="{StaticResource InputBox}" MaxLength="15" AutomationProperties.Name="Receiver IP" ToolTip="The receiving device's numeric IPv4 address on the trusted LAN."/>
-                </StackPanel>
-                <StackPanel Grid.Column="2">
-                  <TextBlock Text="Port" Style="{StaticResource FieldLabel}"/>
-                  <TextBox x:Name="SendPortBox" Text="9440" Style="{StaticResource InputBox}" MaxLength="5" AutomationProperties.Name="Receiver port" ToolTip="TCP port from 1 to 65535. Default: 9440."/>
-                </StackPanel>
-              </Grid>
-              <StackPanel Margin="0,12,0,0">
-                <TextBlock x:Name="LocalIpLabel" Text="This PC&#x2019;s IP" Style="{StaticResource FieldLabel}"/>
-                <TextBox x:Name="LocalIpBox" Style="{StaticResource InputBox}" MaxLength="15" AutomationProperties.Name="This PC&#x2019;s IP" ToolTip="This PC's concrete IPv4 address on the trusted LAN. Wildcard 0.0.0.0 is rejected."/>
-              </StackPanel>
-            </StackPanel>
-            <StackPanel x:Name="SendUsbPanel" Visibility="Collapsed">
-              <StackPanel>
-                <TextBlock Text="Phone port" Style="{StaticResource FieldLabel}"/>
-                <TextBox x:Name="UsbSendPhonePortBox" Text="9440" Style="{StaticResource InputBox}" MaxLength="5" HorizontalAlignment="Left" Width="120" AutomationProperties.Name="Phone receiver port" ToolTip="The TCP port the phone's receiver listens on over USB. adb forward maps a free loopback port on this PC to it."/>
-              </StackPanel>
-              <TextBlock x:Name="UsbSendHintText" Style="{StaticResource HintText}" Margin="0,8,0,0" Text="USB only: adb forward maps a free 127.0.0.1 port on this PC to the phone, then ftx.exe sends over loopback TLS. No Wi-Fi fallback."/>
-            </StackPanel>
-          </StackPanel>
-
-          <StackPanel x:Name="ReceiveFormPanel" Margin="0,10,0,0" Visibility="Collapsed">
-            <StackPanel x:Name="ReceiveWifiPanel">
-              <Grid>
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="*"/>
-                  <ColumnDefinition Width="12"/>
-                  <ColumnDefinition Width="100"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0">
-                  <TextBlock x:Name="ListenIpLabel" Text="IPv4 address" Style="{StaticResource FieldLabel}"/>
-                  <TextBox x:Name="ListenIpBox" Style="{StaticResource InputBox}" MaxLength="15" AutomationProperties.Name="This PC IPv4 address" ToolTip="This PC's concrete IPv4 address on the trusted LAN. Wildcard 0.0.0.0 is rejected."/>
-                </StackPanel>
-                <StackPanel Grid.Column="2">
-                  <TextBlock Text="Port" Style="{StaticResource FieldLabel}"/>
-                  <TextBox x:Name="ListenPortBox" Text="9440" Style="{StaticResource InputBox}" MaxLength="5" AutomationProperties.Name="Listen port" ToolTip="TCP port from 1 to 65535. Default: 9440."/>
-                </StackPanel>
-              </Grid>
-            </StackPanel>
-            <StackPanel x:Name="ReceiveUsbPanel" Visibility="Collapsed">
-              <Grid>
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="*"/>
-                  <ColumnDefinition Width="12"/>
-                  <ColumnDefinition Width="100"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0">
-                  <TextBlock Text="This PC port" Style="{StaticResource FieldLabel}"/>
-                  <TextBox x:Name="UsbReceivePcPortBox" Text="9440" Style="{StaticResource InputBox}" MaxLength="5" AutomationProperties.Name="This PC USB listen port" ToolTip="The loopback port ftx.exe listens on at 127.0.0.1. Default: 9440."/>
-                </StackPanel>
-                <StackPanel Grid.Column="2">
-                  <TextBlock Text="Phone port" Style="{StaticResource FieldLabel}"/>
-                  <TextBox x:Name="UsbReceivePhonePortBox" Text="9440" Style="{StaticResource InputBox}" MaxLength="5" AutomationProperties.Name="Phone USB port" ToolTip="The phone's loopback port that adb reverse maps to this PC. Default: 9440."/>
-                </StackPanel>
-              </Grid>
-              <TextBlock x:Name="UsbReceiveHintText" Style="{StaticResource HintText}" Margin="0,8,0,0" Text="USB only: ftx.exe listens on 127.0.0.1, then adb reverse maps the phone&#x2019;s port to this PC. No Wi-Fi fallback."/>
-            </StackPanel>
-          </StackPanel>
-
-          <StackPanel x:Name="ManualPinPanel" Margin="0,8,0,0">
-            <Grid Margin="0,0,0,6">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <TextBlock x:Name="PeerPinLabel" Grid.Column="0" Text="Receiver fingerprint" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
-              <Button x:Name="PastePinButton" Grid.Column="1" Content="Paste" Style="{StaticResource InlineActionButton}" IsDefault="False" AutomationProperties.Name="Paste fingerprint from clipboard" ToolTip="Read a 64-character fingerprint from the clipboard. Nothing is submitted."/>
-            </Grid>
-            <TextBox x:Name="PinBox" Style="{StaticResource PinInput}" MaxLength="192" AutomationProperties.Name="Peer SPKI SHA-256 fingerprint" ToolTip="Type or paste the other device's 64-character SPKI SHA-256 fingerprint. Line breaks and grouping separators are accepted."/>
-            <TextBlock x:Name="PinHintText" Style="{StaticResource HintText}" Margin="0,6,0,0" Text="Match all 64 characters with the other device."/>
-          </StackPanel>
-          </StackPanel>
-
-          <Border x:Name="RememberPanel" Visibility="Collapsed" Background="{DynamicResource C_EAF0FF}" CornerRadius="14" Padding="14,12" Margin="0,14,0,0">
+            <!-- Advanced layer: complete technical and manual fallback, collapsed by default -->
+        <StackPanel x:Name="AdvancedPanel" Visibility="Collapsed">
+          <Button x:Name="DirectCheck" AutomationProperties.AutomationId="DirectCheck" Content="Check Wi-Fi Direct" Style="{StaticResource InlineActionButton}" HorizontalAlignment="Left" MinHeight="36" Padding="10,5" ToolTip="Check saved Windows pairings and monitor the access point, VPN, routes and TCP connections. No connection is made."/>
+          <TextBlock x:Name="DirectCheckResult" AutomationProperties.AutomationId="DirectCheckResult" TextWrapping="Wrap" Style="{StaticResource HintText}" Visibility="Collapsed"/>
+          <!-- Debug-only supervised Direct lab. Disarmed by default; the bridge worker only runs after an explicit user click. -->
+          <Border x:Name="DirectLabPanel" AutomationProperties.AutomationId="DirectLabPanel" Background="{DynamicResource C_EAF0FF}" BorderBrush="{DynamicResource C_C9D8FA}" BorderThickness="1.2" CornerRadius="12" Padding="12,10" Margin="0,6,0,0">
             <StackPanel>
-              <TextBlock x:Name="RememberTitleText" Text="Transfer verified. Remember this device?" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap"/>
-              <TextBlock x:Name="RememberDetailText" Style="{StaticResource HintText}" Margin="0,4,0,0" Text="Saves the verified fingerprint in this PC&#x2019;s profile so you can choose it next time."/>
-              <TextBlock Text="Device name" Style="{StaticResource FieldLabel}" Margin="0,10,0,6"/>
-              <TextBox x:Name="RememberNameBox" Style="{StaticResource InputBox}" MaxLength="60" AutomationProperties.Name="Name for remembered device"/>
-              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
-                <Button x:Name="RememberNotNowButton" AutomationProperties.AutomationId="RememberNotNowButton" Content="Not now" Style="{StaticResource SecondaryButton}" MinWidth="88" MinHeight="40" IsDefault="False"/>
-                <Button x:Name="RememberSaveButton" AutomationProperties.AutomationId="RememberSaveButton" Content="Remember device" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" MinHeight="40" MinWidth="140" IsDefault="False"/>
+              <TextBlock Text="Direct lab (debug)" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}"/>
+              <TextBlock x:Name="DirectLabHintText" AutomationProperties.AutomationId="DirectLabHintText" Style="{StaticResource HintText}" Margin="0,3,0,0" TextWrapping="Wrap" Text="Supervised Direct lab. Arm to accept local supervisor requests from LocalAppData\FastShare\direct-bridge. Generated tests use direct-test.bin; a selected send uses only the file or bounded ZIP you choose and snapshot locally before arming. Never changes network settings. Off at startup."/>
+              <Border x:Name="DirectLabSelectionPanel" AutomationProperties.AutomationId="DirectLabSelectionPanel" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" CornerRadius="10" Padding="10,8" Margin="0,8,0,0">
+                <StackPanel>
+                  <TextBlock Text="Local file for a selected send" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}"/>
+                  <TextBlock x:Name="DirectLabSelectionText" AutomationProperties.AutomationId="DirectLabSelectionText" FontSize="12" Foreground="{DynamicResource C_24365C}" TextWrapping="Wrap" Margin="0,4,0,0" Text="No local file selected. Choose one file (or a folder / several files for a bounded ZIP) before arming to allow a selected send."/>
+                  <StackPanel Orientation="Horizontal" Margin="0,7,0,0">
+                    <Button x:Name="DirectLabPickFileButton" AutomationProperties.AutomationId="DirectLabPickFileButton" Content="Choose file…" Style="{StaticResource SecondaryButton}" MinHeight="34" Padding="10,5" IsDefault="False" AutomationProperties.Name="Choose local file for Direct lab send" ToolTip="Choose one file, or several files to pack into a bounded ZIP snapshot. The snapshot is staged before arming and published only as name, size and SHA-256."/>
+                    <Button x:Name="DirectLabPickFolderButton" AutomationProperties.AutomationId="DirectLabPickFolderButton" Content="Choose folder…" Style="{StaticResource SecondaryButton}" MinHeight="34" Padding="10,5" Margin="6,0,0,0" IsDefault="False" AutomationProperties.Name="Choose local folder for Direct lab send" ToolTip="Choose a folder to pack into a bounded ZIP snapshot for a selected send."/>
+                    <Button x:Name="DirectLabClearSelectionButton" AutomationProperties.AutomationId="DirectLabClearSelectionButton" Content="Clear selection" Style="{StaticResource DangerOutlineButton}" MinHeight="34" Padding="10,5" Margin="6,0,0,0" IsDefault="False" IsEnabled="False" AutomationProperties.Name="Clear local Direct lab selection" ToolTip="Delete the staged snapshot and selection.json so nothing can be sent."/>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+              <Button x:Name="DirectLabArmButton" AutomationProperties.AutomationId="DirectLabArmButton" Content="Arm Direct lab" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" MinHeight="36" Padding="12,6" Margin="0,8,0,0" IsDefault="False" AutomationProperties.Name="Arm Direct lab" ToolTip="Explicitly arm the debug Direct lab for one supervised generated-file test. Nothing runs until you arm it."/>
+              <TextBlock x:Name="DirectLabStateText" AutomationProperties.AutomationId="DirectLabStateText" FontSize="12.5" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap" Margin="0,8,0,0" Text="Not armed. Nothing is listening or running."/>
+              <TextBlock x:Name="DirectLabSessionRoleText" AutomationProperties.AutomationId="DirectLabSessionRoleText" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource C_24365C}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
+              <TextBlock x:Name="DirectLabEvidenceText" AutomationProperties.AutomationId="DirectLabEvidenceText" Style="{StaticResource HintText}" Margin="0,4,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
+
+              <Border x:Name="DirectLabConfirmPanel" AutomationProperties.AutomationId="DirectLabConfirmPanel" Visibility="Collapsed" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" CornerRadius="10" Padding="10,8" Margin="0,8,0,0">
+                <StackPanel>
+                  <TextBlock Text="Confirm this test session" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}"/>
+                  <TextBlock x:Name="DirectLabConfirmDetails" AutomationProperties.AutomationId="DirectLabConfirmDetails" FontSize="12" Foreground="{DynamicResource C_24365C}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                  <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                    <Button x:Name="DirectLabConfirmButton" AutomationProperties.AutomationId="DirectLabConfirmButton" Content="Confirm session" Style="{StaticResource PrimaryButton}" MinHeight="36" Padding="14,6" IsDefault="False" AutomationProperties.Name="Confirm Direct lab session"/>
+                    <Button x:Name="DirectLabDenyButton" AutomationProperties.AutomationId="DirectLabDenyButton" Content="Deny" Style="{StaticResource DangerOutlineButton}" MinHeight="36" Padding="14,6" Margin="8,0,0,0" IsDefault="False" AutomationProperties.Name="Deny Direct lab session"/>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+
+              <Border x:Name="DirectLabOfferPanel" AutomationProperties.AutomationId="DirectLabOfferPanel" Visibility="Collapsed" Background="{DynamicResource C_FFF4D9}" BorderBrush="{DynamicResource C_E8C97A}" BorderThickness="1" CornerRadius="10" Padding="10,8" Margin="0,8,0,0">
+                <StackPanel>
+                  <TextBlock Text="Incoming test file — your decision" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_8A5A00}"/>
+                  <TextBlock x:Name="DirectLabOfferText" AutomationProperties.AutomationId="DirectLabOfferText" FontSize="12" Foreground="{DynamicResource C_8A5A00}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                  <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                    <Button x:Name="DirectLabAcceptButton" AutomationProperties.AutomationId="DirectLabAcceptButton" Content="Accept file" Style="{StaticResource PrimaryButton}" MinHeight="36" Padding="14,6" IsDefault="False" AutomationProperties.Name="Accept Direct lab file"/>
+                    <Button x:Name="DirectLabDeclineButton" AutomationProperties.AutomationId="DirectLabDeclineButton" Content="Decline" Style="{StaticResource DangerOutlineButton}" MinHeight="36" Padding="14,6" Margin="8,0,0,0" IsDefault="False" AutomationProperties.Name="Decline Direct lab file"/>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+
+              <StackPanel x:Name="DirectLabProgressPanel" AutomationProperties.AutomationId="DirectLabProgressPanel" Visibility="Collapsed" Margin="0,8,0,0">
+                <ProgressBar x:Name="DirectLabProgress" AutomationProperties.AutomationId="DirectLabProgress" Style="{StaticResource ThinProgress}" Height="8" Minimum="0" Maximum="1" Value="0"/>
+                <TextBlock x:Name="DirectLabProgressText" AutomationProperties.AutomationId="DirectLabProgressText" Style="{StaticResource HintText}" Margin="0,4,0,0" TextWrapping="Wrap"/>
               </StackPanel>
+              <Button x:Name="DirectLabCancelButton" AutomationProperties.AutomationId="DirectLabCancelButton" Content="Cancel test" Style="{StaticResource DangerOutlineButton}" HorizontalAlignment="Left" MinHeight="36" Padding="12,6" Margin="0,6,0,0" IsDefault="False" AutomationProperties.Name="Cancel Direct lab test" ToolTip="Cancel the active Direct lab session. No network settings are changed." Visibility="Collapsed"/>
+
+              <Border x:Name="DirectLabResultPanel" AutomationProperties.AutomationId="DirectLabResultPanel" Visibility="Collapsed" Background="{DynamicResource C_FFFFFF}" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" CornerRadius="10" Padding="10,8" Margin="0,8,0,0">
+                <StackPanel>
+                  <TextBlock x:Name="DirectLabResultTitle" AutomationProperties.AutomationId="DirectLabResultTitle" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" Text="Verified"/>
+                  <TextBlock x:Name="DirectLabResultDetail" AutomationProperties.AutomationId="DirectLabResultDetail" FontSize="12" Foreground="{DynamicResource C_24365C}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                  <TextBlock x:Name="DirectLabTimingText" AutomationProperties.AutomationId="DirectLabTimingText" FontSize="12" Foreground="{DynamicResource C_24365C}" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
+                  <StackPanel x:Name="DirectLabSavePanel" AutomationProperties.AutomationId="DirectLabSavePanel" Orientation="Horizontal" Margin="0,8,0,0" Visibility="Collapsed">
+                    <Button x:Name="DirectLabSaveAsButton" AutomationProperties.AutomationId="DirectLabSaveAsButton" Content="Save As…" Style="{StaticResource PrimaryButton}" MinHeight="36" Padding="14,6" IsDefault="False" AutomationProperties.Name="Save verified Direct lab file" ToolTip="Copy the verified private receipt to a folder you choose after receiving a selected file."/>
+                  </StackPanel>
+                  <TextBlock x:Name="DirectLabSaveAsText" AutomationProperties.AutomationId="DirectLabSaveAsText" FontSize="12" Foreground="{DynamicResource C_24365C}" TextWrapping="Wrap" Margin="0,5,0,0" Visibility="Collapsed"/>
+                  <TextBlock Text="Receipt" Style="{StaticResource FieldLabel}" Margin="0,8,0,2"/>
+                  <TextBox x:Name="DirectLabReceiptBox" AutomationProperties.AutomationId="DirectLabReceiptBox" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" MaxHeight="120" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11.5" BorderBrush="{DynamicResource C_DFE5F0}" BorderThickness="1" Padding="6,4" Background="{DynamicResource C_F5F7FC}" Foreground="{DynamicResource C_101B38}"/>
+                </StackPanel>
+              </Border>
             </StackPanel>
           </Border>
+        <StackPanel x:Name="DevicesPanel">
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0" Text="Devices" Style="{StaticResource FieldLabel}" Margin="0,8,0,0" VerticalAlignment="Center"/>
+            <Button Grid.Column="1" x:Name="PairPhoneButton" AutomationProperties.AutomationId="PairPhoneButton" Content="Pair phone" Style="{StaticResource InlineActionButton}" MinHeight="32" Padding="10,5" IsDefault="False" AutomationProperties.Name="Pair phone" ToolTip="Show a one-time pairing code for one phone. Nothing runs until you choose it."/>
+          </Grid>
+          <WrapPanel x:Name="DeviceChipsPanel" Margin="0,6,0,0" Orientation="Horizontal"/>
         </StackPanel>
-      </Border>
+          <Border Height="1" Background="{DynamicResource C_E6ECF5}" Margin="0,8,0,0"/>
+          <Grid Margin="0,8,0,0">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0" Text="Connection" Style="{StaticResource FieldLabel}" Margin="0,8,0,0" VerticalAlignment="Center"/>
+          <Border x:Name="TransportPanel" Grid.Column="1" Background="{DynamicResource C_E9EEF9}" CornerRadius="11" Padding="3">
+            <Grid x:Name="TransportTrackGrid">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <RadioButton Grid.Column="0" x:Name="WifiTransportButton" GroupName="TransportChoice" Style="{StaticResource TransportSegment}" IsChecked="True" AutomationProperties.Name="Wi-Fi connection" AutomationProperties.HelpText="Send or receive over the trusted Wi-Fi LAN using explicit IPv4 addresses." ToolTip="Send or receive over the trusted Wi-Fi LAN.">
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                <Canvas Width="15" Height="14" Margin="0,0,6,0" VerticalAlignment="Center">
+                  <Path Data="M1.5,5 C5,2 10,2 13.5,5 M4,8 C6.2,6.1 8.8,6.1 11,8 M6.5,10.8 C7.1,10.3 7.9,10.3 8.5,10.8" Stroke="{DynamicResource C_2656E8}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                </Canvas>
+                <TextBlock Text="Wi-Fi" VerticalAlignment="Center"/>
+              </StackPanel>
+            </RadioButton>
+            <RadioButton Grid.Column="1" x:Name="UsbTransportButton" GroupName="TransportChoice" Style="{StaticResource TransportSegment}" AutomationProperties.Name="USB cable connection" AutomationProperties.HelpText="Send or receive over one authorized USB ADB phone on loopback. No Wi-Fi is used." ToolTip="Send or receive over one authorized USB phone. No Wi-Fi is used.">
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                <Canvas Width="15" Height="14" Margin="0,0,6,0" VerticalAlignment="Center">
+                  <Path Data="M3,1.5 L3,8.5 C3,10 4.2,11 5.8,11 L10.5,11 M7.5,3 L10.5,3 L10.5,6 L7.5,6 Z M10.5,7.5 L12.8,7.5 L12.8,9.8 L10.5,9.8 Z" Stroke="{DynamicResource C_2656E8}" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                </Canvas>
+                <TextBlock Text="USB cable" VerticalAlignment="Center"/>
+              </StackPanel>
+            </RadioButton>
+            </Grid>
+          </Border>
+          </Grid>
+        <StackPanel x:Name="SavedDevicePanel" Visibility="Collapsed" Margin="0,14,0,0">
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" Margin="0,0,10,0">
+              <TextBlock x:Name="SavedDeviceNameText" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap"/>
+              <TextBlock x:Name="SavedDeviceMetaText" Style="{StaticResource HintText}" Margin="0,3,0,0"/>
+            </StackPanel>
+            <Button Grid.Column="1" x:Name="ForgetDeviceButton" Content="Forget" Style="{StaticResource DangerOutlineButton}" Padding="12,8" MinHeight="38" VerticalAlignment="Center" IsDefault="False" AutomationProperties.Name="Forget saved device" ToolTip="Remove this device and its trusted fingerprint from this PC."/>
+          </Grid>
+          <StackPanel Margin="0,12,0,0">
+            <TextBlock Text="Device address" Style="{StaticResource FieldLabel}"/>
+            <TextBox x:Name="SavedDeviceAddressBox" Style="{StaticResource InputBox}" MaxLength="15" AutomationProperties.Name="Saved device IPv4 address" ToolTip="The phone's IPv4 address on the trusted LAN, used when this PC sends. Editing it never changes the saved fingerprint."/>
+            <TextBlock x:Name="SavedDeviceAddressHint" Style="{StaticResource HintText}" Margin="0,6,0,0" Text="Used for Wi-Fi sends. Editing this address never changes the saved fingerprint."/>
+          </StackPanel>
+        </StackPanel>
+
+        <StackPanel x:Name="SendFormPanel" Margin="0,10,0,0">
+          <StackPanel x:Name="SendWifiPanel">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="12"/>
+                <ColumnDefinition Width="100"/>
+              </Grid.ColumnDefinitions>
+              <StackPanel x:Name="ReceiverIpField" Grid.Column="0">
+                <TextBlock x:Name="ReceiverIpLabel" Text="Receiver IP" Style="{StaticResource FieldLabel}"/>
+                <TextBox x:Name="PeerIpBox" Style="{StaticResource InputBox}" MaxLength="15" AutomationProperties.Name="Receiver IP" ToolTip="The receiving device's numeric IPv4 address on the trusted LAN."/>
+              </StackPanel>
+              <StackPanel Grid.Column="2">
+                <TextBlock Text="Port" Style="{StaticResource FieldLabel}"/>
+                <TextBox x:Name="SendPortBox" Text="9440" Style="{StaticResource InputBox}" MaxLength="5" AutomationProperties.Name="Receiver port" ToolTip="TCP port from 1 to 65535. Default: 9440."/>
+              </StackPanel>
+            </Grid>
+            <StackPanel Margin="0,12,0,0">
+              <TextBlock x:Name="LocalIpLabel" Text="This PC&#x2019;s IP" Style="{StaticResource FieldLabel}"/>
+              <TextBox x:Name="LocalIpBox" Style="{StaticResource InputBox}" MaxLength="15" AutomationProperties.Name="This PC&#x2019;s IP" ToolTip="This PC's concrete IPv4 address on the trusted LAN. Wildcard 0.0.0.0 is rejected."/>
+            </StackPanel>
+          </StackPanel>
+          <StackPanel x:Name="SendUsbPanel" Visibility="Collapsed">
+            <StackPanel>
+              <TextBlock Text="Phone port" Style="{StaticResource FieldLabel}"/>
+              <TextBox x:Name="UsbSendPhonePortBox" Text="9440" Style="{StaticResource InputBox}" MaxLength="5" HorizontalAlignment="Left" Width="120" AutomationProperties.Name="Phone receiver port" ToolTip="The TCP port the phone's receiver listens on over USB. adb forward maps a free loopback port on this PC to it."/>
+            </StackPanel>
+            <TextBlock x:Name="UsbSendHintText" Style="{StaticResource HintText}" Margin="0,8,0,0" Text="USB only: adb forward maps a free 127.0.0.1 port on this PC to the phone, then ftx.exe sends over loopback TLS. No Wi-Fi fallback."/>
+          </StackPanel>
+        </StackPanel>
+
+        <StackPanel x:Name="ReceiveFormPanel" Margin="0,10,0,0" Visibility="Collapsed">
+          <StackPanel x:Name="ReceiveWifiPanel">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="12"/>
+                <ColumnDefinition Width="100"/>
+              </Grid.ColumnDefinitions>
+              <StackPanel Grid.Column="0">
+                <TextBlock x:Name="ListenIpLabel" Text="IPv4 address" Style="{StaticResource FieldLabel}"/>
+                <TextBox x:Name="ListenIpBox" Style="{StaticResource InputBox}" MaxLength="15" AutomationProperties.Name="This PC IPv4 address" ToolTip="This PC's concrete IPv4 address on the trusted LAN. Wildcard 0.0.0.0 is rejected."/>
+              </StackPanel>
+              <StackPanel Grid.Column="2">
+                <TextBlock Text="Port" Style="{StaticResource FieldLabel}"/>
+                <TextBox x:Name="ListenPortBox" Text="9440" Style="{StaticResource InputBox}" MaxLength="5" AutomationProperties.Name="Listen port" ToolTip="TCP port from 1 to 65535. Default: 9440."/>
+              </StackPanel>
+            </Grid>
+          </StackPanel>
+          <StackPanel x:Name="ReceiveUsbPanel" Visibility="Collapsed">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="12"/>
+                <ColumnDefinition Width="100"/>
+              </Grid.ColumnDefinitions>
+              <StackPanel Grid.Column="0">
+                <TextBlock Text="This PC port" Style="{StaticResource FieldLabel}"/>
+                <TextBox x:Name="UsbReceivePcPortBox" Text="9440" Style="{StaticResource InputBox}" MaxLength="5" AutomationProperties.Name="This PC USB listen port" ToolTip="The loopback port ftx.exe listens on at 127.0.0.1. Default: 9440."/>
+              </StackPanel>
+              <StackPanel Grid.Column="2">
+                <TextBlock Text="Phone port" Style="{StaticResource FieldLabel}"/>
+                <TextBox x:Name="UsbReceivePhonePortBox" Text="9440" Style="{StaticResource InputBox}" MaxLength="5" AutomationProperties.Name="Phone USB port" ToolTip="The phone's loopback port that adb reverse maps to this PC. Default: 9440."/>
+              </StackPanel>
+            </Grid>
+            <TextBlock x:Name="UsbReceiveHintText" Style="{StaticResource HintText}" Margin="0,8,0,0" Text="USB only: ftx.exe listens on 127.0.0.1, then adb reverse maps the phone&#x2019;s port to this PC. No Wi-Fi fallback."/>
+          </StackPanel>
+        </StackPanel>
+
+        <StackPanel x:Name="ManualPinPanel" Margin="0,8,0,0">
+          <Grid Margin="0,0,0,6">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="PeerPinLabel" Grid.Column="0" Text="Receiver fingerprint" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
+            <Button x:Name="PastePinButton" Grid.Column="1" Content="Paste" Style="{StaticResource InlineActionButton}" IsDefault="False" AutomationProperties.Name="Paste fingerprint from clipboard" ToolTip="Read a 64-character fingerprint from the clipboard. Nothing is submitted."/>
+          </Grid>
+          <TextBox x:Name="PinBox" Style="{StaticResource PinInput}" MaxLength="192" AutomationProperties.Name="Peer SPKI SHA-256 fingerprint" ToolTip="Type or paste the other device's 64-character SPKI SHA-256 fingerprint. Line breaks and grouping separators are accepted."/>
+          <TextBlock x:Name="PinHintText" Style="{StaticResource HintText}" Margin="0,6,0,0" Text="Match all 64 characters with the other device."/>
+        </StackPanel>
+        </StackPanel>
+        <Border x:Name="RememberPanel" Visibility="Collapsed" Background="{DynamicResource C_EAF0FF}" CornerRadius="14" Padding="14,12" Margin="0,14,0,0">
+          <StackPanel>
+            <TextBlock x:Name="RememberTitleText" Text="Transfer verified. Remember this device?" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource C_101B38}" TextWrapping="Wrap"/>
+            <TextBlock x:Name="RememberDetailText" Style="{StaticResource HintText}" Margin="0,4,0,0" Text="Saves the verified fingerprint in this PC&#x2019;s profile so you can choose it next time."/>
+            <TextBlock Text="Device name" Style="{StaticResource FieldLabel}" Margin="0,10,0,6"/>
+            <TextBox x:Name="RememberNameBox" Style="{StaticResource InputBox}" MaxLength="60" AutomationProperties.Name="Name for remembered device"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
+              <Button x:Name="RememberNotNowButton" AutomationProperties.AutomationId="RememberNotNowButton" Content="Not now" Style="{StaticResource SecondaryButton}" MinWidth="88" MinHeight="40" IsDefault="False"/>
+              <Button x:Name="RememberSaveButton" AutomationProperties.AutomationId="RememberSaveButton" Content="Remember device" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" MinHeight="40" MinWidth="140" IsDefault="False"/>
+            </StackPanel>
+          </StackPanel>
+        </Border>
+          </StackPanel>
+        </Border>
+      </Grid>
     </Grid>
   </ScrollViewer>
 
