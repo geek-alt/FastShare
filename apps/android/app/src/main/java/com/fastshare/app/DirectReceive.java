@@ -113,7 +113,7 @@ final class DirectReceive implements AutoCloseable {
                 && wifiPath.equals(path(station, true)), "Wi-Fi or VPN route changed");
         long rx = TrafficStats.getMobileRxBytes(), tx = TrafficStats.getMobileTxBytes();
         require(countersValid(mobileRx + extraRx, rx) && countersValid(mobileTx + extraTx, tx),
-                "Mobile counters reset or unavailable");
+                rx < 0 || tx < 0 ? "Mobile counters unavailable" : "Mobile counters moved backwards");
         if (rx - mobileRx != extraRx || tx - mobileTx != extraTx) {
             extraRx = rx - mobileRx;
             extraTx = tx - mobileTx;
@@ -216,6 +216,13 @@ final class DirectReceive implements AutoCloseable {
 
     private volatile boolean joined;
     private volatile String peer;
+    private volatile String authenticatedAddress;
+    private String member;
+
+    static boolean samePeer(String reported, String authenticated) {
+        return authenticated != null && !authenticated.isEmpty()
+                && (reported == null || reported.equals(authenticated));
+    }
     private String clientKey;
     private int interfaceIndex;
     private void watch() {
@@ -225,7 +232,7 @@ final class DirectReceive implements AutoCloseable {
                 WifiP2pGroup g = group();
                 require(g != null && g.isGroupOwner() && groupKey.equals(key(g)), "Direct group changed");
                 int clients = g.getClientList().size();
-                require(clients <= 1 && (!joined || clients == 1), "Direct peer changed");
+                require(clients <= 1 && (member == null || clients == 1), "Direct peer changed");
                 require(clients == 1 || SystemClock.elapsedRealtime() - started < 120000, "No PC joined in two minutes");
                 NetworkInterface nic = NetworkInterface.getByName(g.getInterface());
                 require(nic != null && nic.getIndex() == interfaceIndex && nic.isUp() && nic.getInterfaceAddresses().stream().anyMatch(a ->
@@ -234,9 +241,21 @@ final class DirectReceive implements AutoCloseable {
                 boolean ready = false;
                 if (clients == 1 && Build.VERSION.SDK_INT >= 35) {
                     android.net.wifi.p2p.WifiP2pDevice client = g.getClientList().iterator().next();
+                    // getClientList is the owner's connected membership list.
+                    // Some drivers omit the DHCP IP or discovery status here.
+                    require(client.deviceAddress != null && !client.deviceAddress.isEmpty()
+                            && (member == null || member.equals(client.deviceAddress)), "Direct member changed");
+                    member = client.deviceAddress;
                     java.net.InetAddress ip = client.getIpAddress();
-                    if (client.status == android.net.wifi.p2p.WifiP2pDevice.CONNECTED
-                            && ip instanceof Inet4Address && ip.isSiteLocalAddress()) {
+                    String socketIp = authenticatedAddress;
+                    if (socketIp != null) {
+                        require(samePeer(ip == null ? null : ip.getHostAddress(), socketIp),
+                                "Direct member and authenticated socket disagree");
+                        // JNI supplies only a numeric RFC1918 IPv4 on the bound
+                        // owner's subnet after mutual TLS with the selected PC.
+                        if (ip == null) ip = android.net.InetAddresses.parseNumericAddress(socketIp);
+                    }
+                    if (ip instanceof Inet4Address && ip.isSiteLocalAddress()) {
                         require(!address.equals(ip.getHostAddress()) && client.deviceAddress != null,
                                 "Invalid Direct peer");
                         String identity = client.deviceAddress + ":" + ip.getHostAddress();
@@ -244,8 +263,17 @@ final class DirectReceive implements AutoCloseable {
                         // UDP connect asks the OS for its preferred source; no datagram is sent.
                         try (java.net.DatagramSocket route = new java.net.DatagramSocket()) {
                             route.connect(ip, PORT);
-                            require(address.equals(route.getLocalAddress().getHostAddress()),
-                                    "OS route does not use Wi-Fi Direct");
+                            java.net.InetAddress source = route.getLocalAddress();
+                            if (!address.equals(source.getHostAddress())) {
+                                LinkProperties link = connectivity.getLinkProperties(original);
+                                NetworkCapabilities caps = connectivity.getNetworkCapabilities(original);
+                                boolean vpn = link != null && caps != null
+                                        && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                                        && link.getLinkAddresses().stream().anyMatch(a -> source.equals(a.getAddress()));
+                                throw new IOException(vpn
+                                        ? "Android selected the VPN for the PC instead of Wi-Fi Direct. No file sent."
+                                        : "Android did not select the Wi-Fi Direct address for the PC. No file sent.");
+                            }
                         }
                         clientKey = identity;
                         peer = ip.getHostAddress();
@@ -254,6 +282,7 @@ final class DirectReceive implements AutoCloseable {
                 }
                 require(ready || !joined, "Direct peer address lost");
                 require(ready || SystemClock.elapsedRealtime() - started < 120000, "No verified PC address");
+                if (ready && !joined) android.util.Log.i("FastShare", "Direct peer and OS route verified");
                 joined = ready;
                 lastGood = SystemClock.elapsedRealtime();
                 Thread.sleep(200);
@@ -264,8 +293,25 @@ final class DirectReceive implements AutoCloseable {
     }
 
     boolean canAccept(long files, long bytes) {
-        return !stopped.get() && SystemClock.elapsedRealtime() - lastGood < 500
-                && accepts(files, bytes, joined) && peer != null && peer.equals(NativeBridge.authenticatedAddress());
+        // DHCP and the client list may lag the TLS callback. Wait only on
+        // the receive worker, never accept until current evidence matches.
+        authenticatedAddress = NativeBridge.authenticatedAddress();
+        if (authenticatedAddress == null || authenticatedAddress.isEmpty()) return false;
+        long until = SystemClock.elapsedRealtime() + 2500;
+        while (!joined && !stopped.get() && !closing && SystemClock.elapsedRealtime() < until) {
+            try { Thread.sleep(50); }
+            catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        String reason = stopped.get() || closing ? "receiver stopped"
+                : !joined ? "no verified Direct client address"
+                : SystemClock.elapsedRealtime() - lastGood >= 500 ? "stale group evidence"
+                : !accepts(files, bytes, true) ? "file count or size outside limits"
+                : peer == null || !peer.equals(NativeBridge.authenticatedAddress()) ? "socket peer does not match group" : null;
+        if (reason != null) android.util.Log.w("FastShare", "Direct offer blocked: " + reason);
+        return reason == null;
     }
 
     boolean stopped() { return stopped.get(); }

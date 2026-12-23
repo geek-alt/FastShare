@@ -81,12 +81,45 @@ namespace FastShare.Windows
                 && FastShareValidation.IsInSubnet(destination, source, bits);
         }
 
-        private static int Prefix(string source)
+        private readonly HashSet<int> priorInterfaces = new HashSet<int>();
+        private int directIndex;
+        private string routeFailure = "waiting for Direct endpoints";
+        private Guid? internetAdapter;
+
+        // A TCP close is normal (e.g. a web request completed). A missing
+        // observation, loss of InternetAccess or changed network is not.
+        internal static bool NetworkIntact(bool? tcp, bool internet, Guid original, Guid current)
         {
+            return tcp.HasValue && internet && original != Guid.Empty && original == current;
+        }
+
+        private void CheckInternet(bool? tcp)
+        {
+            var profile = global::Windows.Networking.Connectivity.NetworkInformation.GetInternetConnectionProfile();
+            var adapter = profile == null ? null : profile.NetworkAdapter;
+            Guid current = adapter == null ? Guid.Empty : adapter.NetworkAdapterId;
+            if (!internetAdapter.HasValue) internetAdapter = current;
+            if (!NetworkIntact(tcp, profile != null && profile.GetNetworkConnectivityLevel() ==
+                    global::Windows.Networking.Connectivity.NetworkConnectivityLevel.InternetAccess,
+                    internetAdapter.Value, current))
+                throw new IOException(!tcp.HasValue ? "TCP monitoring unavailable." : "Internet access or active network changed.");
+        }
+
+        internal static bool IsNewWirelessPath(bool wireless, int index, HashSet<int> prior, int pinned)
+        {
+            return wireless && index > 0 && !prior.Contains(index) && (pinned == 0 || pinned == index);
+        }
+
+        private int Prefix(string source, out int index)
+        {
+            index = 0;
             foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces()) {
                 if (adapter.OperationalStatus != OperationalStatus.Up) continue;
                 foreach (var ip in adapter.GetIPProperties().UnicastAddresses) {
                     if (ip.Address.ToString() != source || ip.IPv4Mask == null) continue;
+                    index = adapter.GetIPProperties().GetIPv4Properties().Index;
+                    if (!IsNewWirelessPath(adapter.NetworkInterfaceType == NetworkInterfaceType.Wireless80211
+                            || DirectRouteEvaluator.IsWfdVirtualAdapter(adapter.Description), index, priorInterfaces, directIndex)) return -1;
                     int bits = 0;
                     bool zero = false;
                     foreach (byte value in ip.IPv4Mask.GetAddressBytes()) {
@@ -111,7 +144,7 @@ namespace FastShare.Windows
             if (raw.Wifi != true || association.Observe() != true) throw new IOException("Original Wi-Fi access point unavailable.");
             if (!vpn.HasValue) vpn = raw.Vpn;
             if (raw.Routes != true || !vpn.HasValue || vpn != raw.Vpn) throw new IOException("Default route or VPN changed.");
-            if (raw.Tcp != true) throw new IOException("An existing TCP connection closed.");
+            CheckInternet(raw.Tcp);
             if (clock.ElapsedMilliseconds - now >= 500) throw new IOException("Network sample expired.");
         }
 
@@ -126,10 +159,15 @@ namespace FastShare.Windows
                 if (source != null && (source != a || destination != b)) return false;
                 source = a; destination = b;
             }
-            if (source == null || !evidence.Sample(source, destination).Healthy) return false;
-            int bits = Prefix(source);
+            if (source == null) return false;
+            int index;
+            int bits = Prefix(source, out index);
+            routeFailure = "no distinct active wireless interface for the Direct endpoints";
             if (!ValidPair(source, destination, bits)) return false;
-            if (initial) { local = source; peer = destination; prefix = bits; }
+            var sample = evidence.SampleConnectedPair(source, destination, index);
+            routeFailure = sample.Reason;
+            if (!sample.Healthy) return false;
+            if (initial) { local = source; peer = destination; prefix = bits; directIndex = index; }
             return source == local && destination == peer && bits == prefix;
         }
 
@@ -139,6 +177,10 @@ namespace FastShare.Windows
             string id = selected.Id;
             if (alreadyPaired && !(await Paired(token).ConfigureAwait(false)).Any(p => p.Id == id))
                 throw new IOException("The selected Wi-Fi Direct pairing is no longer saved.");
+            foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces()) {
+                if (adapter.OperationalStatus != OperationalStatus.Up || !adapter.Supports(NetworkInterfaceComponent.IPv4)) continue;
+                priorInterfaces.Add(adapter.GetIPProperties().GetIPv4Properties().Index);
+            }
             for (int i = 0; i <= 8; i++) {
                 if (i > 0) await Task.Delay(250, token).ConfigureAwait(false);
                 if (!network.SelectPersistentControls(i == 8)) throw new IOException("No stable TCP connections to monitor.");
@@ -181,7 +223,7 @@ namespace FastShare.Windows
                     string reason = saved == false
                         ? "Windows did not retain the pairing. Check Receive via Wi-Fi Direct on the phone and select it again."
                         : failure is OperationCanceledException
-                            ? "Windows did not establish a verified Direct route within 45 seconds."
+                            ? "Direct connection timed out: " + routeFailure + "."
                             : "Windows Wi-Fi Direct connection failed (0x" + failure.HResult.ToString("X8") + "). Check the phone group and OS pairing.";
                     throw new IOException(reason, failure);
                 }

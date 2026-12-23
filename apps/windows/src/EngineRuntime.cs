@@ -801,6 +801,11 @@ namespace FastShare.Windows
         {
             string diagnostic = (diagnosticSummary ?? string.Empty).ToLowerInvariant();
 
+            if (Has(diagnostic, "offer declined")) return "The receiver declined the offer or could not verify the sender.";
+            if (Has(diagnostic, "--require-local-ip") || Has(diagnostic, "--offline-prefix"))
+                return "The required network address or route could not be verified.";
+            if (Has(diagnostic, "os error 10053")) return "The local network stack aborted the connection.";
+            if (Has(diagnostic, "os error 10065")) return "The selected receiver is unreachable on this network.";
             if (Has(diagnostic, "invalid --peer pin") || Has(diagnostic, "peer pin") && Has(diagnostic, "invalid"))
             {
                 return PinRejected;

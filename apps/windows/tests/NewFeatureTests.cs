@@ -36,6 +36,25 @@ namespace FastShare.Windows.Tests
                         TotalBytes = 3000000000L }, i == 3 ? 90 : i * 10);
                 Check.True(t.Rate == 100.0, "progress window");
             });
+            suite.Add("Regular Direct: TCP churn requires intact internet and interface evidence", delegate {
+                Guid network = Guid.NewGuid();
+                Check.True(DirectSend.NetworkIntact(false, true, network, network), "ordinary close");
+                Check.False(DirectSend.NetworkIntact(false, false, network, network), "internet lost");
+                Check.False(DirectSend.NetworkIntact(true, true, network, Guid.NewGuid()), "network changed");
+                Check.False(DirectSend.NetworkIntact(null, true, network, network), "unknown TCP state");
+                var prior = new HashSet<int> { 5, 26 };
+                Check.True(DirectSend.IsNewWirelessPath(true, 13, prior, 0), "new wireless");
+                Check.False(DirectSend.IsNewWirelessPath(true, 5, prior, 0), "LAN");
+                Check.False(DirectSend.IsNewWirelessPath(false, 13, prior, 0), "not wireless");
+                Check.False(DirectSend.IsNewWirelessPath(true, 14, prior, 13), "changed index");
+                var adapters = new List<DirectAdapterRecord> {
+                    new DirectAdapterRecord { Up = true, IfIndex = 13, Unicast = new List<string>{"192.168.49.6"} }
+                };
+                Check.True(DirectRouteEvaluator.MatchesConnectedIndex(adapters, "192.168.49.6", 13, 13), "endpoint index");
+                Check.False(DirectRouteEvaluator.MatchesConnectedIndex(adapters, "192.168.49.6", 26, 13), "VPN route");
+                adapters.Add(adapters[0]);
+                Check.False(DirectRouteEvaluator.MatchesConnectedIndex(adapters, "192.168.49.6", 13, 13), "ambiguous");
+            });
             RegisterProgress(suite);
             RegisterPairing(suite);
             RegisterDevices(suite);

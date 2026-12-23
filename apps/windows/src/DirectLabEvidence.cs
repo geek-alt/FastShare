@@ -50,6 +50,20 @@ namespace FastShare.Windows
     /// </summary>
     internal static class DirectRouteEvaluator
     {
+        internal static bool MatchesConnectedIndex(IList<DirectAdapterRecord> adapters, string localIp, int route, int expected)
+        {
+            if (route <= 0 || route != expected || adapters == null) return false;
+            int indexes = 0, owners = 0;
+            foreach (var a in adapters) {
+                if (a == null) continue;
+                if (a.IfIndex == route) indexes++;
+                if (!a.Up || a.Loopback || a.Unicast == null || !a.Unicast.Contains(localIp)) continue;
+                if (a.IfIndex != route) return false;
+                owners++;
+            }
+            return indexes == 1 && owners == 1;
+        }
+
         internal static bool IsWfdVirtualAdapter(string description)
         {
             if (string.IsNullOrEmpty(description)) return false;
@@ -198,6 +212,13 @@ namespace FastShare.Windows
 
         public DirectEvidenceSample Sample(string localIp, string peerIp)
         {
+            return SampleConnectedPair(localIp, peerIp, 0);
+        }
+
+        // Only the regular WinRT session supplies a verified, newly active
+        // wireless index. The lab's name-based guard stays unchanged.
+        internal DirectEvidenceSample SampleConnectedPair(string localIp, string peerIp, int connectedIndex)
+        {
             Stopwatch watch = Stopwatch.StartNew();
             DirectEvidenceSample sample = new DirectEvidenceSample
             {
@@ -243,6 +264,11 @@ namespace FastShare.Windows
                                 IPAddress source = ParseSockaddr(bestSource);
                                 routeReason = DirectRouteEvaluator.Evaluate(routeIndex, source == null ? null : source.ToString(),
                                     adapters, localIp, out routeMatched, out adapterMatched);
+                                if (connectedIndex > 0 && routeMatched) {
+                                    adapterMatched = DirectRouteEvaluator.MatchesConnectedIndex(
+                                        adapters, localIp, routeIndex, connectedIndex);
+                                    routeReason = adapterMatched ? "ok" : "Direct interface mismatch";
+                                }
                             }
                         }
                         finally

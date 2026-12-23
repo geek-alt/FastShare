@@ -11,6 +11,14 @@ public class DirectReceiveTest {
         assertFalse(DirectReceive.countersValid(404, -1));
     }
 
+    @Test public void directClientMustMatchAuthenticatedSocketWhenReported() {
+        assertTrue(DirectReceive.samePeer("192.168.49.6", "192.168.49.6"));
+        assertTrue(DirectReceive.samePeer(null, "192.168.49.6"));
+        assertFalse(DirectReceive.samePeer("192.168.49.8", "192.168.49.6"));
+        assertFalse(DirectReceive.samePeer(null, null));
+        assertFalse(DirectReceive.samePeer(null, ""));
+    }
+
     @Test public void acceptsOnlyJoinedSingleFileInRange() {
         assertFalse(DirectReceive.accepts(1, 123, false));
         assertFalse(DirectReceive.accepts(2, 123, true));
