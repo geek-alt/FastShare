@@ -362,6 +362,7 @@ namespace FastShare.Windows
         private bool _offerDecisionSent;
         private bool _offerDeclined;
         private bool _offerTimedOut;
+        private bool _offerTaskbarFlashActive;
         private string _activePeerPin;
         private string[] _activeTrustedPins;
         private string _signedReceipt;
@@ -1056,6 +1057,12 @@ namespace FastShare.Windows
 
         /// <summary>Test seams: shorten the mandatory offer decision timeout and supply a subnet mask for synthetic local IPs.</summary>
         internal double? OfferDecisionSecondsOverride { get; set; }
+
+        /// <summary>Test seams: observe or substitute the one-time offer window activate and taskbar flash without touching the desktop.</summary>
+        internal int OfferWindowActivateAttempts { get; private set; }
+        internal int OfferWindowFlashAttempts { get; private set; }
+        internal Func<bool> OfferActivateOverride { get; set; }
+        internal Func<bool> OfferFlashOverride { get; set; }
 
         /// <summary>Test seam: inject local NIC snapshots for Offline Wi-Fi detection (no real network is touched).</summary>
         internal IOfflineWifiDetector OfflineDetectorOverride { get; set; }
@@ -3999,6 +4006,13 @@ namespace FastShare.Windows
         private void OnPreviewKeyDown(object sender, KeyEventArgs e)
         {
             if (e.Key != Key.Escape || _closing) return;
+            if (_offerPending && !_offerDecisionSent)
+            {
+                // Escape is an explicit decline; it never accepts and works even while the receive child is busy.
+                e.Handled = true;
+                ResolveOfferDecline(false);
+                return;
+            }
             if (_appearanceOpen)
             {
                 e.Handled = true;
@@ -5953,6 +5967,7 @@ namespace FastShare.Windows
         private void FinishRun()
         {
             _offerTimer.Stop();
+            StopOfferTaskbarFlash();
             _offerPending = false;
             _offerDecisionSent = true;
             if (_transferScene != null) _transferScene.Hide();
@@ -6485,6 +6500,7 @@ namespace FastShare.Windows
             {
                 // Cancel while an offer dialog is open fails closed: nothing is accepted, declined, or saved.
                 _offerTimer.Stop();
+                StopOfferTaskbarFlash();
                 _offerPending = false;
                 _offerDecisionSent = true;
                 ResetOverlayCard(_offerCard, _offerCardScale);
@@ -6533,6 +6549,102 @@ namespace FastShare.Windows
             else UpdateOfferCountdownText();
         }
 
+        /// <summary>Default 60 s decision window, comfortably below the 90 s native offer deadline.</summary>
+        private const double OfferDecisionSecondsDefault = 60.0;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+        [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+        private static extern bool FlashWindowEx(ref FLASHWINFO pwfi);
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct FLASHWINFO
+        {
+            public uint cbSize;
+            public IntPtr hwnd;
+            public uint dwFlags;
+            public uint uCount;
+            public uint dwTimeout;
+        }
+
+        /// <summary>
+        /// Reveals the real visible main window when a genuine offer arrives: restores it if minimized, tries Activate once,
+        /// then flashes the taskbar button when Windows refuses the foreground. Never sets Topmost and never touches
+        /// offscreen test windows (those hosts set ShowInTaskbar=false).
+        /// </summary>
+        private void RevealOfferWindow()
+        {
+            if (_closing || !IsVisible || !ShowInTaskbar) return;
+            try
+            {
+                if (WindowState == WindowState.Minimized)
+                {
+                    WindowState = WindowState.Normal;
+                }
+                if (WindowState == WindowState.Minimized) return;
+                OfferWindowActivateAttempts++;
+                bool active;
+                if (OfferActivateOverride != null)
+                {
+                    active = OfferActivateOverride();
+                }
+                else
+                {
+                    Activate();
+                    active = IsActive;
+                }
+                if (!active) FlashOfferTaskbar();
+            }
+            catch (Exception)
+            {
+                // Reveal is best effort; the offer still opens and stays open even if Windows refuses activation.
+                try { FlashOfferTaskbar(); } catch (Exception) { }
+            }
+        }
+
+        private void FlashOfferTaskbar()
+        {
+            OfferWindowFlashAttempts++;
+            if (OfferFlashOverride != null)
+            {
+                OfferFlashOverride();
+                return;
+            }
+            IntPtr handle = new WindowInteropHelper(this).Handle;
+            if (handle == IntPtr.Zero) return;
+            FLASHWINFO info = new FLASHWINFO();
+            info.cbSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf(typeof(FLASHWINFO));
+            info.hwnd = handle;
+            // FLASHW_ALL | FLASHW_TIMERNOFG: flash caption and taskbar until the user brings FastShare forward.
+            info.dwFlags = 0x00000003u | 0x0000000Cu;
+            info.uCount = uint.MaxValue;
+            info.dwTimeout = 0;
+            // FlashWindowEx returns the previous caption flash state, not success; always remember we requested flashing.
+            FlashWindowEx(ref info);
+            _offerTaskbarFlashActive = true;
+        }
+
+        private void StopOfferTaskbarFlash()
+        {
+            if (!_offerTaskbarFlashActive) return;
+            _offerTaskbarFlashActive = false;
+            if (OfferFlashOverride != null) return;
+            try
+            {
+                IntPtr handle = new WindowInteropHelper(this).Handle;
+                if (handle == IntPtr.Zero) return;
+                FLASHWINFO info = new FLASHWINFO();
+                info.cbSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf(typeof(FLASHWINFO));
+                info.hwnd = handle;
+                info.dwFlags = 0; // FLASHW_STOP
+                info.uCount = 0;
+                info.dwTimeout = 0;
+                FlashWindowEx(ref info);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
         /// <summary>Shows the mandatory offer dialog from FTX_OFFER. Only a real offer from the running receive child reaches here.</summary>
         private void ShowFileOffer(EngineEvent engineEvent)
         {
@@ -6550,7 +6662,7 @@ namespace FastShare.Windows
             long total = engineEvent.OfferTotalBytes;
             _offerPending = true;
             _offerDecisionSent = false;
-            _offerSecondsLeft = Math.Max(1, (int)Math.Ceiling(OfferDecisionSecondsOverride ?? 20.0));
+            _offerSecondsLeft = Math.Max(1, (int)Math.Ceiling(OfferDecisionSecondsOverride ?? OfferDecisionSecondsDefault));
             _offerTitleText.Text = known != null ? "Accept file from " + known.Name + "?" : "Accept this file?";
             _offerIntroText.Text = known != null
                 ? "This saved sender offered you a file. Nothing is saved unless you accept, and only a verified transfer counts as complete."
@@ -6568,6 +6680,7 @@ namespace FastShare.Windows
             UpdateOfferCountdownText();
             _offerScroll.ScrollToHome();
             UpdateInteractionState();
+            RevealOfferWindow();
             AnimateOverlayCard(_offerCard, _offerCardScale);
             _offerTimer.Stop();
             _offerTimer.Interval = TimeSpan.FromSeconds(1);
@@ -6593,6 +6706,7 @@ namespace FastShare.Windows
                 _offerDecisionSent = true;
                 _offerPending = false;
                 _offerTimer.Stop();
+                StopOfferTaskbarFlash();
                 ResetOverlayCard(_offerCard, _offerCardScale);
                 if (session != null) session.Cancel();
                 UpdateInteractionState();
@@ -6602,6 +6716,7 @@ namespace FastShare.Windows
             _offerDecisionSent = true;
             _offerPending = false;
             _offerTimer.Stop();
+            StopOfferTaskbarFlash();
             ResetOverlayCard(_offerCard, _offerCardScale);
             UpdateInteractionState();
             SetWorkingFrame("Connected \u00b7 Waiting for file", "Offer accepted. Waiting for the sender to start sending the file.", 0.0, false);
@@ -6620,15 +6735,23 @@ namespace FastShare.Windows
             else _offerDeclined = true;
             _offerPending = false;
             _offerTimer.Stop();
+            StopOfferTaskbarFlash();
             if (_transferScene != null) _transferScene.Hide();
             if (_transferPercentBig != null) _transferPercentBig.Visibility = Visibility.Collapsed;
             ResetOverlayCard(_offerCard, _offerCardScale);
             FtxSession session = _session;
             if (session != null)
             {
-                // Decline on stdin and stop the child immediately: fail closed with no partial success.
-                try { session.WriteInputLine("decline"); } catch (Exception) { }
-                session.Cancel();
+                try
+                {
+                    // Coordinated decline then stop, called at most once: the child gets the decline and is stopped. Fail closed.
+                    session.DeclineAndStop();
+                }
+                catch (Exception)
+                {
+                    // If the coordinated path throws, still stop the child directly. Nothing is accepted.
+                    try { session.Cancel(); } catch (Exception) { }
+                }
             }
             if (_closing) return;
             UpdateInteractionState();
@@ -7940,6 +8063,7 @@ namespace FastShare.Windows
             }
             CloseWiFiInfoPopup(false);
             _offerTimer.Stop();
+            StopOfferTaskbarFlash();
             _offerPending = false;
             _offerDecisionSent = true;
             FtxSession discovery = _discoverySession;

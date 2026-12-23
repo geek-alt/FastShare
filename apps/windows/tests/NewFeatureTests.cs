@@ -2329,6 +2329,73 @@ namespace FastShare.Windows.Tests
                     LocalSubnet.InterfaceMaskSourceOverrideForTests = previous;
                 }
             });
+
+            suite.Add("offer decline: delivered decline waits for the child's own rejection instead of racing it with Cancel", delegate
+            {
+                using (TempDir temp = new TempDir("decline-grace"))
+                using (FtxSession session = new FtxSession(FakeCommand("receive-full-states", true), temp.Path, true))
+                {
+                    Check.True(session.Start(), "receive child starts with stdin open");
+                    Task<ProcessOutcome> read = session.ReadAsync(null, null);
+                    System.Diagnostics.Stopwatch elapsed = System.Diagnostics.Stopwatch.StartNew();
+                    session.DeclineAndStop();
+                    Check.True(elapsed.ElapsedMilliseconds < 1000, "DeclineAndStop returns to the UI without waiting");
+                    Check.True(Task.WhenAny(read, Task.Delay(5000)).GetAwaiter().GetResult() == read, "child finishes after receiving decline");
+                    elapsed.Stop();
+                    ProcessOutcome outcome = read.GetAwaiter().GetResult();
+                    Check.Equal(5, outcome.ExitCode, "fake child's declined exit code is observed");
+                    Check.False(outcome.WasCancelled, "delivered decline is not reported as a forced cancel");
+                    Check.Contains("offer declined by receiver", outcome.DiagnosticSummary, "child had time to print its negative response");
+                    Check.True(elapsed.ElapsedMilliseconds >= 200, "child was allowed to run until it read decline, not killed immediately");
+                }
+            });
+
+            suite.Add("offer decline: ignored decline is cancelled by a bounded fallback without touching another session", delegate
+            {
+                using (TempDir temp = new TempDir("decline-fallback"))
+                {
+                    using (FtxSession ignored = new FtxSession(FakeCommand("receive-hang-listening", true), temp.Path, true))
+                    using (FtxSession other = new FtxSession(FakeCommand("receive-hang-listening", true), temp.Path, true))
+                    {
+                        Check.True(ignored.Start(), "declining child starts");
+                        Check.True(other.Start(), "independent receive child starts");
+                        Task<ProcessOutcome> readIgnored = ignored.ReadAsync(null, null);
+                        Task<ProcessOutcome> readOther = other.ReadAsync(null, null);
+                        System.Diagnostics.Stopwatch call = System.Diagnostics.Stopwatch.StartNew();
+                        ignored.DeclineAndStop();
+                        call.Stop();
+                        Check.True(call.ElapsedMilliseconds < 1000, "DeclineAndStop returns without blocking on the grace period");
+                        System.Diagnostics.Stopwatch wait = System.Diagnostics.Stopwatch.StartNew();
+                        Check.True(Task.WhenAny(readIgnored, Task.Delay(7000)).GetAwaiter().GetResult() == readIgnored, "bounded fallback stops a child that ignores decline");
+                        wait.Stop();
+                        ProcessOutcome stopped = readIgnored.GetAwaiter().GetResult();
+                        Check.True(stopped.WasCancelled, "fallback cancellation marks the ignored decline as cancelled");
+                        Check.True(stopped.ExitCode != 0, "fallback cancellation terminates the child");
+                        Check.True(wait.ElapsedMilliseconds >= 1000 && wait.ElapsedMilliseconds < 6000, "fallback waits about the bounded grace period, actual=" + wait.ElapsedMilliseconds);
+                        Check.False(other.WaitForExit(0), "fallback cancel is scoped to the declined session only");
+                        other.Cancel();
+                        ProcessOutcome otherOutcome = readOther.GetAwaiter().GetResult();
+                        Check.True(otherOutcome.WasCancelled, "explicit cancel still stops the independent child");
+                    }
+                }
+            });
+
+            suite.Add("offer decline: delivery failure cancels immediately instead of waiting for the fallback", delegate
+            {
+                using (TempDir temp = new TempDir("decline-immediate"))
+                using (FtxSession closedInput = new FtxSession(FakeCommand("receive-hang-listening", true), temp.Path))
+                {
+                    Check.True(closedInput.Start(), "child with closed stdin starts");
+                    Task<ProcessOutcome> read = closedInput.ReadAsync(null, null);
+                    System.Diagnostics.Stopwatch elapsed = System.Diagnostics.Stopwatch.StartNew();
+                    closedInput.DeclineAndStop();
+                    Check.True(Task.WhenAny(read, Task.Delay(3000)).GetAwaiter().GetResult() == read, "failed decline delivery cancels without the grace wait");
+                    elapsed.Stop();
+                    ProcessOutcome outcome = read.GetAwaiter().GetResult();
+                    Check.True(outcome.WasCancelled, "failed decline delivery is cancelled");
+                    Check.True(elapsed.ElapsedMilliseconds < 1000, "immediate cancel does not wait for the decline fallback, actual=" + elapsed.ElapsedMilliseconds);
+                }
+            });
         }
 
         private static void RegisterDropFiles(TestSuite suite)

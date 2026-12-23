@@ -26,7 +26,7 @@ namespace FastShare.Windows
         private readonly TaskCompletionSource<bool> decision = new TaskCompletionSource<bool>();
         private volatile bool cancelled;
         private volatile bool awaitingDecision;
-        private Task<ProcessOutcome> task;
+        private volatile Task<ProcessOutcome> task;
         private readonly FtxCommand command;
         internal NativeTransfer(FtxCommand value) { command = value; }
 
@@ -46,6 +46,14 @@ namespace FastShare.Windows
             cancelled = true;
             decision.TrySetResult(false);
             try { fs_cancel(id); } catch (Exception) { }
+        }
+        internal bool IsRunning
+        {
+            get
+            {
+                Task<ProcessOutcome> current = task;
+                return current != null && !current.IsCompleted;
+            }
         }
         internal bool Wait(int ms) { return task == null || task.Wait(ms); }
         internal Task<ProcessOutcome> Run(EngineOutputParser parser, Action<EngineEvent> emit)

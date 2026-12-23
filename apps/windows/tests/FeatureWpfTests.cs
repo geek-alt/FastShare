@@ -45,6 +45,8 @@ namespace FastShare.Windows.Tests
             suite.Add("WPF Direct two-file reuse: startup/drop two-path preselection, review shows both paths, sizes, same-connection and Receive two files guidance with unchanged labels; second-stage timing reset, second-only CSV, first verified shown on second failure", DirectTwoFileReuseFlow);
             suite.Add("WPF nearby search: explicit bounded discover refreshes Seen nearby hints for known private same-subnet pins only, used for one send and never persisted", NearbySearchFlow);
             suite.Add("WPF receive consent: visibility opt-in advertises only Wi-Fi receive; FTX_OFFER shows saved sender + sanitized bounded details; Accept/Decline/timeout fail closed", ReceiveConsentFlow);
+            suite.Add("WPF incoming offer: direct Root overlay is visible and hit-testable at 920x740 and 640x420, Accept/Decline stay pinned outside scrolling details, long names wrap without clipping, 60s countdown, Escape declines, and renders offer-preview.png", IncomingOfferPresentationFlow);
+            suite.Add("WPF incoming offer reveal: offscreen tests untouched, minimized real window restores, one Activate attempt, taskbar flash only when activation fails, never Topmost", IncomingOfferWindowRevealFlow);
             suite.Add("WPF drop and launch polish: dropping or launching with one local file selects only, unsafe inputs ignored, locks respected, subtle cue and hint", DropAndLaunchFlow);
             suite.Add("WPF friendly review: saved phone name front and center with file/destination, transport, consent; connection details collapsed and keyboard accessible; manual review unchanged", FriendlyReviewFlow);
             suite.Add("WPF Offline Wi-Fi: quiet No router? entry, guided tutorial, explicit Use this connection detection, active state + Exit, no auto scanning or advertising, USB blocked", OfflineDialogAndStateFlow);
@@ -1090,6 +1092,299 @@ namespace FastShare.Windows.Tests
                     finally
                     {
                         if (!closed) window.Close();
+                    }
+                }
+            }
+        }
+
+        private static bool IsDescendantOf(DependencyObject node, DependencyObject ancestor)
+        {
+            while (node != null)
+            {
+                if (object.ReferenceEquals(node, ancestor)) return true;
+                DependencyObject parent = VisualTreeHelper.GetParent(node);
+                if (parent == null)
+                {
+                    FrameworkElement element = node as FrameworkElement;
+                    if (element != null) parent = element.Parent;
+                }
+                node = parent;
+            }
+            return false;
+        }
+
+        private static DependencyObject HitTestVisual(FrameworkElement root, Point point)
+        {
+            HitTestResult result = VisualTreeHelper.HitTest(root, point);
+            return result == null ? null : result.VisualHit;
+        }
+
+        private static bool HitTestHits(FrameworkElement root, FrameworkElement target)
+        {
+            if (target == null || !target.IsVisible || target.ActualWidth <= 0.0 || target.ActualHeight <= 0.0) return false;
+            Point center = target.TranslatePoint(new Point(target.ActualWidth / 2.0, target.ActualHeight / 2.0), root);
+            DependencyObject hit = HitTestVisual(root, center);
+            return hit != null && IsDescendantOf(hit, target);
+        }
+
+        private static void AssertInsideHorizontal(FrameworkElement element, FrameworkElement ancestor, string message)
+        {
+            Rect bounds = BoundsIn(element, ancestor);
+            Check.True(bounds.Left >= -1.0 && bounds.Right <= ancestor.ActualWidth + 1.0,
+                message + "; left=" + bounds.Left.ToString("F1", CultureInfo.InvariantCulture) + " right=" + bounds.Right.ToString("F1", CultureInfo.InvariantCulture) + " ancestor=" + ancestor.ActualWidth.ToString("F1", CultureInfo.InvariantCulture));
+        }
+
+        private static void AssertPinnedOfferButtons(MainWindow window, FrameworkElement root, Border card, ScrollViewer scroll, Button accept, Button decline, string label)
+        {
+            Check.False(IsDescendantOf(accept, scroll), label + ": Accept lives outside the scrolling details");
+            Check.False(IsDescendantOf(decline, scroll), label + ": Decline lives outside the scrolling details");
+            Check.True(accept.IsVisible && decline.IsVisible && accept.IsEnabled && decline.IsEnabled, label + ": both offer buttons visible and enabled");
+            Check.True(accept.ActualHeight >= 40.0 && decline.ActualHeight >= 40.0, label + ": offer buttons keep full height; " + accept.ActualHeight + "/" + decline.ActualHeight);
+            Rect acceptBounds = BoundsIn(accept, root);
+            Rect declineBounds = BoundsIn(decline, root);
+            Rect cardBounds = BoundsIn(card, root);
+            Rect scrollBounds = BoundsIn(scroll, root);
+            Check.True(acceptBounds.Left >= -1.0 && acceptBounds.Right <= root.ActualWidth + 1.0 && acceptBounds.Top >= -1.0 && acceptBounds.Bottom <= root.ActualHeight + 1.0,
+                label + ": Accept fully inside window; " + acceptBounds);
+            Check.True(declineBounds.Left >= -1.0 && declineBounds.Right <= root.ActualWidth + 1.0 && declineBounds.Top >= -1.0 && declineBounds.Bottom <= root.ActualHeight + 1.0,
+                label + ": Decline fully inside window; " + declineBounds);
+            Check.True(acceptBounds.Left >= cardBounds.Left - 1.0 && acceptBounds.Right <= cardBounds.Right + 1.0 && acceptBounds.Top >= cardBounds.Top - 1.0 && acceptBounds.Bottom <= cardBounds.Bottom + 1.0,
+                label + ": Accept fully inside the offer card; " + acceptBounds + " card=" + cardBounds);
+            Check.True(declineBounds.Left >= cardBounds.Left - 1.0 && declineBounds.Right <= cardBounds.Right + 1.0 && declineBounds.Top >= cardBounds.Top - 1.0 && declineBounds.Bottom <= cardBounds.Bottom + 1.0,
+                label + ": Decline fully inside the offer card; " + declineBounds + " card=" + cardBounds);
+            Check.True(scrollBounds.Top >= cardBounds.Top - 1.0 && scrollBounds.Bottom <= acceptBounds.Top + 1.0 && scrollBounds.Bottom <= declineBounds.Top + 1.0,
+                label + ": pinned footer sits below the details scroll viewport; scroll=" + scrollBounds + " accept=" + acceptBounds);
+            Check.True(HitTestHits(root, accept) && HitTestHits(root, decline), label + ": both offer buttons are genuine hit-test targets");
+            Point center = new Point(root.ActualWidth / 2.0, root.ActualHeight / 2.0);
+            DependencyObject overlay = Ui<Grid>(window, "OfferOverlay");
+            DependencyObject topHit = HitTestVisual(root, center);
+            Check.True(topHit != null && IsDescendantOf(topHit, overlay), label + ": offer overlay sits on top of form and progress at window center; hit=" + (topHit == null ? "null" : topHit.GetType().Name));
+        }
+
+        private static bool ButtonsUnchanged(Button accept, Button decline, FrameworkElement root, Rect acceptBefore, Rect declineBefore)
+        {
+            Rect acceptAfter = BoundsIn(accept, root);
+            Rect declineAfter = BoundsIn(decline, root);
+            return Math.Abs(acceptAfter.Left - acceptBefore.Left) < 0.5 && Math.Abs(acceptAfter.Top - acceptBefore.Top) < 0.5
+                && Math.Abs(declineAfter.Left - declineBefore.Left) < 0.5 && Math.Abs(declineAfter.Top - declineBefore.Top) < 0.5;
+        }
+
+        private static void SaveOfferPreview(MainWindow window, string fileName)
+        {
+            FrameworkElement root = window.RootVisual;
+            window.UpdateLayout();
+            int width = (int)Math.Round(root.ActualWidth);
+            int height = (int)Math.Round(root.ActualHeight);
+            Check.True(width > 600 && height > 400, fileName + " should render the whole window layout; " + width + "x" + height);
+            RenderTargetBitmap bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(root);
+            PngBitmapEncoder encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            string outPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, fileName);
+            using (FileStream stream = new FileStream(outPath, FileMode.Create, FileAccess.Write, FileShare.None)) encoder.Save(stream);
+            byte[] png = File.ReadAllBytes(outPath);
+            Check.SequenceEqual(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, png.Take(8), fileName + " PNG signature");
+            Check.True(png.Length > 20000, fileName + " should contain substantive rendered UI; bytes=" + png.Length);
+            int pngWidth = (png[16] << 24) | (png[17] << 16) | (png[18] << 8) | png[19];
+            int pngHeight = (png[20] << 24) | (png[21] << 16) | (png[22] << 8) | png[23];
+            Check.Equal(width, pngWidth, fileName + " width");
+            Check.Equal(height, pngHeight, fileName + " height");
+        }
+
+        private static void IncomingOfferPresentationFlow()
+        {
+            using (TempDir temp = new TempDir("wpf-offer-presentation"))
+            {
+                string folder = Path.Combine(temp.Path, "Inbox");
+                Directory.CreateDirectory(folder);
+                EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "Local AppData"));
+                DeviceStore seed = new DeviceStore(paths);
+                string longSender = "Alexandra's Very Long Saved Phone Name (Galaxy S24 Ultra, Living Room)";
+                DeviceProfile sender = seed.SavePairedPeer(longSender, Pin, "192.168.1.77");
+                Check.True(seed.Save(), "seed saved");
+                Check.True(longSender.Length > 60 && sender.Name.Length >= 55 && sender.Name.Length <= 60, "saved sender name is long and realistic; " + sender.Name.Length);
+                string longLeaf = "Quarterly_Financial_Report_2026_Final_Approved_Long_File_Name_With_Extra_Details_For_The_Board_Meeting.pdf";
+                using (new EnvScope("FAKEFTX_SCENARIO", "receive-full-states"))
+                using (new EnvScope("FAKEFTX_OFFER_PATH", "deeply/nested/fake/phone/folder/" + longLeaf))
+                {
+                    MainWindow window = OpenWindow(paths, new StaticSuggester("192.168.1.10"), SelfExe(), false, 920, 740);
+                    try
+                    {
+                        PrepareSimpleReceive(window, folder, sender.Id);
+                        OpenAndApprove(window);
+                        Check.True(WaitFor(window, delegate { return window.IsOfferOpen && Ui<Button>(window, "OfferAcceptButton").IsEnabled; }, 10000), "genuine FTX_OFFER opens the offer dialog; title=" + Ui<TextBlock>(window, "StatusTitle").Text);
+                        Pump(window);
+
+                        FrameworkElement root = window.RootVisual;
+                        Grid offerOverlay = Ui<Grid>(window, "OfferOverlay");
+                        Grid offlineOverlay = Ui<Grid>(window, "OfflineOverlay");
+                        Grid pairOverlay = Ui<Grid>(window, "PairOverlay");
+                        Border card = Ui<Border>(window, "OfferCard");
+                        ScrollViewer scroll = Ui<ScrollViewer>(window, "OfferScroll");
+                        Button accept = Ui<Button>(window, "OfferAcceptButton");
+                        Button decline = Ui<Button>(window, "OfferDeclineButton");
+                        TextBlock title = Ui<TextBlock>(window, "OfferTitleText");
+                        TextBlock intro = Ui<TextBlock>(window, "OfferIntroText");
+                        TextBlock from = Ui<TextBlock>(window, "OfferFromValue");
+                        TextBlock file = Ui<TextBlock>(window, "OfferFileValue");
+                        TextBlock size = Ui<TextBlock>(window, "OfferSizeValue");
+                        TextBlock timeout = Ui<TextBlock>(window, "OfferTimeoutText");
+
+                        // Both overlays must be direct children of Root, never trapped inside collapsed PairOverlay.
+                        Check.True(object.ReferenceEquals(VisualTreeHelper.GetParent(offerOverlay), root), "OfferOverlay is a direct child of Root");
+                        Check.True(object.ReferenceEquals(VisualTreeHelper.GetParent(offlineOverlay), root), "OfflineOverlay is a direct child of Root");
+                        Check.Equal(Visibility.Collapsed, pairOverlay.Visibility, "PairOverlay stays collapsed and does not own the offer");
+                        Check.Equal(Visibility.Visible, offerOverlay.Visibility, "offer overlay visible");
+                        Check.True(offerOverlay.IsVisible, "offer overlay is genuinely visible (not hidden inside a collapsed ancestor)");
+                        Check.True(offerOverlay.ActualWidth > 600.0 && offerOverlay.ActualHeight > 400.0, "offer overlay covers the window; " + offerOverlay.ActualWidth + "x" + offerOverlay.ActualHeight);
+                        int offerZ = Panel.GetZIndex(offerOverlay);
+                        foreach (string other in new string[] { "KeyOverlay", "ConfirmOverlay", "PairOverlay", "OfflineOverlay", "WiFiInfoLayer", "AppearanceLayer" })
+                        {
+                            Check.True(offerZ > Panel.GetZIndex(Ui<Grid>(window, other)), "offer overlay ZIndex sits above " + other);
+                        }
+
+                        // Fake saved phone data, bounded sanitization, countdown and deny-by-default controls.
+                        Check.Equal("Accept file from " + sender.Name + "?", title.Text, "long saved sender name shown in the title");
+                        Check.Equal(sender.Name + " \u00b7 saved sender", from.Text, "long sender shown in FROM row");
+                        string expectedFile = FastShareValidation.SanitizeOfferFileName("deeply/nested/fake/phone/folder/" + longLeaf);
+                        Check.Equal(expectedFile, file.Text, "long nested fake phone path is sanitized to its bounded basename");
+                        Check.True(expectedFile.Length <= 80 && expectedFile.EndsWith("\u2026", StringComparison.Ordinal), "long filename is bounded with an ellipsis");
+                        Check.Equal("1 file \u00b7 8.0 MiB", size.Text, "file size row");
+                        Check.False(accept.IsDefault, "Accept is never the default button");
+                        Check.False(decline.IsDefault, "Decline is never the default button");
+                        Check.True(accept.IsEnabled && decline.IsEnabled, "both offer decisions are enabled");
+                        Check.True(accept.IsVisible && decline.IsVisible, "both offer decisions are visible");
+
+                        System.Text.RegularExpressions.Match countdown = System.Text.RegularExpressions.Regex.Match(timeout.Text, @"automatically in (\d+)s");
+                        Check.True(countdown.Success, "countdown text present: " + timeout.Text);
+                        int seconds = int.Parse(countdown.Groups[1].Value, CultureInfo.InvariantCulture);
+                        Check.True(seconds >= 58 && seconds <= 60, "default offer countdown is 60s, not 20s; seen " + seconds);
+                        Check.False(timeout.Text.Contains("in 20s"), "old 20s countdown is gone");
+
+                        // 920x740: long sender and filename wrap within the card, buttons pinned and hit-testable.
+                        Check.True(title.ActualHeight > 30.0, "long sender title wraps to multiple lines; h=" + title.ActualHeight);
+                        Check.True(from.ActualHeight > 20.0, "long sender FROM value wraps; h=" + from.ActualHeight);
+                        Check.True(file.ActualHeight > 20.0, "long sanitized filename wraps; h=" + file.ActualHeight);
+                        Check.True(timeout.ActualHeight > 15.0, "timeout text wraps; h=" + timeout.ActualHeight);
+                        AssertInsideHorizontal(title, card, "long title stays inside card");
+                        AssertInsideHorizontal(intro, card, "intro stays inside card");
+                        AssertInsideHorizontal(from, card, "FROM value stays inside card");
+                        AssertInsideHorizontal(file, card, "FILE value stays inside card");
+                        AssertInsideHorizontal(size, card, "SIZE value stays inside card");
+                        AssertInsideHorizontal(timeout, card, "timeout text stays inside card");
+                        AssertPinnedOfferButtons(window, root, card, scroll, accept, decline, "920x740");
+
+                        // Render the genuine offer state with fake phone data for visual review.
+                        SaveOfferPreview(window, "offer-preview.png");
+
+                        // 640x420 small window: details scroll, Accept/Decline remain pinned, visible, unclipped and hit-testable.
+                        Resize(window, 640, 420);
+                        Pump(window);
+                        Check.True(offerOverlay.IsVisible && offerOverlay.ActualHeight > 300.0, "offer remains visible in the small window; h=" + offerOverlay.ActualHeight);
+                        Check.True(scroll.ScrollableHeight > 10.0, "long details overflow into the offer scroll region at 640x420; scrollable=" + scroll.ScrollableHeight);
+                        AssertPinnedOfferButtons(window, root, card, scroll, accept, decline, "640x420");
+                        AssertInsideHorizontal(title, card, "long title wraps inside the narrow card");
+                        AssertInsideHorizontal(file, card, "long filename wraps inside the narrow card");
+                        AssertInsideHorizontal(from, card, "long sender wraps inside the narrow card");
+                        Check.True(title.ActualHeight > 30.0, "long title stays wrapped at 640x420; h=" + title.ActualHeight);
+                        Rect acceptBefore = BoundsIn(accept, root);
+                        Rect declineBefore = BoundsIn(decline, root);
+                        scroll.ScrollToEnd();
+                        Pump(window);
+                        Check.True(scroll.VerticalOffset > 0.0, "offer details actually scrolled");
+                        Check.True(ButtonsUnchanged(accept, decline, root, acceptBefore, declineBefore), "pinned buttons do not move when the details scroll");
+                        Check.True(HitTestHits(root, accept) && HitTestHits(root, decline), "pinned buttons stay hit-testable after scrolling details to the end");
+                        scroll.ScrollToHome();
+                        Pump(window);
+                        Check.True(HitTestHits(root, accept) && HitTestHits(root, decline), "pinned buttons stay hit-testable after scrolling details back to the top");
+
+                        // Escape declines explicitly: no implicit acceptance, nothing saved, offscreen host undisturbed.
+                        KeyEventArgs esc = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window), 0, Key.Escape) { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+                        window.RaiseEvent(esc);
+                        Pump(window);
+                        Check.True(esc.Handled, "Escape is handled by the pending offer");
+                        Check.False(window.IsOfferOpen, "Escape declines and closes the pending offer");
+                        Check.Equal(Visibility.Collapsed, offerOverlay.Visibility, "offer overlay hidden after Escape decline");
+                        Check.True(WaitFor(window, delegate { return !window.IsBusy && Ui<TextBlock>(window, "StatusTitle").Text == "Offer declined"; }, 8000), "Escape decline ends as Offer declined; title=" + Ui<TextBlock>(window, "StatusTitle").Text);
+                        Check.Contains("nothing was saved", Ui<TextBlock>(window, "StatusDetail").Text.ToLowerInvariant(), "decline states nothing was saved");
+                        Check.True(Directory.GetFiles(folder).Length == 0, "Escape decline saves nothing");
+                        Check.Equal(0, window.OfferWindowActivateAttempts, "offscreen test window is never activated");
+                        Check.Equal(0, window.OfferWindowFlashAttempts, "offscreen test window is never flashed");
+                        Check.False(window.Topmost, "offer never leaves Topmost set");
+                    }
+                    finally
+                    {
+                        window.Close();
+                    }
+                }
+            }
+        }
+
+        private static void IncomingOfferWindowRevealFlow()
+        {
+            using (TempDir temp = new TempDir("wpf-offer-reveal"))
+            {
+                string folder = Path.Combine(temp.Path, "Inbox");
+                Directory.CreateDirectory(folder);
+                EnginePaths paths = new EnginePaths(Path.Combine(temp.Path, "Local AppData"));
+                DeviceStore seed = new DeviceStore(paths);
+                DeviceProfile sender = seed.SavePairedPeer("Pixel 9", Pin, "192.168.1.77");
+                Check.True(seed.Save(), "seed saved");
+                using (new EnvScope("FAKEFTX_SCENARIO", "receive-full-states"))
+                {
+                    MainWindow window = OpenWindow(paths, new StaticSuggester("192.168.1.10"), SelfExe(), false, 920, 740);
+                    try
+                    {
+                        int activateCalls = 0, flashCalls = 0;
+                        window.OfferActivateOverride = delegate { activateCalls++; return false; };
+                        window.OfferFlashOverride = delegate { flashCalls++; return true; };
+                        PrepareSimpleReceive(window, folder, sender.Id);
+
+                        // 1. Offscreen test hosts (ShowInTaskbar=false) are never activated, restored or flashed.
+                        OpenAndApprove(window);
+                        Check.True(WaitFor(window, delegate { return window.IsOfferOpen && Ui<Button>(window, "OfferDeclineButton").IsEnabled; }, 10000), "first genuine offer opens");
+                        Pump(window);
+                        Check.Equal(0, activateCalls, "offscreen host not activated");
+                        Check.Equal(0, flashCalls, "offscreen host not flashed");
+                        Check.Equal(0, window.OfferWindowActivateAttempts, "no activation attempt recorded offscreen");
+                        Check.Equal(0, window.OfferWindowFlashAttempts, "no flash attempt recorded offscreen");
+                        Check.False(window.Topmost, "no persistent Topmost");
+                        Click(Ui<Button>(window, "OfferDeclineButton"));
+                        Check.True(WaitFor(window, delegate { return !window.IsBusy && Ui<TextBlock>(window, "StatusTitle").Text == "Offer declined"; }, 8000), "first offer declined");
+
+                        // 2. Minimized real-looking main window: restore, one Activate attempt, flash when activation fails.
+                        window.ShowInTaskbar = true;
+                        window.WindowState = WindowState.Minimized;
+                        Pump(window);
+                        Check.Equal(WindowState.Minimized, window.WindowState, "window starts minimized");
+                        OpenAndApprove(window);
+                        Check.True(WaitFor(window, delegate { return window.IsOfferOpen && Ui<Button>(window, "OfferDeclineButton").IsEnabled; }, 10000), "second genuine offer opens");
+                        Pump(window);
+                        Check.Equal(WindowState.Normal, window.WindowState, "minimized main window restores for a genuine offer");
+                        Check.Equal(1, activateCalls, "one Activate attempt for the genuine offer");
+                        Check.Equal(1, flashCalls, "taskbar flashes once when activation fails");
+                        Check.Equal(1, window.OfferWindowActivateAttempts, "exactly one activation attempt recorded");
+                        Check.Equal(1, window.OfferWindowFlashAttempts, "exactly one flash attempt recorded");
+                        Check.False(window.Topmost, "no persistent Topmost after flash fallback");
+                        Check.True(HitTestHits(window.RootVisual, Ui<Button>(window, "OfferDeclineButton")), "pinned Decline is hit-testable after restore");
+                        Click(Ui<Button>(window, "OfferDeclineButton"));
+                        Check.True(WaitFor(window, delegate { return !window.IsBusy && Ui<TextBlock>(window, "StatusTitle").Text == "Offer declined"; }, 8000), "second offer declined");
+
+                        // 3. Successful Activate: one attempt, no taskbar flash.
+                        window.OfferActivateOverride = delegate { activateCalls++; return true; };
+                        OpenAndApprove(window);
+                        Check.True(WaitFor(window, delegate { return window.IsOfferOpen && Ui<Button>(window, "OfferAcceptButton").IsEnabled; }, 10000), "third genuine offer opens");
+                        Pump(window);
+                        Check.Equal(2, activateCalls, "one more Activate attempt for the third offer");
+                        Check.Equal(1, flashCalls, "no taskbar flash when Activate succeeds");
+                        Check.False(window.Topmost, "never Topmost");
+                        Click(Ui<Button>(window, "OfferDeclineButton"));
+                        Check.True(WaitFor(window, delegate { return !window.IsBusy && Ui<TextBlock>(window, "StatusTitle").Text == "Offer declined"; }, 8000), "third offer declined");
+                        Check.Equal(0, Directory.GetFiles(folder).Length, "declined offers saved nothing");
+                    }
+                    finally
+                    {
+                        window.Close();
                     }
                 }
             }

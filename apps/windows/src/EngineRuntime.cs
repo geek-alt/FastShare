@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace FastShare.Windows
@@ -141,6 +142,7 @@ namespace FastShare.Windows
     /// </summary>
     public sealed class FtxSession : IDisposable
     {
+        private const int DeclineGraceMilliseconds = 1500;
         private readonly FtxCommand _command;
         private readonly string _workingDirectory;
         private readonly bool _leaveInputOpen;
@@ -149,6 +151,7 @@ namespace FastShare.Windows
         private Process _process;
         private bool _startAttempted;
         private bool _disposed;
+        private int _declineRequested;
         private volatile bool _cancelRequested;
 
         public FtxSession(FtxCommand command, string workingDirectory)
@@ -185,8 +188,14 @@ namespace FastShare.Windows
         {
             if (_startAttempted) return false;
             _startAttempted = true;
-            if (NativeTransfer.Available(_command)) {
-                _native = new NativeTransfer(_command);
+            if (NativeTransfer.Available(_command))
+            {
+                lock (_gate)
+                {
+                    if (_disposed) return false;
+                    _native = new NativeTransfer(_command);
+                }
+                if (_cancelRequested) Cancel();
                 return true;
             }
             Process process = new Process();
@@ -245,12 +254,15 @@ namespace FastShare.Windows
         /// </summary>
         public bool WriteInputLine(string line)
         {
-            if (_native != null) return _native.Decide(line);
+            NativeTransfer native;
             Process process;
             lock (_gate)
             {
+                if (_disposed) return false;
+                native = _native;
                 process = _process;
             }
+            if (native != null) return native.Decide(line);
             if (process == null) return false;
             try
             {
@@ -266,12 +278,15 @@ namespace FastShare.Windows
 
         public Task<ProcessOutcome> ReadAsync(EngineOutputParser parser, Action<EngineEvent> onEvent)
         {
-            if (_native != null) return _native.Run(parser, onEvent);
+            NativeTransfer native;
             Process process;
             lock (_gate)
             {
+                if (_disposed) return Task.FromResult(new ProcessOutcome { Started = false, ExitCode = -1 });
+                native = _native;
                 process = _process;
             }
+            if (native != null) return native.Run(parser, onEvent);
             if (process == null)
             {
                 return Task.FromResult(new ProcessOutcome { Started = false, ExitCode = -1 });
@@ -487,17 +502,63 @@ namespace FastShare.Windows
         }
 
         /// <summary>
-        /// Stops the owned child immediately. Used by Cancel and by window close.
+        /// Declines an incoming offer without blocking the UI and without racing the child's
+        /// negative protocol response. If the decline line is delivered, the owned worker gets a
+        /// short bounded grace period to send the rejection and finish normally before a fallback
+        /// cancels it. If the line cannot be delivered, the child is cancelled immediately.
+        /// </summary>
+        internal void DeclineAndStop()
+        {
+            if (Interlocked.Exchange(ref _declineRequested, 1) != 0) return;
+            bool written;
+            try { written = WriteInputLine("decline"); }
+            catch (Exception) { written = false; }
+            if (!written)
+            {
+                Cancel();
+                return;
+            }
+            Task.Delay(DeclineGraceMilliseconds).ContinueWith(delegate
+            {
+                try
+                {
+                    if (IsWorkerRunning()) Cancel();
+                }
+                catch (Exception) { }
+            }, TaskScheduler.Default);
+        }
+
+        private bool IsWorkerRunning()
+        {
+            NativeTransfer native;
+            Process process;
+            lock (_gate)
+            {
+                if (_disposed) return false;
+                native = _native;
+                process = _process;
+            }
+            if (native != null) return native.IsRunning;
+            if (process == null) return false;
+            try { return !process.HasExited; }
+            catch (Exception) { return false; }
+        }
+
+        /// <summary>
+        /// Stops the owned child immediately. Used by Cancel, by failed declines, by the bounded
+        /// decline fallback, and by window close.
         /// </summary>
         public void Cancel()
         {
             _cancelRequested = true;
-            if (_native != null) { _native.Cancel(); return; }
+            NativeTransfer native;
             Process process;
             lock (_gate)
             {
+                native = _native;
                 process = _process;
             }
+            if (native != null) { native.Cancel(); return; }
             if (process == null) return;
             try
             {
@@ -510,12 +571,14 @@ namespace FastShare.Windows
 
         public bool WaitForExit(int milliseconds)
         {
-            if (_native != null) return _native.Wait(milliseconds);
+            NativeTransfer native;
             Process process;
             lock (_gate)
             {
+                native = _native;
                 process = _process;
             }
+            if (native != null) return native.Wait(milliseconds);
             if (process == null) return true;
             try
             {
@@ -529,14 +592,21 @@ namespace FastShare.Windows
 
         public void Dispose()
         {
-            if (_native != null) { _native.Cancel(); return; }
+            NativeTransfer native;
             Process process;
             lock (_gate)
             {
                 if (_disposed) return;
                 _disposed = true;
+                native = _native;
+                _native = null;
                 process = _process;
                 _process = null;
+            }
+            if (native != null)
+            {
+                try { native.Cancel(); } catch (Exception) { }
+                return;
             }
             if (process == null) return;
             try

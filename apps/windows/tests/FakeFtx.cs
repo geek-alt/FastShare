@@ -334,7 +334,9 @@ namespace FastShare.Windows.Tests
             Out("identity fingerprint " + new string('a', 64));
             Out("FTX_AUTHENTICATED");
             Thread.Sleep(200);
-            Out("FTX_OFFER 1 8388608 " + HexOf("movies/movie.bin"));
+            // Tests may supply one long fake offer path; default stays the short baseline.
+            string offerPath = Environment.GetEnvironmentVariable("FAKEFTX_OFFER_PATH");
+            Out("FTX_OFFER 1 8388608 " + HexOf(string.IsNullOrEmpty(offerPath) ? "movies/movie.bin" : offerPath));
             if (!ReadOfferDecision())
             {
                 Err("offer declined by receiver");
