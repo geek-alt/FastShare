@@ -674,6 +674,35 @@ fn connect_tls_offline_interruptible(
     result.map_err(|error| BridgeError(format!("TLS connect: {error}")))
 }
 
+thread_local! {
+    // Only the calling receiver worker can arm or retrieve this measurement.
+    static DIRECT_TIMING: std::cell::RefCell<Option<Arc<ftx_core::Measure>>> = Default::default();
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastshare_app_NativeBridge_beginDirectTiming(_: JNIEnv, _: JClass) {
+    let meta = ftx_core::MeasureMeta {
+        direction: "receive".into(),
+        route: "wifi-direct".into(),
+        ..Default::default()
+    };
+    let config = ftx_core::MeasureConfig { journal: true, ..Default::default() };
+    DIRECT_TIMING.with(|slot| {
+        slot.replace(Some(Arc::new(ftx_core::Measure::new(meta, config))));
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastshare_app_NativeBridge_endDirectTiming(mut env: JNIEnv, _: JClass) -> jstring {
+    let text = DIRECT_TIMING.with(|slot| slot.take()).map(|m| {
+        let c = m.snapshot();
+        format!("ns read={} blake3={} sha256={} write={} flush={} journal={} queue_wait={} decode={} verify={} flush_count={} peak_depth={} bytes={}",
+            c.socket_read_ns, c.receiver_blake3_ns, c.receiver_sha256_ns, c.file_write_ns,
+            c.file_flush_ns, c.journal_commit_ns, c.writer_queue_wait_ns, c.decode_ns,
+            c.verify_ns, c.file_flush_count, c.writer_depth_max, c.file_write_bytes)
+    }).unwrap_or_default();
+    respond(&mut env, Ok(text))
+}
 fn receive_on(
     bind_host: &str,
     port: u16,
@@ -765,7 +794,10 @@ fn receive_on(
     set_tls_io_timeouts(&stream, TRANSFER_IDLE_TIMEOUT)?;
     let journal = Journal::open(Path::new(journal_path))
         .map_err(|error| BridgeError(format!("journal error: {error}")))?;
-    let config = ReceiveConfig::default();
+    let mut config = ReceiveConfig::default();
+    if offline.is_some() && consent.is_some() {
+        config.measure = DIRECT_TIMING.with(|slot| slot.borrow().clone());
+    }
     let outcome = match consent {
         Some(consent) => progress_scope(|| {
             ftx_core::with_offer_consent(

@@ -66,6 +66,31 @@ namespace FastShare.Windows.Tests
                 Check.Equal(2000L, DirectSend.SampleBudget(700), "slow association");
                 Check.Equal(2000L, DirectSend.SampleBudget(long.MaxValue), "bounded");
             });
+            suite.Add("Guarded Wi-Fi sender stage log is opt-in and leaves LAN alone", delegate {
+                string previous = Environment.GetEnvironmentVariable("FASTSHARE_MEASURE_SEND");
+                try {
+                    using (var temp = new TempDir("stage-log")) {
+                        var paths = new EnginePaths(Path.Combine(temp.Path, "profile"));
+                        string file = Path.Combine(temp.Path, "sample.bin");
+                        File.WriteAllText(file, "sample");
+                        var req = new TransferRequest { Kind = OperationKind.Send, Transport = TransportKind.Wifi,
+                            LocalIp = "192.168.49.6", PeerIp = "192.168.49.1", Port = 45000, PeerPin = Pin,
+                            Offline = true, OfflinePrefix = 24, FilePath = file };
+                        var engine = RequireEngine();
+                        Environment.SetEnvironmentVariable("FASTSHARE_MEASURE_SEND", null);
+                        Check.False(FtxCommandBuilder.BuildSend(req, paths, engine).Arguments.Contains("--measure"), "default");
+                        Environment.SetEnvironmentVariable("FASTSHARE_MEASURE_SEND", "1");
+                        var args = FtxCommandBuilder.BuildSend(req, paths, engine).Arguments.ToList();
+                        Check.True(args.Contains("--measure") && args.Contains("--require-local-ip") &&
+                            args.Contains("--tls") && args.Contains("--offline-prefix"), "guarded profiling");
+                        Check.Equal(Path.GetDirectoryName(paths.SendJournal),
+                            Path.GetDirectoryName(args[args.IndexOf("--measure") + 1]), "local log");
+                        req.Offline = false;
+                        req.OfflinePrefix = 0;
+                        Check.False(FtxCommandBuilder.BuildSend(req, paths, engine).Arguments.Contains("--measure"), "LAN");
+                    }
+                } finally { Environment.SetEnvironmentVariable("FASTSHARE_MEASURE_SEND", previous); }
+            });
             RegisterProgress(suite);
             RegisterPairing(suite);
             RegisterDevices(suite);

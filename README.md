@@ -141,7 +141,7 @@ These are the measured numbers on the development pair: **OnePlus 12** and a **W
 |:--|:--|
 | **80 MB/s sustained speed** | The best verified single-stream result is 61.15 MB/s. |
 | **Two physical Android phones** | Camera scanning and real-world Android-to-Android Wi-Fi behavior have only been verified with emulators and a desktop JVM peer so far. |
-| **Concurrent Wi-Fi Direct** | Development preview in the regular apps: Windows sends one file (1 byte through 100 decimal GB) to an Android 15+ group owner. Requires saved FastShare keys. Select a nearby phone to request Windows Direct pairing in the app. Verified Windows-to-OnePlus 12 transfers are documented with measured timings. [Setup and timing](docs/DIRECT-APP.md). |
+| **Concurrent Wi-Fi Direct** | Development preview in the regular apps: Windows sends one file (1 byte through 100 decimal GB) to an Android 15+ group owner. Requires saved FastShare keys. Select a nearby phone to request Windows Direct pairing in the app. The 1 GB 5 GHz Direct test reached 45.69 MB/s during payload (35.40 MB/s including approval and verification). [Bottleneck measurements](docs/DIRECT-APP.md#wi-fi-7-adapter-setting-and-direct-bottleneck-test--23-december-2026). [Setup and timing](docs/DIRECT-APP.md). |
 | **Emulator discovery** | Find nearby returned no Android peer over the emulator virtual network's mDNS/NSD. The UI transfer used the saved port-9440 address. Physical Android-to-Android discovery needs a device test. |
 | **Production signing** | Android uses a development certificate; Windows binaries are unsigned. |
 

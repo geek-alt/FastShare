@@ -8234,8 +8234,24 @@ public class MainActivity extends Activity {
         android.widget.CheckBox fiveOnly = new android.widget.CheckBox(this);
         fiveOnly.setText("Require 5 GHz for this transfer");
         fiveOnly.setMinHeight(dp(48));
+        android.widget.CheckBox sameChannel = new android.widget.CheckBox(this);
+        sameChannel.setText("Require current 5 GHz Wi-Fi channel");
+        sameChannel.setMinHeight(dp(48));
+        sameChannel.setEnabled(false);
+        fiveOnly.setOnCheckedChangeListener((button, checked) -> {
+            sameChannel.setEnabled(checked);
+            if (!checked) sameChannel.setChecked(false);
+        });
+        android.widget.CheckBox timing = new android.widget.CheckBox(this);
+        timing.setText("Log local transfer timings");
+        timing.setMinHeight(dp(48));
+        LinearLayout options = new LinearLayout(this);
+        options.setOrientation(LinearLayout.VERTICAL);
+        options.addView(fiveOnly);
+        options.addView(sameChannel);
+        options.addView(timing);
         new AlertDialog.Builder(this).setTitle("Receive via Wi-Fi Direct?")
-                .setView(fiveOnly)
+                .setView(options)
                 .setMessage("Allow one file from " + selectedPeer.name + ". On the PC, choose Send via Wi-Fi Direct and select this phone within two minutes. Confirm only that PC if asked to pair.\n\nFastShare checks Wi-Fi, default routes and mobile usage locally for up to one hour. Phone-wide mobile traffic is logged as a warning. A cellular route stops the transfer. No external probes or hotspot. You can stop at any time.")
                 .setNegativeButton("Cancel", null)
                 .setNeutralButton("Remove idle group", (dialog, which) ->
@@ -8257,7 +8273,8 @@ public class MainActivity extends Activity {
                 .setPositiveButton("Start receiving", (dialog, which) -> {
                     if (!isModeSwitchBlocked() && currentMode == MODE_RECEIVE && connectionMode == ConnectionMode.LAN
                             && selectedPeer != null && pin.equals(selectedPeer.pin) && pin.equals(effectivePin())) {
-                        startReceivingInternal(true, false, new DirectReceive(this, fiveOnly.isChecked()));
+                        startReceivingInternal(true, false, new DirectReceive(this, fiveOnly.isChecked(),
+                                sameChannel.isChecked(), timing.isChecked()));
                     }
                 }).show();
     }
@@ -8477,11 +8494,16 @@ public class MainActivity extends Activity {
                         if (direct.stopped()) throw new IOException("Direct receive stopped");
                         // The regular guarded JNI listener binds the exact local address,
                         // checks the peer subnet and requires a pinned, approved offer.
-                        output = NativeBridge.receiveOffline(direct.address, direct.prefix, receivePort,
-                                outDir.getAbsolutePath(), identityDir, journalPath, senderPin,
-                                (firstName, count, bytes) -> direct.canAccept(count, bytes)
-                                        && requestOfferConfirmation(offerGen, senderPin, firstName, count, bytes)
-                                        && direct.canAccept(count, bytes));
+                        if (direct.timing) NativeBridge.beginDirectTiming();
+                        try {
+                            output = NativeBridge.receiveOffline(direct.address, direct.prefix, receivePort,
+                                    outDir.getAbsolutePath(), identityDir, journalPath, senderPin,
+                                    (firstName, count, bytes) -> direct.canAccept(count, bytes)
+                                            && requestOfferConfirmation(offerGen, senderPin, firstName, count, bytes)
+                                            && direct.canAccept(count, bytes));
+                        } finally {
+                            if (direct.timing) android.util.Log.i("FastShareTiming", NativeBridge.endDirectTiming());
+                        }
                     } else if (offline) {
                         // Offline Wi-Fi host receive: explicit hotspot local IP/prefix via
                         // receiveOffline. Regular GUI always requires Accept/Decline via the

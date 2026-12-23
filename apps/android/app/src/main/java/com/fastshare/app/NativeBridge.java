@@ -48,6 +48,8 @@ public final class NativeBridge {
     // Read on the transfer worker only: state belongs to this JNI thread.
     static native String authenticatedPin();
     static native String authenticatedAddress();
+    static native void beginDirectTiming();
+    static native String endDirectTiming();
     static native String signedReceipt();
 
     /**

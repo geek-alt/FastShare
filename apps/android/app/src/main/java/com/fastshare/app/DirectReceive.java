@@ -59,9 +59,15 @@ final class DirectReceive implements AutoCloseable {
     private String requestedName;
     int frequency;
 
-    DirectReceive(Context context) { this(context, false); }
+    private final boolean sameChannel;
+    final boolean timing;
+    private int requestedFrequency;
 
-    DirectReceive(Context context, boolean fiveOnly) {
+    DirectReceive(Context context) { this(context, false, false, false); }
+
+    DirectReceive(Context context, boolean fiveOnly, boolean sameChannel, boolean timing) {
+        this.sameChannel = fiveOnly && sameChannel;
+        this.timing = timing;
         app = context.getApplicationContext();
         this.fiveOnly = fiveOnly;
     }
@@ -164,6 +170,13 @@ final class DirectReceive implements AutoCloseable {
         return group.getInterface() + ":" + group.getNetworkName();
     }
 
+    private int stationFrequency() {
+        NetworkCapabilities caps = connectivity.getNetworkCapabilities(station);
+        if (Build.VERSION.SDK_INT < 29 || caps == null ||
+                !(caps.getTransportInfo() instanceof android.net.wifi.WifiInfo)) return 0;
+        return ((android.net.wifi.WifiInfo) caps.getTransportInfo()).getFrequency();
+    }
+
     private void groupAction(boolean create) throws Exception {
         CompletableFuture<Integer> result = new CompletableFuture<>();
         WifiP2pManager.ActionListener callback = new WifiP2pManager.ActionListener() {
@@ -179,8 +192,12 @@ final class DirectReceive implements AutoCloseable {
             WifiP2pConfig.Builder builder = new WifiP2pConfig.Builder()
                     .setNetworkName(requestedName)
                     .setPassphrase(credentials.passphrase)
-                    .enablePersistentMode(false)
-                    .setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ);
+                    .enablePersistentMode(false);
+            if (sameChannel) {
+                requestedFrequency = stationFrequency();
+                require(isFiveGHz(requestedFrequency), "Current 5 GHz Wi-Fi channel unavailable");
+                builder.setGroupOperatingFrequency(requestedFrequency);
+            } else builder.setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ);
             if (Build.VERSION.SDK_INT >= 36 && manager.isPccModeSupported()) {
                 builder.setPccModeConnectionType(WifiP2pConfig.PCC_MODE_CONNECTION_TYPE_LEGACY_OR_R2);
             }
@@ -237,6 +254,7 @@ final class DirectReceive implements AutoCloseable {
                 if (fiveOnly) {
                     require(requestedName.equals(g.getNetworkName()), "Unexpected Wi-Fi Direct group");
                     if (frequency == 0) { Thread.sleep(150); continue; }
+                    require(!sameChannel || frequency == requestedFrequency, "Direct channel mismatch");
                     require(isFiveGHz(frequency), "5 GHz required; received " + frequency + " MHz");
                 }
                 NetworkInterface nic = NetworkInterface.getByName(g.getInterface());
@@ -280,6 +298,8 @@ final class DirectReceive implements AutoCloseable {
                 require(g != null && g.isGroupOwner() && groupKey.equals(key(g)), "Direct group changed");
                 if (fiveOnly) require(Build.VERSION.SDK_INT >= 29 && isFiveGHz(g.getFrequency()),
                         "5 GHz Direct band lost");
+                if (sameChannel) require(Build.VERSION.SDK_INT >= 29 && g.getFrequency() == requestedFrequency
+                        && stationFrequency() == requestedFrequency, "Wi-Fi channel changed");
                 int clients = g.getClientList().size();
                 require(clients <= 1 && (member == null || clients == 1), "Direct peer changed");
                 require(clients == 1 || SystemClock.elapsedRealtime() - started < 120000, "No PC joined in two minutes");

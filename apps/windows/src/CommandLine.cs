@@ -113,6 +113,14 @@ namespace FastShare.Windows
             arguments.Add(paths.IdentityDirectory);
             arguments.Add("--journal");
             arguments.Add(paths.SendJournal);
+            if (normalized.Offline && Environment.GetEnvironmentVariable("FASTSHARE_MEASURE_SEND") == "1")
+            {
+                arguments.Add("--measure-route");
+                arguments.Add("guarded-wifi");
+                arguments.Add("--measure");
+                arguments.Add(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(paths.SendJournal),
+                    "send-stages-" + Guid.NewGuid().ToString("N") + ".jsonl"));
+            }
             if (normalized.SendFolder) arguments.Add("--folder");
             arguments.Add("--");
             arguments.Add(normalized.FilePath);

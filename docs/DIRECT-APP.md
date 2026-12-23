@@ -49,6 +49,42 @@ Five regular-app Windows → Android attempts used the 100,000,000-byte file. No
 
 The saved Windows association survived. The later successful tests used a policy that routed the Direct peer over the Direct interface. The app does not change policy or retry on another network.
 
+## Wi-Fi 7 adapter setting and Direct bottleneck test — 23 December 2026
+
+Windows 11, Intel BE201 and OnePlus 12, Android 17. Both runs used the regular applications, one identical decimal 1 GB file under distinct names, pinned TLS, a fresh destination, automatic 5 GHz channel selection and the same concurrent internet connections. The second run enabled stage instrumentation. Each destination passed an independent SHA-256 comparison and both receipt signatures verified. The Windows setting is an adapter capability preference; it does not force the Direct peer to negotiate that standard.
+
+| Windows mode | Windows Direct PHY | Direct frequency | Sampled bytes | Window | Payload | Engine total |
+|---|---|---:|---:|---:|---:|---:|
+| 802.11ac | 802.11ac | 5200 MHz | 998,244,352 | 22.749 s | 43.881 MB/s | 29.376 s |
+| 802.11be | 802.11ax | 5220 MHz | 998,244,352 | 21.848 s | 45.690 MB/s | 28.252 s |
+
+The difference was 4.1% across two single runs on different channels. It does not isolate a causal effect. Engine time includes approval and verification; the second run also took 10.933 s for Windows setup. The Windows adapter reported 1.2 Gbps at offer time and 961 Mbps transmit during payload. The infrastructure connection used 802.11be on channel 120 (5600 MHz). Both internet route lookups still selected the VPNs. The file socket used the Direct endpoints, and the phone's P2P receive counter rose by about 1.038 GB.
+
+### What the timings show
+
+| Stage | Elapsed time in the second run |
+|---|---:|
+| Windows preparation | 0.530 s |
+| Windows source reads / frame encoding | 0.212 / 0.275 s |
+| Windows encrypted stream write and flush | 18.739 s |
+| Windows FTX acknowledgement wait | 2.539 s |
+| Android encrypted stream reads | 21.911 s |
+| Android BLAKE3 / SHA-256 | 2.912 / 1.050 s |
+| Android file writes / 16 flushes | 0.802 / 0.520 s |
+| Android journal commits / writer queue wait | 0.062 / 0.039 s |
+
+These are overlapping wall-clock counters across workers and devices. Do not sum them. The writer queue peaked at one chunk. Most sender time was inside stream writes and FTX acknowledgement waits. The Android writer rarely blocked the reader. Windows TCPv4 counters increased by 689,124 segments sent and eight retransmissions across the sampled interval. Those counters cover all connections and cannot measure Wi-Fi link-layer retries. The FTX acknowledgement timer is distinct from TCP acknowledgements.
+
+An independent in-memory TLS 1.3 record check with the pinned FastShare rustls configuration processed 65,536 records of 16 KiB using AES-256-GCM. Windows encryption reached 2,551 MB/s; Android decryption reached 2,465 MB/s. These are local CPU measurements with no sockets. They make raw encryption an unlikely primary bottleneck. They do not measure scheduling or socket costs under load.
+
+**Remaining uncertainty:** the radio and transport path is the leading suspect. Windows and Android did not expose a confirmed Direct channel width in the captured events. The link rates are consistent with a two-stream 80 MHz link, but other combinations are possible. Android rejected the separate request to host on the existing 5600 MHz station channel with generic error 0. The regular Wi-Fi channel and router were left unchanged. This prevents a controlled comparison of same-channel versus different-channel concurrency. Neither the share of airtime lost to concurrency nor the exact contribution of TCP flow control is established. The 80 MB/s target remains unverified.
+
+### Reproducing the diagnostics
+
+- Android: select **Require 5 GHz for this transfer** and **Log local transfer timings** in the regular receive review. Read the `FastShareTiming` Android log tag after the attempt. Durations are nanoseconds. **Require current 5 GHz Wi-Fi channel** additionally requests the connected station's frequency and stops if the channel changes. Some devices or regulatory domains reject that request.
+- Windows: launch FastShare with `FASTSHARE_MEASURE_SEND=1` in its process environment. Guarded Direct and Offline Wi-Fi sends then write a unique `send-stages-*.jsonl` beside the send journal. The diagnostic includes local endpoint addresses. Keep raw logs private. Normal launches leave this off.
+- CPU only: `cargo run --locked --release -p ftx-transport --features require-hybrid --example tls_records`. For Android, build the same example with `cargo ndk -t arm64-v8a build --locked --release -p ftx-transport --features require-hybrid --example tls_records` and run the resulting executable locally on the phone. The example uses ephemeral identities and checks every decrypted record.
+
 ## Windows connection monitoring
 
 Windows WLAN events for the 5805 MHz run showed a failed association after 4,199 ms, then success in 481 ms. These are OS association times. They do not measure FastShare's network checks. In a separate 25-check passive desktop run without a Direct peer, the slowest check took 70 ms.
