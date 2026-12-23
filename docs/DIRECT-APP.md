@@ -28,7 +28,14 @@ The five attempts yielded three verified files. One 100 MB setup stopped when mo
 
 ## 5 GHz test — 23 December 2026
 
-The original verified transfers used 2412 MHz. With **Require 5 GHz** selected, Android created a 5240 MHz group, but the saved Windows association did not survive the connection attempt. Fresh in-app pairing succeeded on 5805 MHz and Android verified the PC and route. Windows reported an expired network sample, and Android recorded the PC disconnecting. No 5 GHz file or speed measurement was verified. Both temporary groups were removed.
+The original verified transfers used 2412 MHz. With **Require 5 GHz** selected, Android created a 5240 MHz group, but the saved Windows association did not survive the connection attempt. Fresh in-app pairing succeeded on 5805 MHz and Android verified the PC and route. Windows reported an expired network sample, and Android recorded the PC disconnecting. Neither early attempt yielded a speed measurement. Both temporary groups were removed.
+
+After the Windows monitoring update, the saved pairing failed on 5745 MHz and a second attempt awaited OS approval. Attempt three succeeded on 5200 MHz (channel 40), with an 866.7 Mbps Windows link rate. The Direct socket and phone P2P route were observed during transfer; internet route lookups selected both VPNs. The receiver's independent SHA-256 and the dual-signed receipt matched the original 1,000,000,000-byte file.
+
+- Windows pairing including prompt handling: 21.255 s. Opening the link: 0.202 s. Total setup to readiness: 24.585 s.
+- Across 393 samples, the longest setup check was 325 ms. The resulting transfer deadline was 1,335 ms. No check exceeded 325 ms on this run, so the prior 500 ms failure was not reproduced.
+- Preparation: 0.513 s. Payload progress: 998,244,352 bytes in 22.749 s (43.881 MB/s). Android approval to verification: 23.891 s. Windows engine total: 29.376 s (34.041 MB/s).
+- At this single-file payload rate, 100 decimal GB would take about 38 minutes before overhead. Sustained 5 GB and 10 GB results remain unmeasured.
 
 ## Earlier blocked run: OnePlus 12, 2026-12-23
 
