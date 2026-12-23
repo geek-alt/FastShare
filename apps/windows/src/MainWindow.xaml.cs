@@ -740,6 +740,7 @@ namespace FastShare.Windows
             _wifiInfoDismissLayer.MouseLeftButtonDown += OnWiFiInfoDismissMouseDown;
             _wifiInfoCloseButton.Click += OnWiFiInfoCloseClick;
             Find<Button>("DirectSendButton").Click += OnDirectSend;
+            Find<Button>("ChooseFastestButton").Click += OnChooseFastest;
             Find<Button>("DirectCheck").Click += async delegate {
                 if (_closing || _busy) return;
                 if (_directCheck != null) { _directCheck.Cancel(); return; }
@@ -2655,6 +2656,8 @@ namespace FastShare.Windows
 
                 string removedName = device.Name;
                 _deviceStore.Remove(device.Id);
+                new RouteHistory(_paths.AppDataRoot, device.Pin, false).Forget();
+                new RouteHistory(_paths.AppDataRoot, device.Pin, true).Forget();
                 bool saved = await Task.Run(delegate { return _deviceStore.Save(); });
                 if (_closing) return false;
                 if (string.Equals(_selectedDeviceId, device.Id, StringComparison.Ordinal)) _selectedDeviceId = null;
@@ -3027,6 +3030,8 @@ namespace FastShare.Windows
                 CloseWiFiInfoPopup(false);
             }
             _wifiInfoLayer.Visibility = _wifiInfoOpen ? Visibility.Visible : Visibility.Collapsed;
+            Find<Button>("ChooseFastestButton").IsEnabled = formEnabled && _directLab == null;
+            Find<Button>("ChooseFastestButton").Visibility = normalWifi && _mode == OperationKind.Send ? Visibility.Visible : Visibility.Collapsed;
             Find<Button>("DirectSendButton").IsEnabled = formEnabled;
             Find<Button>("DirectSendButton").Visibility = normalWifi && _mode == OperationKind.Send ? Visibility.Visible : Visibility.Collapsed;
             _wifiBandButton.IsEnabled = !_closing && normalWifi && !_confirmOpen && !_keyOpen && !_pairOpen && !_offerPending && !_offlineDialogOpen && !_appearanceOpen;
@@ -4532,6 +4537,7 @@ namespace FastShare.Windows
         private void OnEngineEventFromPump(EngineEvent engineEvent)
         {
             if (engineEvent == null || _closing) return;
+            _routeObservation?.Observe(engineEvent, _transferClock.Elapsed.TotalSeconds);
             if (engineEvent.Kind == EngineEventKind.Progress || engineEvent.Kind == EngineEventKind.Preparing)
             {
                 double now = NowSeconds();
@@ -4579,6 +4585,104 @@ namespace FastShare.Windows
             }
         }
 
+        private SendObservation _routeObservation;
+        private double _directSetupSeconds;
+
+        private void OnChooseFastest(object sender, RoutedEventArgs e)
+        {
+            if (!CanInteractWithForm() || !IsNormalWiFi || _mode != OperationKind.Send ||
+                _directSendCancel != null || _directCheck != null || _directLab != null) return;
+            var saved = _deviceStore.Find(_selectedDeviceId);
+            if (saved == null)
+            {
+                SetStatus(StatusKind.Idle, "Choose a saved phone", "Select the phone you want to send to first.");
+                return;
+            }
+            if (string.IsNullOrEmpty(_filePath)) { BrowseForFile(); return; }
+            if (_sendFolder || (_extraFiles != null && _extraFiles.Length > 0))
+            {
+                // A selection with more than one file has exactly one supported Wi-Fi path.
+                PrepareRequest(null);
+                return;
+            }
+            string path = _filePath;
+            try
+            {
+                long bytes = new FileInfo(path).Length;
+                var hint = NearbyHintFor(saved);
+                int port;
+                string error;
+                TransferRequest lanRequest = null;
+                if (FastShareValidation.TryParsePort(_sendPortBox.Text, out port, out error))
+                {
+                    var candidate = new TransferRequest { Kind = OperationKind.Send, Transport = TransportKind.Wifi,
+                        LocalIp = _localIpBox.Text, PeerIp = hint != null ? hint.Ip : _savedDeviceAddressBox.Text,
+                        Port = hint != null ? hint.Port : port, PeerPin = saved.Pin, FilePath = path };
+                    if (!FastShareValidation.TryNormalizeRequest(candidate, out lanRequest, out error) ||
+                        lanRequest.LocalIp == lanRequest.PeerIp ||
+                        !FastShareValidation.IsPrivateIPv4(lanRequest.PeerIp)) lanRequest = null;
+                }
+                bool directAllowed = DirectSend.ValidSize(bytes) && !_wifiBandInfo.IsVerified24Only;
+                var lan = lanRequest == null ? null : new RouteHistory(_paths.AppDataRoot, saved.Pin, false)
+                    .Estimate(new RouteEstimate(1, _wifiBandInfo.ActiveBand == WiFiBand.Band24 ? 9 : 50, 0));
+                var direct = directAllowed ? new RouteHistory(_paths.AppDataRoot, saved.Pin, true)
+                    .Estimate(new RouteEstimate(17, 58, 0)) : null;
+                var panel = new StackPanel { Margin = new Thickness(22) };
+                var dialog = new Window { Owner = this, Title = "Choose fastest", Width = 490,
+                    SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
+                    WindowStartupLocation = WindowStartupLocation.CenterOwner };
+                dialog.Content = panel;
+                var heading = new TextBlock { FontSize = 20, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
+                panel.Children.Add(heading);
+                panel.Children.Add(new TextBlock { Text = saved.Name + "  ·  " + SafeLeafName(path) + "  ·  " +
+                    bytes.ToString("N0") + " bytes", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,6,0,14) });
+                var include = new CheckBox { Content = "Include Wi-Fi Direct (Android 15+, 5 GHz, updated app)",
+                    IsEnabled = directAllowed, IsChecked = directAllowed, MinHeight = 28 };
+                panel.Children.Add(include);
+                var estimate = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,6,0,12) };
+                var instructions = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,18) };
+                panel.Children.Add(estimate);
+                panel.Children.Add(instructions);
+                var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+                var cancel = new Button { Content = "Cancel", IsCancel = true, Padding = new Thickness(14,7,14,7) };
+                var review = new Button { Padding = new Thickness(14,7,14,7), Margin = new Thickness(10,0,0,0) };
+                row.Children.Add(cancel); row.Children.Add(review); panel.Children.Add(row);
+                bool? chosen = null;
+                Action recalculate = () => {
+                    var eligible = include.IsChecked == true ? direct : null;
+                    chosen = RouteEstimate.ChooseDirect(bytes, lan, eligible);
+                    string name = chosen == true ? "Wi-Fi Direct" : "Local Wi-Fi";
+                    heading.Text = chosen.HasValue ? "Fastest estimate: " + name : "No eligible route";
+                    estimate.Text = "Local Wi-Fi: " + (lan == null ? "Check the phone address and port" : lan.Describe(bytes)) +
+                        "\nWi-Fi Direct: " + (direct == null ? "Unavailable for this file or adapter" :
+                            eligible == null ? "Excluded" : direct.Seconds(bytes) >= 3600 ? "Exceeds one-hour session" : direct.Describe(bytes));
+                    instructions.Text = !chosen.HasValue ? "Check your saved phone or choose a route manually." :
+                        (chosen.Value ? "On the phone, start Receive via Wi-Fi Direct and require 5 GHz." :
+                        "On the phone, start Receive nearby or Receive privately.") +
+                        " Estimates assume the receiver is ready. Review before connecting. No automatic retry on another route.";
+                    review.IsEnabled = chosen.HasValue;
+                    review.Content = chosen.HasValue ? "Review " + name : "Review";
+                };
+                include.Click += delegate { recalculate(); };
+                review.Click += delegate { dialog.DialogResult = true; };
+                recalculate();
+                if (dialog.ShowDialog() != true || !chosen.HasValue || !CanInteractWithForm() ||
+                    !IsNormalWiFi || _mode != OperationKind.Send || saved.Pin != _deviceStore.Find(_selectedDeviceId)?.Pin ||
+                    _filePath != path || _sendFolder || (_extraFiles != null && _extraFiles.Length > 0)) return;
+                if (new FileInfo(path).Length != bytes)
+                {
+                    SetStatus(StatusKind.Warning, "File size changed", "Choose fastest again to update the estimate.");
+                    return;
+                }
+                if (chosen.Value) OnDirectSend(sender, e);
+                else OpenConfirmation(lanRequest);
+            }
+            catch (Exception)
+            {
+                SetStatus(StatusKind.Warning, "Could not estimate completion", "Check the file and saved phone, or choose a route manually.");
+            }
+        }
+
         private CancellationTokenSource _directSendCancel;
         private DirectSend _directSend;
         private long _directLength;
@@ -4608,7 +4712,9 @@ namespace FastShare.Windows
                 _directSendCancel = cancellation;
                 try {
                     SetStatus(StatusKind.Working, "Wi-Fi Direct", "Looking for phones. Choose Receive via Wi-Fi Direct on the phone.");
+                    var setup = Stopwatch.StartNew();
                     var records = await DirectSend.Nearby(cancellation.Token);
+                    setup.Stop();
                     var wasPaired = records.Select(d => d.Pairing.IsPaired).ToArray();
                     if (_closing || _cancelRequested) return;
                     if (records.Length == 0) throw new IOException("No phone found. Open FastShare on the phone, tap Receive via Wi-Fi Direct and try again.");
@@ -4649,10 +4755,12 @@ namespace FastShare.Windows
                             throw new IOException("More than one pairing has this name. Verify the phone in Windows settings.");
                         cancellation.CancelAfter(TimeSpan.FromHours(1));
                         SetStatus(StatusKind.Working, "Connecting via Wi-Fi Direct", "Approve the connection on your phone. Checking the Direct adapter and route...");
+                        setup.Start();
                         using (var link = new DirectSend()) {
                             var request = await Task.Run(() => link.Connect(selected, paired, dispatcher, pin, path, cancellation.Token));
                             cancellation.Token.ThrowIfCancellationRequested();
                             if (_closing || _cancelRequested) return;
+                            _directSetupSeconds = setup.Elapsed.TotalSeconds;
                             _directSend = link;
                             await RunTransferAsync(request);
                         }
@@ -4661,6 +4769,7 @@ namespace FastShare.Windows
                     if (!_closing) SetStatus(StatusKind.Warning, _cancelRequested ? "Cancelled" : "Wi-Fi Direct stopped",
                         error is IOException ? error.Message : "Windows could not complete Wi-Fi Direct discovery or connection. No LAN retry.");
                 } finally {
+                    _directSetupSeconds = 0;
                     _directSend = null;
                     _directSendCancel = null;
                     if (!_closing && _busy) FinishRun();
@@ -4772,8 +4881,24 @@ namespace FastShare.Windows
                 }
                 else
                 {
-                    result = _directSend != null ? await RunDirectSendAsync(request, enginePath)
-                        : await RunWifiTransferCoreAsync(request, enginePath);
+                    bool measure = request.Kind == OperationKind.Send && !request.SendFolder &&
+                        (request.ExtraFiles == null || request.ExtraFiles.Length == 0) &&
+                        (!request.Offline || request.DirectStream) && _deviceStore.Find(_selectedDeviceId)?.Pin == request.PeerPin;
+                    var observation = measure ? new SendObservation() : null;
+                    _routeObservation = observation;
+                    try
+                    {
+                        result = _directSend != null ? await RunDirectSendAsync(request, enginePath)
+                            : await RunWifiTransferCoreAsync(request, enginePath);
+                    }
+                    finally { _routeObservation = null; }
+                    if (observation != null && !_closing && !_cancelRequested && result != null &&
+                        result.Kind == StatusKind.Success && !string.IsNullOrWhiteSpace(_signedReceipt))
+                    {
+                        var sample = observation.Finish(_transferClock.Elapsed.TotalSeconds, _directSetupSeconds, true);
+                        if (sample != null)
+                            new RouteHistory(_paths.AppDataRoot, request.PeerPin, request.DirectStream).Record(sample);
+                    }
                 }
             }
             catch (Exception)

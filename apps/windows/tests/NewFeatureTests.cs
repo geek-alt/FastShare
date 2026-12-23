@@ -98,6 +98,54 @@ namespace FastShare.Windows.Tests
                     }
                 } finally { Environment.SetEnvironmentVariable("FASTSHARE_MEASURE_SEND", previous); }
             });
+            suite.Add("Fastest route charges setup and respects eligibility, ties and duration", delegate {
+                var lan = new RouteEstimate(1, 50, 0);
+                var direct = new RouteEstimate(17, 58, 0);
+                Check.True(RouteEstimate.ChooseDirect(1000000000, lan, direct) == false, "small file");
+                Check.True(RouteEstimate.ChooseDirect(10000000000, lan, direct) == true, "large file");
+                Check.True(RouteEstimate.ChooseDirect(1000000000, lan, lan) == false, "tie");
+                Check.True(RouteEstimate.ChooseDirect(20, null, direct) == true, "only Direct");
+                Check.True(RouteEstimate.ChooseDirect(20, lan, null) == false, "only LAN");
+                Check.True(RouteEstimate.ChooseDirect(0, null, direct) == null, "empty");
+                Check.True(RouteEstimate.ChooseDirect(100000000001L, null, direct) == null, "size cap");
+                Check.True(RouteEstimate.ChooseDirect(100000000000L, null, new RouteEstimate(10, 9, 1)) == null, "session cap");
+                Check.True(RouteEstimate.ChooseDirect(100, null, new RouteEstimate(1, double.NaN, 1)) == null, "invalid");
+            });
+            suite.Add("Only complete verified sends train route estimates; approval delay excluded", delegate {
+                var parser = new EngineOutputParser();
+                var observation = new SendObservation();
+                var lines = new[] { "FTX_AUTHENTICATED", "FTX_WAITING", "FTX_PROGRESS 0 100000000",
+                    "FTX_PROGRESS 100000000 100000000", "transfer 1234567890abcdef complete" };
+                var times = new double[] { 1, 2, 32, 34, 34.5 };
+                for (int i = 0; i < lines.Length; i++) observation.Observe(parser.ParseLine(lines[i]), times[i]);
+                Check.True(observation.Finish(35, 10, true) == null, "missing saved file");
+                observation.Observe(new EngineEvent { Kind = EngineEventKind.FileSaved, Bytes = 100000000 }, 35);
+                Check.True(observation.Finish(35, 10, false) == null, "missing receipt");
+                var estimate = observation.Finish(35, 10, true);
+                Check.Equal(11.0, estimate.Setup, "discovery, connection and TLS");
+                Check.Equal(25.0, estimate.Rate, "one second prep and three for transfer and verification");
+                observation.Observe(new EngineEvent { Kind = EngineEventKind.FileSkipped }, 36);
+                Check.True(observation.Finish(36, 10, true) == null, "skip");
+            });
+            suite.Add("Route history isolates peers and paths, limits samples and tolerates damage", delegate {
+                using (var temp = new TempDir("route-history")) {
+                    var history = new RouteHistory(temp.Path, Pin, true);
+                    var initial = new RouteEstimate(17, 58, 0);
+                    for (int i = 1; i <= 9; i++) history.Record(new RouteEstimate(i, 10 * i, 1));
+                    var estimate = new RouteHistory(temp.Path, Pin.ToUpperInvariant(), true).Estimate(initial);
+                    Check.Equal(7, estimate.Count, "bounded");
+                    Check.Equal(60.0, estimate.Rate, "median");
+                    Check.Equal(6.0, estimate.Setup, "setup median");
+                    Check.Equal(0, new RouteHistory(temp.Path, Pin, false).Estimate(initial).Count, "separate LAN");
+                    Check.Equal(0, new RouteHistory(temp.Path, Pin2, true).Estimate(initial).Count, "separate pin");
+                    string log = Directory.GetFiles(temp.Path, "route-*.csv").Single();
+                    File.WriteAllText(log, "bad\n" + DateTime.UtcNow.Ticks + ",1,NaN\n" +
+                        DateTime.UtcNow.AddDays(-31).Ticks + ",1,99\n");
+                    Check.Equal(0, history.Estimate(initial).Count, "bad or expired");
+                    history.Forget();
+                    Check.False(File.Exists(log), "forgotten");
+                }
+            });
             RegisterProgress(suite);
             RegisterPairing(suite);
             RegisterDevices(suite);

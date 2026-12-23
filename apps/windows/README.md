@@ -1,6 +1,6 @@
 # FastShare for Windows
 
-FastShare 0.6.0 development build. Keep `FastShare.exe`, `fastshare_engine.dll` and `ftx.exe` together. The x64 UI runs normal transfers in process. Pairing, discovery, identity and trust operations still use the CLI.
+FastShare 0.6.1 development build. Keep `FastShare.exe`, `fastshare_engine.dll` and `ftx.exe` together. The x64 UI runs normal transfers in process. Pairing, discovery, identity and trust operations still use the CLI.
 
 ## What it does
 
@@ -50,6 +50,8 @@ powershell -NoProfile -File apps/windows/run-tests.ps1
 ```
 
 The script compiles with Windows SDK `Windows.winmd`, the installed .NET Framework 4.8 WPF assemblies and Roslyn `csc.dll`, runs the offline checks, and writes `FastShare.exe`, `FastShare.Tests.exe`, `fastshare_engine.dll` and `ftx.exe` into `apps/windows/bin-next/`. It does not touch firewall rules, network profiles, running transfers or installed copies. Run `apps/windows/run-tests.ps1 -SkipBuild` to reuse the last build.
+
+See [the preview guide](../../docs/PREVIEW-0.6.1.md) for automatic route selection, local history and regular Wi-Fi Direct sends.
 
 ## Source layout
 

@@ -118,6 +118,28 @@ namespace FastShare.Windows.Tests
                         Check.Equal(Visibility.Visible, Ui<StackPanel>(window, "SimplePanel").Visibility, "still in simple view");
                         Check.False(Ui<TextBox>(window, "PinBox").IsVisible || Ui<TextBox>(window, "SavedDeviceAddressBox").IsVisible || Ui<TextBox>(window, "LocalIpBox").IsVisible, "no technical inputs appear after selection");
 
+                        // The automatic choice must still reach the existing review before connecting.
+                        bool reviewedLan = false;
+                        window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(delegate {
+                            foreach (Window dialog in window.OwnedWindows)
+                            {
+                                if (dialog.Title != "Choose fastest") continue;
+                                var panel = (StackPanel)dialog.Content;
+                                var row = panel.Children.OfType<StackPanel>().Last();
+                                var review = row.Children.OfType<Button>().Last();
+                                reviewedLan = (string)review.Content == "Review Local Wi-Fi";
+                                if (reviewedLan) Click(review);
+                                else dialog.Close();
+                                break;
+                            }
+                        }));
+                        Click(Ui<Button>(window, "ChooseFastestButton"));
+                        Pump(window);
+                        Check.True(reviewedLan && window.IsConfirmationOpen && !window.IsBusy, "estimate then review");
+                        Check.False(File.Exists(capture.Path), "no connection while estimating");
+                        window.DismissConfirmation();
+                        Pump(window);
+
                         // Review still separates user consent; the saved pin + address are used behind the scenes.
                         Click(Ui<Button>(window, "PrimaryButton"));
                         Pump(window);
@@ -137,6 +159,7 @@ namespace FastShare.Windows.Tests
                         Check.Equal(Visibility.Visible, Ui<CheckBox>(window, "VisibleCheckBox").IsVisible ? Visibility.Visible : Visibility.Collapsed, "visibility choice available for Wi-Fi receive");
                         Check.False(Ui<CheckBox>(window, "VisibleCheckBox").IsChecked == true, "visibility off by default");
                         Check.False(Ui<Button>(window, "FindNearbyButton").IsVisible, "Find nearby is send-only");
+                        Check.False(Ui<Button>(window, "ChooseFastestButton").IsVisible, "route selection is send-only");
                         Check.Equal(Visibility.Visible, Ui<StackPanel>(window, "DeviceCardsPanel").Visibility, "Receive from shows the saved sender picker");
                         Check.True(CollectTexts(Ui<StackPanel>(window, "DeviceCardsPanel")).Any(t => t.Contains("Pixel 9")), "saved sender phone card listed");
                         ClickSimpleCard(window, kitchen.Id);

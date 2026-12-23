@@ -1,6 +1,6 @@
 # FastShare for Android
 
-Android front end for FastShare 0.6.0-dev (versionCode 11, minSdk 26, targetSdk 37).
+Android front end for FastShare 0.6.1-dev (versionCode 12, minSdk 26, targetSdk 37).
 
 ## What it does
 

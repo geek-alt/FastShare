@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/geek-alt/FastShare/releases/latest"><img alt="Stable 0.4.0" src="https://img.shields.io/badge/stable-0.4.0-2656E8?style=flat-square"></a>
-  <a href="https://github.com/geek-alt/FastShare/releases/tag/v0.6.0-dev"><img alt="Preview 0.6.0-dev" src="https://img.shields.io/badge/preview-0.6.0--dev-1449B3?style=flat-square"></a>
+  <a href="https://github.com/geek-alt/FastShare/releases/tag/v0.6.1-dev"><img alt="Preview 0.6.1-dev" src="https://img.shields.io/badge/preview-0.6.1--dev-1449B3?style=flat-square"></a>
   <img alt="Android 8 or newer" src="https://img.shields.io/badge/Android-8%2B-087C67?style=flat-square">
   <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%2F%2011-1566BD?style=flat-square">
   <a href="LICENSE"><img alt="MITNC-1.0, source-available" src="https://img.shields.io/badge/license-MITNC--1.0-334766?style=flat-square"></a>
@@ -20,18 +20,19 @@
   <a href="docs/DEVELOPMENT-0.6.md#independent-receipt-verification">Verify a receipt</a>
 </p>
 
-**New in source:** [Wi-Fi Direct for Windows → Android](#wi-fi-direct-windows-to-android) reached **59.22 MB/s** during a verified 1 GB transfer. [Compare the three test runs](#wi-fi-direct-results).
+**New in the [0.6.1-dev preview](#061-development-preview):** [Wi-Fi Direct for Windows → Android](#wi-fi-direct-windows-to-android) reached **59.22 MB/s** during a verified 1 GB transfer. [Compare the three test runs](#wi-fi-direct-results).
 
-## 0.6.0 development preview
+## 0.6.1 development preview
 
-[Release notes](https://github.com/geek-alt/FastShare/releases/tag/v0.6.0-dev) · [Android APK](https://github.com/geek-alt/FastShare/releases/download/v0.6.0-dev/FastShare-Android-0.6.0-dev.apk) · [Windows x64 ZIP](https://github.com/geek-alt/FastShare/releases/download/v0.6.0-dev/FastShare-Windows-0.6.0-dev.zip) · [Checksums](https://github.com/geek-alt/FastShare/releases/download/v0.6.0-dev/SHA256SUMS.txt)
+[Release notes](https://github.com/geek-alt/FastShare/releases/tag/v0.6.1-dev) · [Android APK](https://github.com/geek-alt/FastShare/releases/download/v0.6.1-dev/FastShare-Android-0.6.1-dev.apk) · [Windows x64 ZIP](https://github.com/geek-alt/FastShare/releases/download/v0.6.1-dev/FastShare-Windows-0.6.1-dev.zip) · [Checksums](https://github.com/geek-alt/FastShare/releases/download/v0.6.1-dev/SHA256SUMS.txt)
 
+- **Choose fastest on Windows.** Compare expected completion times for local Wi-Fi and Wi-Fi Direct using the file size and recent verified sends. [How selection works](#choose-fastest-on-windows).
 - **Send folders directly.** FastShare preserves nested paths and verifies each file with SHA-256. Supported selections need no temporary ZIP. Use ZIP for empty directories or providers that cannot reopen files.
 - **Receive from any trusted device.** Open a ten-minute nearby session. The app identifies the sender by its saved key and asks before accepting each transfer.
 - **Export a signed receipt.** When both devices support it, they sign the file list and completion record. Check a receipt offline with the Windows CLI or the [standalone Python verifier](tools/verify_receipt.py).
 - **Transfer in process on Windows.** The x64 app uses a native DLL for ordinary transfers. Keep all three binaries together when extracting the ZIP.
 
-This is a test build. **[0.4.0 remains the stable release](https://github.com/geek-alt/FastShare/releases/latest).** Read the [installation notes, limitations and physical test results](docs/DEVELOPMENT-0.6.md) before upgrading. The [0.5.0 preview](https://github.com/geek-alt/FastShare/releases/tag/v0.5.0-preview) is still available.
+This is a test build. **[0.4.0 remains the stable release](https://github.com/geek-alt/FastShare/releases/latest).** Read the [installation notes, limitations and physical test results](docs/PREVIEW-0.6.1.md) before upgrading. The [0.5.0 preview](https://github.com/geek-alt/FastShare/releases/tag/v0.5.0-preview) is still available.
 
 ## Highlights
 
@@ -76,7 +77,7 @@ Requirements: Android 8.0 or newer; Windows 10/11 x64. The optional Android **No
 
 ## Quick start
 
-In **0.6.0-dev**, the receiver can tap **Receive from any trusted device** instead of selecting a sender in step 3. For a folder, use **Save all to folder** on Android after approval and verification.
+In **0.6.1-dev**, the receiver can tap **Receive from any trusted device** instead of selecting a sender in step 3. For a folder, use **Save all to folder** on Android after approval and verification.
 
 1. **Join the same Wi-Fi.** Connect both devices to a trusted Wi-Fi network. Guest networks can block device-to-device traffic.
 2. **Pair once.**
@@ -91,9 +92,38 @@ In **0.6.0-dev**, the receiver can tap **Receive from any trusted device** inste
 > [!TIP]
 > **No devices under Find nearby?** The receiver must be on the same Wi-Fi and have tapped **Receive nearby**. Guest networks often isolate clients. An already-paired device still uses its saved address when visibility is off.
 
+### Choose fastest on Windows
+
+Select **Send → Wi-Fi**, a saved phone and a file. Click **Choose fastest** before starting the phone receiver. Windows estimates both routes locally and tells you which receive mode to open. Clear **Include Wi-Fi Direct** if the phone cannot receive over 5 GHz Direct. Review the selected path, confirm the device and approve the file on the phone. You can still select a route manually. A failed transfer never triggers a silent retry on the other route.
+
+For a file of size $S$ in decimal MB, the estimated seconds are:
+
+$
+T_{\mathrm{LAN}}=L_{\mathrm{LAN}}+\frac{S}{V_{\mathrm{LAN}}}
+\qquad
+T_{\mathrm{Direct}}=L_{\mathrm{Direct}}+\frac{S}{V_{\mathrm{Direct}}}
+$
+
+$L$ is setup time in seconds and $V$ is effective speed in MB/s. For example, the initial 5 GHz assumptions predict about **21 s on LAN vs 34 s on Direct for 1 GB**, but **201 s vs 189 s for 10 GB**. These are estimates for a ready receiver. The app cannot predict how long someone will take to tap Accept.
+
+```mermaid
+flowchart TD
+    A["Select a file and saved phone"] --> B["Check eligible paths"]
+    B --> C["Estimate LAN and Direct setup plus transfer time"]
+    C --> D{"Which path finishes sooner?"}
+    D -->|LAN or tie| E["Review local Wi-Fi"]
+    D -->|Direct| F["Review Wi-Fi Direct and select the phone"]
+    D -->|Neither| G["Explain what is missing"]
+    E --> H["Approve, encrypt and verify"]
+    F --> H
+    H --> I["Update local history after verified delivery"]
+```
+
+Direct groups currently close after each transfer, so every Direct estimate includes setup. A future reusable session could omit the group setup cost after revalidating the connection. [Estimation rules, privacy and limitations](docs/PREVIEW-0.6.1.md).
+
 ### Wi-Fi Direct: Windows to Android
 
-**Build both apps from [current source](#build-from-source).** The linked `v0.6.0-dev` downloads predate these Direct controls. Use the regular Wi-Fi workflow above for folders, multiple files or transfers in the other direction.
+Install the [0.6.1-dev preview](#061-development-preview) on both devices. Use the regular Wi-Fi workflow above for folders, multiple files or transfers in the other direction.
 
 Keep both devices on their usual Wi-Fi and pair them in FastShare using step 2 above. Direct sends one file at a time (1 byte to 100 decimal GB) and limits each session to one hour.
 
@@ -177,6 +207,23 @@ Standard Wi-Fi sends data through the router, which can add a second wireless ho
 | **Wi-Fi Direct coverage** | Windows-to-Android single-file transfers are verified through 1 GB. Direct folder transfers and Android-to-Windows Direct sends are unsupported. |
 | **Emulator discovery** | Find nearby returned no Android peer over the emulator virtual network's mDNS/NSD. The UI transfer used the saved port-9440 address. Physical Android-to-Android discovery needs a device test. |
 | **Production signing** | Android uses a development certificate; Windows binaries are unsigned. |
+
+## Roadmap and acceptance criteria
+
+A result counts as verified only after the destination bytes and receipt have been checked. The targets below describe separate milestones; the best 1 GB result does not establish sustained 10 GB performance.
+
+| Priority | Feature | Acceptance criterion | Status |
+|:--|:--|:--|:--|
+| P0 | Reverse Wi-Fi Direct | Verify a 1 GB Android → Windows transfer. | Windows → Android only |
+| P0 | Updated binaries | Download an APK and Windows package containing Direct. | [0.6.1-dev preview](https://github.com/geek-alt/FastShare/releases/tag/v0.6.1-dev) |
+| P0 | Reusable Direct sessions | Complete ten consecutive transfers without recreating the group. | One file per session |
+| P0 | Connection setup | Median setup below 5 s for previously associated devices. | Open |
+| P1 | Direct folders | Verify 1,000 files without a temporary ZIP. | Regular Wi-Fi supports folders |
+| P1 | Controlled channel comparison | Measure same-channel and different-channel runs where supported. | Test phone could not host on router channel 120 |
+| P1 | Automatic transport selection | Choose the supported path with the lowest estimated completion time. | Windows preview; physical prediction accuracy unmeasured |
+| P1 | Physical Android-to-Android | Verify both directions between two physical phones. | Emulator coverage only |
+| P1 | Sustained throughput | Median 80 MB/s across ten 10 GB transfers. | Open |
+| P2 | Production distribution | Sign the APK with a production key and sign the Windows executables. | Development APK certificate; unsigned Windows binaries |
 
 ## Security and privacy
 

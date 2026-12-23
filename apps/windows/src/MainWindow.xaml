@@ -1164,7 +1164,10 @@
             </Border>
           </StackPanel>
 
-            <Button x:Name="DirectSendButton" AutomationProperties.AutomationId="DirectSendButton" Content="Send via Wi-Fi Direct" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" MinHeight="38" Padding="12,6" Margin="0,6" ToolTip="Send one file to a nearby phone using Wi-Fi Direct."/>
+            <WrapPanel>
+              <Button x:Name="ChooseFastestButton" AutomationProperties.AutomationId="ChooseFastestButton" Content="Choose fastest" Style="{StaticResource SecondaryButton}" MinHeight="38" Padding="12,6" Margin="0,6,8,6" ToolTip="Estimate times for local Wi-Fi and 5 GHz Wi-Fi Direct, then review the faster route."/>
+              <Button x:Name="DirectSendButton" AutomationProperties.AutomationId="DirectSendButton" Content="Send via Wi-Fi Direct" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" MinHeight="38" Padding="12,6" Margin="0,6" ToolTip="Send one file to a nearby phone using Wi-Fi Direct."/>
+            </WrapPanel>
           <!-- Advanced layer: complete technical and manual fallback, collapsed by default -->
           <StackPanel x:Name="AdvancedPanel" Visibility="Collapsed">
             <Button x:Name="DirectCheck" AutomationProperties.AutomationId="DirectCheck" Content="Check Wi-Fi Direct" Style="{StaticResource InlineActionButton}" HorizontalAlignment="Left" MinHeight="36" Padding="10,5" ToolTip="Check saved Windows pairings and monitor the access point, VPN, routes and TCP connections. No connection is made."/>
