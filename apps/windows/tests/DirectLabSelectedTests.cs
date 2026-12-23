@@ -831,6 +831,8 @@ namespace FastShare.Windows.Tests
                     Check.Contains("\"sha256\":\"" + sha + "\"", baseline, "baseline sha");
                     foreach (KeyValuePair<string, Func<string, string>> mutation in mutations)
                     {
+                        // Each independent request must still be fresh when the worker checks its binding.
+                        baseline = BuildSelectedRequest(Session, 3, op, false, name, sha, payload.Length, 2, 2, DirectLabClock.NowMs(), 0);
                         string mutated = mutation.Value(baseline);
                         Check.False(string.Equals(mutated, baseline, StringComparison.Ordinal), "mutation actually changes request: " + mutation.Key + "/" + op);
                         h.WriteRequestAtomic(mutated);
