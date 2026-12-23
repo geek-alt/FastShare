@@ -8,6 +8,7 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.TrafficStats;
 import android.net.wifi.p2p.WifiP2pGroup;
+import android.net.wifi.p2p.WifiP2pConfig;
 import android.net.wifi.p2p.WifiP2pInfo;
 import android.net.wifi.p2p.WifiP2pManager;
 import android.os.Build;
@@ -54,7 +55,18 @@ final class DirectReceive implements AutoCloseable {
     String address;
     int prefix;
 
-    DirectReceive(Context context) { app = context.getApplicationContext(); }
+    private final boolean fiveOnly;
+    private String requestedName;
+    int frequency;
+
+    DirectReceive(Context context) { this(context, false); }
+
+    DirectReceive(Context context, boolean fiveOnly) {
+        app = context.getApplicationContext();
+        this.fiveOnly = fiveOnly;
+    }
+
+    static boolean isFiveGHz(int mhz) { return mhz > 4900 && mhz < 5900; }
 
     static boolean accepts(long files, long bytes, boolean joined) {
         return joined && files == 1 && bytes > 0 && bytes <= FILE_LIMIT;
@@ -158,8 +170,22 @@ final class DirectReceive implements AutoCloseable {
             @Override public void onSuccess() { result.complete(-1); }
             @Override public void onFailure(int reason) { result.complete(reason); }
         };
-        if (create) manager.createGroup(channel, callback);
-        else manager.removeGroup(channel, callback);
+        if (!create) manager.removeGroup(channel, callback);
+        else if (!fiveOnly) manager.createGroup(channel, callback);
+        else if (Build.VERSION.SDK_INT >= 35) {
+            WifiDirectCredentials.Credentials credentials =
+                    WifiDirectCredentials.generate(new java.security.SecureRandom());
+            requestedName = credentials.networkName;
+            WifiP2pConfig.Builder builder = new WifiP2pConfig.Builder()
+                    .setNetworkName(requestedName)
+                    .setPassphrase(credentials.passphrase)
+                    .enablePersistentMode(false)
+                    .setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ);
+            if (Build.VERSION.SDK_INT >= 36 && manager.isPccModeSupported()) {
+                builder.setPccModeConnectionType(WifiP2pConfig.PCC_MODE_CONNECTION_TYPE_LEGACY_OR_R2);
+            }
+            manager.createGroup(channel, builder.build(), callback);
+        } else throw new IOException("5 GHz Direct unavailable");
         int reason = result.get(8, TimeUnit.SECONDS);
         require(reason == -1, "Wi-Fi Direct " + (create ? "creation" : "cleanup") + " failed (" + reason + ")");
     }
@@ -207,6 +233,12 @@ final class DirectReceive implements AutoCloseable {
             if (g != null && g.isGroupOwner() && state != null && state.groupFormed && state.isGroupOwner
                     && state.groupOwnerAddress instanceof Inet4Address && state.groupOwnerAddress.isSiteLocalAddress()) {
                 require(key(g).equals(groupKey), "Direct group changed during startup");
+                frequency = Build.VERSION.SDK_INT >= 29 ? g.getFrequency() : 0;
+                if (fiveOnly) {
+                    require(requestedName.equals(g.getNetworkName()), "Unexpected Wi-Fi Direct group");
+                    if (frequency == 0) { Thread.sleep(150); continue; }
+                    require(isFiveGHz(frequency), "5 GHz required; received " + frequency + " MHz");
+                }
                 NetworkInterface nic = NetworkInterface.getByName(g.getInterface());
                 if (nic != null && nic.isUp() && !nic.isLoopback()) {
                     for (InterfaceAddress binding : nic.getInterfaceAddresses()) {
@@ -246,6 +278,8 @@ final class DirectReceive implements AutoCloseable {
                 guard();
                 WifiP2pGroup g = group();
                 require(g != null && g.isGroupOwner() && groupKey.equals(key(g)), "Direct group changed");
+                if (fiveOnly) require(Build.VERSION.SDK_INT >= 29 && isFiveGHz(g.getFrequency()),
+                        "5 GHz Direct band lost");
                 int clients = g.getClientList().size();
                 require(clients <= 1 && (member == null || clients == 1), "Direct peer changed");
                 require(clients == 1 || SystemClock.elapsedRealtime() - started < 120000, "No PC joined in two minutes");
@@ -366,7 +400,8 @@ final class DirectReceive implements AutoCloseable {
                         groupKey = key(current);
                 }
                 if (current != null) {
-                    require(groupKey != null && current.isGroupOwner() && groupKey.equals(key(current)),
+                    require(groupKey != null && current.isGroupOwner() && groupKey.equals(key(current))
+                                    && (!fiveOnly || requestedName.equals(current.getNetworkName())),
                             "Cannot confirm ownership");
                     groupAction(false);
                     for (int i = 0; i < 12 && group() != null; i++) Thread.sleep(100);

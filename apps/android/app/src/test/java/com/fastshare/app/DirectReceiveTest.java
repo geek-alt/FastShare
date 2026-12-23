@@ -3,6 +3,13 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class DirectReceiveTest {
+    @Test public void fiveGHzRequiresActualBandEvidence() {
+        for (int mhz : new int[]{0, 2412, 2484, 4900, 5900, 5955, 6115})
+            assertFalse(DirectReceive.isFiveGHz(mhz));
+        for (int mhz : new int[]{5180, 5240, 5600, 5745, 5825})
+            assertTrue(DirectReceive.isFiveGHz(mhz));
+    }
+
     @Test public void vpnCoverageAllowsLocalExclusionsOnly() {
         VpnRouteCoverage routes = new VpnRouteCoverage();
         assertFalse(routes.complete());

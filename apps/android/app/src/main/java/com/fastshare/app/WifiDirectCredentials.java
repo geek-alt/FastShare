@@ -3,7 +3,7 @@ package com.fastshare.app;
 import java.util.Random;
 
 /**
- * Ephemeral Wi-Fi Direct group credentials for debug B1 only. Values are
+ * Ephemeral credentials for explicitly configured Wi-Fi Direct groups. Values are
  * generated in memory, never logged or reported, and held only as long as the
  * framework group needs a scoped ownership comparison.
  *

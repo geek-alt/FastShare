@@ -8231,7 +8231,11 @@ public class MainActivity extends Activity {
             return;
         }
         String pin = selectedPeer.pin;
+        android.widget.CheckBox fiveOnly = new android.widget.CheckBox(this);
+        fiveOnly.setText("Require 5 GHz for this transfer");
+        fiveOnly.setMinHeight(dp(48));
         new AlertDialog.Builder(this).setTitle("Receive via Wi-Fi Direct?")
+                .setView(fiveOnly)
                 .setMessage("Allow one file from " + selectedPeer.name + ". On the PC, choose Send via Wi-Fi Direct and select this phone within two minutes. Confirm only that PC if asked to pair.\n\nFastShare checks Wi-Fi, default routes and mobile usage locally for up to one hour. Phone-wide mobile traffic is logged as a warning. A cellular route stops the transfer. No external probes or hotspot. You can stop at any time.")
                 .setNegativeButton("Cancel", null)
                 .setNeutralButton("Remove idle group", (dialog, which) ->
@@ -8253,7 +8257,7 @@ public class MainActivity extends Activity {
                 .setPositiveButton("Start receiving", (dialog, which) -> {
                     if (!isModeSwitchBlocked() && currentMode == MODE_RECEIVE && connectionMode == ConnectionMode.LAN
                             && selectedPeer != null && pin.equals(selectedPeer.pin) && pin.equals(effectivePin())) {
-                        startReceivingInternal(true, false, new DirectReceive(this));
+                        startReceivingInternal(true, false, new DirectReceive(this, fiveOnly.isChecked()));
                     }
                 }).show();
     }
@@ -8467,7 +8471,8 @@ public class MainActivity extends Activity {
                         direct.open();
                         runOnUiThread(() -> {
                             if (directReceiver == direct && !direct.stopped())
-                                status("Wi-Fi Direct group ready. On the PC, choose Send via Wi-Fi Direct.");
+                                status("Wi-Fi Direct group ready" + (direct.frequency > 0 ? " (" + direct.frequency + " MHz)" : "")
+                                        + ". On the PC, choose Send via Wi-Fi Direct.");
                         });
                         if (direct.stopped()) throw new IOException("Direct receive stopped");
                         // The regular guarded JNI listener binds the exact local address,

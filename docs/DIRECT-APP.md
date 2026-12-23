@@ -2,7 +2,7 @@
 
 The preview supports one Windows-to-Android file per approval. Both devices need their usual Wi-Fi connection. Save the FastShare peer on each device. FastShare can request Windows pairing when you choose a nearby phone. A FastShare identity and a Windows Wi-Fi Direct association are separate. No lab, USB supervisor or debug service is required. LAN, USB, folders and any-trusted receiving remain available through their existing controls.
 
-1. Select **Receive → Wi-Fi** on Android 15 or later. Choose the saved PC, tap **Receive via Wi-Fi Direct** and review the request. Grant required permissions locally if desired, then review again. Create the group only when ready.
+1. Select **Receive → Wi-Fi** on Android 15 or later. Choose the saved PC, tap **Receive via Wi-Fi Direct** and review the request. Grant required permissions locally if desired, then review again. For a 5 GHz-only run, check **Require 5 GHz for this transfer** before selecting **Start receiving**. FastShare creates a temporary group, shows its frequency in MHz and stops if the group leaves 5 GHz. A new temporary group may require fresh OS pairing. Leaving the box unchecked keeps Android’s automatic band selection.
 2. On Windows choose **Send → Wi-Fi**, the saved phone and one file. Choose **Send via Wi-Fi Direct**, select the corresponding nearby phone and confirm **Pair and send** or **Send**. Windows and Android may require system confirmation. Join within two minutes. A connection attempt lasts up to 45 seconds. Each side limits its active session to one hour.
 3. Check any system pairing prompt and the file offer before accepting. A failed operation requires fresh approval. Do not retry automatically. If cleanup cannot be verified, confirm the previous group is still yours and has no clients before using **Remove idle group**. This command can also end another app's empty owner group. If the phone is missing, verify that it is ready to receive. The saved FastShare key alone cannot restore the OS pairing.
 
@@ -25,6 +25,10 @@ Each row passed a separate Android SHA-256 check against the original manifest a
 Phone-wide mobile counters increased slightly during setup. These counters cover all apps and do not identify the source. The file socket used the Direct network.
 
 The five attempts yielded three verified files. One 100 MB setup stopped when mobile counters decreased; one 500 MB handshake stopped on a monitoring delay. The combined 500 MB and 1 GB payload windows averaged 8.92 MB/s. At that rate 100 decimal GB would need about 3 hours 7 minutes for payload alone, exceeding the one-hour session limit. This projection awaits 5 GB and 10 GB measurements.
+
+## 5 GHz test — 23 December 2026
+
+The original verified transfers used 2412 MHz. With **Require 5 GHz** selected, Android created a 5240 MHz group, but the saved Windows association did not survive the connection attempt. Fresh in-app pairing succeeded on 5805 MHz and Android verified the PC and route. Windows reported an expired network sample, and Android recorded the PC disconnecting. No 5 GHz file or speed measurement was verified. Both temporary groups were removed.
 
 ## Earlier blocked run: OnePlus 12, 2026-12-23
 
