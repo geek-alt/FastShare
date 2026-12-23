@@ -3,6 +3,28 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class DirectReceiveTest {
+    @Test public void vpnCoverageAllowsLocalExclusionsOnly() {
+        VpnRouteCoverage routes = new VpnRouteCoverage();
+        assertFalse(routes.complete());
+        routes.add(0, 1);
+        routes.add(0, 5);
+        assertFalse(routes.complete());
+        routes.add(0x80000000L, 1);
+        assertTrue(routes.complete());
+
+        VpnRouteCoverage full = new VpnRouteCoverage();
+        full.add(0, 0);
+        assertTrue(full.complete());
+        for (long missing : new long[]{0xc0a83106L, 0x08080808L, 0xd0000001L}) {
+            VpnRouteCoverage split = new VpnRouteCoverage();
+            // The siblings on the path to one address cover all other IPv4 addresses.
+            for (int bit = 31; bit >= 0; --bit) {
+                long sibling = ((missing >> bit) ^ 1L) << bit;
+                split.add(sibling, 32 - bit);
+            }
+            assertEquals(missing == 0xc0a83106L, split.complete());
+        }
+    }
     @Test public void mobileIncreasesAreDiagnosticButResetsFailClosed() {
         assertTrue(DirectReceive.countersValid(100, 404));
         assertTrue(DirectReceive.countersValid(404, 404));

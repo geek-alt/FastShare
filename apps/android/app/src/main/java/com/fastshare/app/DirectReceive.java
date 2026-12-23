@@ -74,13 +74,28 @@ final class DirectReceive implements AutoCloseable {
                     || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
                 && (!wifi || (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
                 && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))), "Wi-Fi or VPN unavailable");
-        ArrayList<String> defaults = new ArrayList<>();
+        boolean vpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+        boolean hasDefault = false;
+        VpnRouteCoverage coverage = new VpnRouteCoverage();
+        ArrayList<String> routes = new ArrayList<>();
         for (android.net.RouteInfo route : link.getRoutes()) {
-            if (route.isDefaultRoute()) defaults.add(route.toString());
+            hasDefault |= route.isDefaultRoute();
+            if (!vpn && !route.isDefaultRoute()) continue;
+            // Keep the entire VPN policy stable, including IPv6 and exceptions.
+            routes.add(route.toString());
+            android.net.IpPrefix destination = route.getDestination();
+            if (vpn && destination.getAddress() instanceof Inet4Address) {
+                require(Build.VERSION.SDK_INT >= 33 && route.getType() == android.net.RouteInfo.RTN_UNICAST,
+                        "VPN IPv4 route type unavailable or unsupported");
+                long base = 0;
+                for (byte b : destination.getAddress().getAddress()) base = (base << 8) | (b & 255);
+                coverage.add(base, destination.getPrefixLength());
+            }
         }
-        require(!defaults.isEmpty(), "Default route unavailable");
-        Collections.sort(defaults);
-        return link.getInterfaceName() + ":" + caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) + defaults;
+        require(vpn ? coverage.complete() : hasDefault,
+                vpn ? "Incomplete VPN internet routes" : "Default Wi-Fi route unavailable");
+        Collections.sort(routes);
+        return link.getInterfaceName() + ":" + vpn + routes;
     }
 
     @SuppressWarnings("deprecation")
